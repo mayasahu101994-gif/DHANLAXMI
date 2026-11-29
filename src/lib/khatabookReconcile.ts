@@ -1,0 +1,1681 @@
+import type {
+  AccountMatchCandidate,
+  BalanceActionMode,
+  BucketType,
+  ParsedScannerRow,
+  ScanPartyMode,
+  ScannerAccountPreview,
+  ShopAccount,
+  StatementPerspective,
+} from '../types/hisab';
+import { getAccountBucket, getBaseCategory } from './buckets';
+import {
+  loadGreenDebitRules,
+  matchesLearnedGreenDebitRule,
+  type GreenDebitRuleStore,
+} from './greenDebitRules';
+
+export interface PagePartySummaryHint {
+  partyName: string;
+  openingBalance: number | null;
+  openingSide?: 'Dr' | 'Cr' | null;
+  closingBalance: number | null;
+  closingSide?: 'Dr' | 'Cr' | null;
+}
+
+export interface PageExtractPayload {
+  accountHint?: string;
+  reportType?: 'single_customer' | 'multi_customer' | 'bank_statement' | 'rojmel' | string;
+  openingBalance?: number | null;
+  openingBalanceSide?: 'Dr' | 'Cr' | string | null;
+  closingBalance?: number | null;
+  closingBalanceSide?: 'Dr' | 'Cr' | string | null;
+  partySummaries?: PagePartySummaryHint[];
+  rows?: Array<{
+    date?: string;
+    partyName?: string;
+    particulars?: string;
+    debit?: number | string;
+    credit?: number | string;
+    balance?: number | string | null;
+    balanceSide?: 'Dr' | 'Cr' | string | null;
+    utr?: string;
+  }>;
+}
+
+const GENERIC_HINT_WORDS = new Set([
+  '',
+  'unknown',
+  'na',
+  'n/a',
+  'none',
+  'statement',
+  'customer',
+  'party',
+  'ledger',
+  'account',
+  'khatabook',
+  'rojmel',
+  'daybook',
+  'entries',
+  'entry',
+  'report',
+  'customer statement',
+  'account statement',
+]);
+
+// Devanagari -> Roman Transliteration Engine
+const DEV_CONSONANTS: Record<string, string> = {
+  क: 'k',
+  क़: 'q',
+  ख: 'kh',
+  ख़: 'kh',
+  ग: 'g',
+  ग़: 'g',
+  घ: 'gh',
+  ङ: 'n',
+  च: 'ch',
+  छ: 'chh',
+  ज: 'j',
+  ज़: 'z',
+  झ: 'jh',
+  ञ: 'n',
+  ट: 't',
+  ठ: 'th',
+  ड: 'd',
+  ड़: 'r',
+  ढ: 'dh',
+  ढ़: 'rh',
+  ण: 'n',
+  त: 't',
+  थ: 'th',
+  द: 'd',
+  ध: 'dh',
+  न: 'n',
+  प: 'p',
+  फ: 'ph',
+  फ़: 'f',
+  ब: 'b',
+  भ: 'bh',
+  म: 'm',
+  य: 'y',
+  र: 'r',
+  ल: 'l',
+  व: 'v',
+  श: 'sh',
+  ष: 'sh',
+  स: 's',
+  ह: 'h',
+};
+
+const DEV_INDEP_VOWELS: Record<string, string> = {
+  अ: 'a',
+  आ: 'aa',
+  इ: 'i',
+  ई: 'ee',
+  उ: 'u',
+  ऊ: 'oo',
+  ऋ: 'ri',
+  ए: 'e',
+  ऐ: 'ai',
+  ओ: 'o',
+  औ: 'au',
+  अं: 'an',
+  अः: 'ah',
+};
+
+const DEV_MATRAS: Record<string, string> = {
+  'ा': 'a',
+  'ि': 'i',
+  'ी': 'i',
+  'ु': 'u',
+  'ू': 'u',
+  'ृ': 'ri',
+  'े': 'e',
+  'ै': 'ai',
+  'ो': 'o',
+  'ौ': 'au',
+  'ं': 'n',
+  'ँ': 'n',
+  'ः': 'h',
+};
+
+const HALANT = '्';
+const NUKTA = '़';
+
+export function hasDevanagari(text: string): boolean {
+  return /[\u0900-\u097F]/.test(text || '');
+}
+
+export function transliterateDevanagariToLatin(input: string): string {
+  if (!input) return '';
+  const chars = Array.from(input);
+  let out = '';
+
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const next = chars[i + 1];
+
+    // Check nukta combinations (e.g. फ + ़ = फ़)
+    if (next === NUKTA && DEV_CONSONANTS[ch + NUKTA]) {
+      const base = DEV_CONSONANTS[ch + NUKTA];
+      const afterNukta = chars[i + 2];
+      out += base;
+      if (afterNukta === HALANT) {
+        i += 2;
+      } else if (afterNukta && DEV_MATRAS[afterNukta]) {
+        out += DEV_MATRAS[afterNukta];
+        i += 2;
+      } else {
+        if (afterNukta && (DEV_CONSONANTS[afterNukta] || DEV_INDEP_VOWELS[afterNukta])) {
+          out += 'a';
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (DEV_INDEP_VOWELS[ch]) {
+      out += DEV_INDEP_VOWELS[ch];
+      continue;
+    }
+
+    if (DEV_CONSONANTS[ch]) {
+      out += DEV_CONSONANTS[ch];
+      if (next === HALANT) {
+        i += 1; // skip schwa
+      } else if (next && DEV_MATRAS[next]) {
+        out += DEV_MATRAS[next];
+        i += 1;
+      } else if (next && (DEV_CONSONANTS[next] || DEV_INDEP_VOWELS[next])) {
+        // Inherent 'a' inside a word (not at word end)
+        out += 'a';
+      }
+      continue;
+    }
+
+    if (DEV_MATRAS[ch]) {
+      out += DEV_MATRAS[ch];
+      continue;
+    }
+
+    if (ch !== HALANT && ch !== NUKTA) {
+      out += ch;
+    }
+  }
+
+  return out;
+}
+
+// Hindi <-> English common shop ledger term equivalences
+const SHOP_SYNONYM_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/\b(galla|nakad|rokad|cash\s*galla|dookan\s*galla|dukan\s*galla)\b/g, 'cash galla'],
+  [/\b(s\.?b\.?i\.?\s*card|sbi\s*cc)\b/g, 'sbi card'],
+  [/\b(h\.?d\.?f\.?c\.?\s*card|hdfc\s*cc)\b/g, 'hdfc card'],
+  [/\b(axis\s*card|axis\s*cc)\b/g, 'axis card'],
+  [/\b(s\.?b\.?i\.?|state\s*bank|esbi|esbiai)\b/g, 'sbi bank'],
+  [/\b(digikhata|dighikhata|digi\s*khata|dighi\s*khata)\b/g, 'digikhata'],
+  [/\b(digipay|digi\s*pay)\b/g, 'digipay'],
+  [/\b(a2z|a\s*2\s*z|a\s*to\s*z)\b/g, 'a2z'],
+  [/\b(e\s*stamp|e-stamp|estamp)\b/g, 'estamp'],
+  [/\b(airtel\s*payment|airtel\s*bank|airtel\s*portal)\b/g, 'airtel'],
+  [/\b(paypoint|pay\s*point)\b/g, 'paypoint'],
+  [/\b(bharatpe|bharat\s*pe)\b/g, 'bharatpe'],
+  [/\b(emitra|e\s*mitra|e-mitra)\b/g, 'emitra'],
+  [/\b(phonepe|phone\s*pe|fonpe)\b/g, 'phonepe'],
+  [/\b(gpay|google\s*pay|gugal\s*pe)\b/g, 'gpay'],
+  [/\b(paytm|petiem)\b/g, 'paytm'],
+  [/\b(vishwakarma|vishvkarma|vishvakarma|biswakarma|bishwakarma)\b/g, 'vishvkarma'],
+  [/\b(ji|shri|sri|mr|mrs|smt|bhai|sir|sahab)\b/g, ''],
+];
+
+const GENERIC_LEDGER_NOUNS = new Set([
+  'bank',
+  'card',
+  'portal',
+  'account',
+  'khata',
+  'loan',
+  'upi',
+  'scanner',
+  'qr',
+  'cash',
+  'and',
+  'the',
+  'for',
+  'pay',
+  'seva',
+  'sewa',
+  'kendra',
+]);
+
+export function phoneticNormalize(input: string): string {
+  const latin = hasDevanagari(input) ? transliterateDevanagariToLatin(input) : input;
+  let s = latin
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  for (const [pattern, rep] of SHOP_SYNONYM_REPLACEMENTS) {
+    s = s.replace(pattern, rep);
+  }
+
+  // Collapse Indian spelling differences (ee->i, oo->u, aa->a, w->v, ph->f, sh->s, double chars)
+  s = s
+    .replace(/w/g, 'v')
+    .replace(/ph/g, 'f')
+    .replace(/ee/g, 'i')
+    .replace(/oo/g, 'u')
+    .replace(/aa/g, 'a')
+    .replace(/sh/g, 's')
+    .replace(/([a-z])\1+/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return s;
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const matrix: number[][] = Array.from({ length: a.length + 1 }, () =>
+    new Array(b.length + 1).fill(0)
+  );
+  for (let i = 0; i <= a.length; i++) matrix[i][0] = i;
+  for (let j = 0; j <= b.length; j++) matrix[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      matrix[i][j] = Math.min(
+        matrix[i - 1][j] + 1,
+        matrix[i][j - 1] + 1,
+        matrix[i - 1][j - 1] + cost
+      );
+    }
+  }
+  return matrix[a.length][b.length];
+}
+
+export function cleanPartyName(raw?: string): string {
+  if (!raw) return '';
+  let name = String(raw)
+    .replace(/\s+/g, ' ')
+    .replace(/^(party|customer|name|account|ledger|a\/c|नाम|खाता|ग्राहक)\s*[:\-]\s*/i, '')
+    .trim();
+  name = name.replace(/\s*\((?:\+?91[\s-]?)?\d{10}\)\s*$/g, '').trim();
+  if (GENERIC_HINT_WORDS.has(name.toLowerCase())) return '';
+  return name.slice(0, 80);
+}
+
+export function normalizePartyKey(raw?: string): string {
+  const cleaned = cleanPartyName(raw);
+  if (!cleaned) return '';
+  return phoneticNormalize(cleaned);
+}
+
+function extractNumericIdTs(id: string): number {
+  const m = String(id || '').match(/(\d{10,13})/);
+  return m ? Number(m[1]) : 0;
+}
+
+export function findAccountMatchCandidates(
+  partyName: string,
+  accounts: ShopAccount[],
+  recentAccountIds: Set<string> = new Set()
+): AccountMatchCandidate[] {
+  const cleaned = cleanPartyName(partyName);
+  if (!cleaned || accounts.length === 0) return [];
+
+  const queryRawLower = cleaned.toLowerCase();
+  const queryPhonetic = phoneticNormalize(cleaned);
+  const allQueryTokens = queryPhonetic.split(' ').filter((t) => t.length >= 2);
+  const distinctQueryTokens = allQueryTokens.filter((t) => !GENERIC_LEDGER_NOUNS.has(t));
+  const queryTokens = distinctQueryTokens.length > 0 ? distinctQueryTokens : allQueryTokens;
+  if (!queryPhonetic && queryTokens.length === 0) return [];
+
+  const totalCount = accounts.length;
+  const candidates: AccountMatchCandidate[] = [];
+
+  accounts.forEach((acc, idx) => {
+    const accClean = cleanPartyName(acc.name);
+    const accRawLower = accClean.toLowerCase();
+    const accPhonetic = phoneticNormalize(accClean);
+    const allAccTokens = accPhonetic.split(' ').filter((t) => t.length >= 2);
+    const distinctAccTokens = allAccTokens.filter((t) => !GENERIC_LEDGER_NOUNS.has(t));
+    const accTokens = distinctAccTokens.length > 0 ? distinctAccTokens : allAccTokens;
+
+    let score = 0;
+    let reason = '';
+
+    if (accRawLower === queryRawLower) {
+      score = 100;
+      reason = 'Exact Name Match';
+    } else if (accPhonetic && accPhonetic === queryPhonetic) {
+      score = 96;
+      reason = hasDevanagari(cleaned)
+        ? `Hindi ↔ English Match ("${cleaned}" = "${acc.name}")`
+        : 'Phonetic Exact Match';
+    } else if (
+      queryTokens.length > 0 &&
+      accTokens.length > 0 &&
+      queryTokens.every((qt) =>
+        accTokens.some((at) => at === qt || (qt.length >= 3 && at.startsWith(qt)))
+      )
+    ) {
+      // Short / partial name e.g. "Maya" or "माया" matching "Maya Vishvkarma", or "Airtel" -> "Airtel Portal"
+      score = 88;
+      reason = `Short / Partial Name Match ("${cleaned}" → "${acc.name}")`;
+    } else if (
+      accTokens.length > 0 &&
+      queryTokens.length > 0 &&
+      accTokens.every((at) =>
+        queryTokens.some((qt) => qt === at || (at.length >= 3 && qt.startsWith(at)))
+      )
+    ) {
+      score = 84;
+      reason = `Contains Existing Account Name ("${acc.name}")`;
+    } else if (
+      queryPhonetic.length >= 4 &&
+      distinctQueryTokens.length > 0 &&
+      (accPhonetic.includes(queryPhonetic) || queryPhonetic.includes(accPhonetic))
+    ) {
+      score = 78;
+      reason = `Partial Name Match ("${cleaned}" ~ "${acc.name}")`;
+    } else if (queryTokens.length > 0 && accTokens.length > 0) {
+      // Check distinct-token fuzzy / Levenshtein similarity (e.g. "सूरज" vs "Suraj", "माया" vs "Maya")
+      let bestTokenScore = 0;
+      for (const qt of queryTokens) {
+        for (const at of accTokens) {
+          if (qt === at) {
+            bestTokenScore = Math.max(bestTokenScore, 76);
+          } else if (Math.min(qt.length, at.length) >= 3) {
+            const dist = levenshteinDistance(qt, at);
+            const maxLen = Math.max(qt.length, at.length);
+            const sim = 1 - dist / maxLen;
+            if (sim >= 0.75) {
+              bestTokenScore = Math.max(bestTokenScore, Math.round(60 + sim * 22));
+            }
+          }
+        }
+      }
+      if (bestTokenScore >= 65) {
+        score = bestTokenScore;
+        reason = hasDevanagari(cleaned)
+          ? `Hindi ↔ English Token Match`
+          : `Similar Name Match`;
+      }
+    }
+
+    if (score >= 65) {
+      const isActive = Math.abs(Number(acc.balance || 0)) > 0 || recentAccountIds.has(acc.id);
+      const idTs = extractNumericIdTs(acc.id);
+      const isRecent = idx >= Math.max(0, totalCount - 4) || idTs > 0;
+      candidates.push({
+        account: acc,
+        score,
+        reason,
+        isActive,
+        isRecent,
+      });
+    }
+  });
+
+  // Sort: primary by match score band (within 6 pts prefer active over settled, and newer/latest over older)
+  candidates.sort((a, b) => {
+    const bandA = Math.floor(a.score / 8);
+    const bandB = Math.floor(b.score / 8);
+    if (bandA !== bandB) return bandB - bandA;
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    if (a.isRecent !== b.isRecent) return a.isRecent ? -1 : 1;
+    if (a.score !== b.score) return b.score - a.score;
+    return extractNumericIdTs(b.account.id) - extractNumericIdTs(a.account.id);
+  });
+
+  return candidates.slice(0, 6);
+}
+
+export function findMatchingAccount(
+  partyName: string,
+  accounts: ShopAccount[]
+): ShopAccount | null {
+  const candidates = findAccountMatchCandidates(partyName, accounts);
+  return candidates.length > 0 ? candidates[0].account : null;
+}
+
+export function parseBalanceSide(val?: string | null): 'Dr' | 'Cr' | null {
+  if (!val) return null;
+  const s = String(val).trim().toLowerCase();
+  if (!s) return null;
+  if (
+    s === 'dr' ||
+    s === 'dr.' ||
+    s === 'debit' ||
+    s.includes('you will get') ||
+    s.includes('will get') ||
+    s.includes('lena') ||
+    s.includes('लेना') ||
+    s.includes('बाकी') ||
+    s.includes('receivable')
+  ) {
+    return 'Dr';
+  }
+  if (
+    s === 'cr' ||
+    s === 'cr.' ||
+    s === 'credit' ||
+    s.includes('you will give') ||
+    s.includes('will give') ||
+    s.includes('dena') ||
+    s.includes('देना') ||
+    s.includes('payable') ||
+    s.includes('advance')
+  ) {
+    return 'Cr';
+  }
+  return null;
+}
+
+export function parseNumericAmount(val: unknown): number {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (val === null || val === undefined) return 0;
+  const cleaned = String(val).replace(/[₹,\s]/g, '').replace(/(dr|cr)\.?$/i, '').trim();
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : 0;
+}
+
+export function toSignedDr(
+  amount: number | null | undefined,
+  explicitSide?: 'Dr' | 'Cr' | string | null,
+  defaultPositiveSide: 'Dr' | 'Cr' = 'Dr',
+  perspective: StatementPerspective = 'our_books'
+): number {
+  const num = Number(amount || 0);
+  if (!Number.isFinite(num) || num === 0) return 0;
+  const side = parseBalanceSide(explicitSide);
+  if (perspective === 'bank_statement') {
+    // On Bank/Portal/Wallet statements, "Cr" means positive funds held in our account (+Dr in our books)
+    if (side === 'Cr') return Math.abs(num);
+    if (side === 'Dr') return -Math.abs(num);
+  } else {
+    if (side === 'Dr') return Math.abs(num);
+    if (side === 'Cr') return -Math.abs(num);
+  }
+  if (num < 0) {
+    return defaultPositiveSide === 'Dr' ? -Math.abs(num) : Math.abs(num);
+  }
+  return defaultPositiveSide === 'Dr' ? Math.abs(num) : -Math.abs(num);
+}
+
+export function formatSignedDr(signedDr: number): string {
+  const abs = Math.abs(Math.round(signedDr));
+  const side = signedDr >= 0 ? 'Dr.' : 'Cr.';
+  return `₹${abs.toLocaleString('en-IN')} ${side}`;
+}
+
+export function computeBalanceActionOutcome(params: {
+  account: ShopAccount;
+  scannedAmountAbs: number;
+  scannedSignedDr?: number | null;
+  action: BalanceActionMode | null;
+}): {
+  currentSignedDr: number;
+  currentBucketVal: number;
+  currentDisplay: string;
+  scannedDisplay: string;
+  resultingRaw: number;
+  resultingSignedDr: number;
+  resultingDisplay: string;
+  diffRaw: number;
+  diffDisplayAmount: number;
+} {
+  const { account, scannedAmountAbs, scannedSignedDr, action } = params;
+  const bucket = getAccountBucket(account);
+  const currentRaw = Number(account.balance || 0);
+  const currentSignedDr = -currentRaw;
+  const currentBucketVal = bucket === 'bucket3' ? currentRaw : -currentRaw;
+  const currentDisplay = `${formatINRLabel(Math.abs(currentRaw))} ${currentRaw <= 0 ? 'Dr.' : 'Cr.'}`;
+
+  const amt = Math.abs(Math.round(scannedAmountAbs));
+  const targetSigned =
+    scannedSignedDr !== null && scannedSignedDr !== undefined
+      ? scannedSignedDr
+      : bucket === 'bucket3'
+      ? -amt
+      : amt;
+
+  const scannedDisplay = `${formatINRLabel(amt)} ${
+    bucket === 'bucket3' ? 'Cr.' : targetSigned >= 0 ? 'Dr.' : 'Cr.'
+  }`;
+
+  let resultingRaw = currentRaw;
+  if (action === 'add') {
+    // Asset/Udhari (Dr-normal): Add increases Dr (raw -= amt)
+    // Liability (Cr-normal): Add increases Cr (raw += amt)
+    resultingRaw = bucket === 'bucket3' ? currentRaw + amt : currentRaw - amt;
+  } else if (action === 'minus') {
+    // Asset/Udhari: Minus decreases Dr (raw += amt)
+    // Liability: Minus decreases Cr (raw -= amt)
+    resultingRaw = bucket === 'bucket3' ? currentRaw - amt : currentRaw + amt;
+  } else if (action === 'replace') {
+    resultingRaw = bucket === 'bucket3' ? amt : -targetSigned;
+  }
+
+  const resultingSignedDr = -resultingRaw;
+  const resultingDisplay = `${formatINRLabel(Math.abs(resultingRaw))} ${
+    resultingRaw <= 0 ? 'Dr.' : 'Cr.'
+  }`;
+  const diffRaw = resultingRaw - currentRaw;
+
+  return {
+    currentSignedDr,
+    currentBucketVal,
+    currentDisplay,
+    scannedDisplay,
+    resultingRaw,
+    resultingSignedDr,
+    resultingDisplay,
+    diffRaw,
+    diffDisplayAmount: Math.abs(Math.round(diffRaw)),
+  };
+}
+
+function formatINRLabel(val: number): string {
+  return `₹${Math.abs(Math.round(val)).toLocaleString('en-IN')}`;
+}
+
+export function isNoiseSummaryRow(
+  particulars: string,
+  debit = 0,
+  credit = 0
+): boolean {
+  const p = (particulars || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!p) return true;
+
+  if (Number(debit || 0) <= 0 && Number(credit || 0) <= 0) {
+    return true;
+  }
+
+  const exactOrPrefixNoise = [
+    'opening balance',
+    'opening bal',
+    'op. bal',
+    'op bal',
+    'previous balance',
+    'prev balance',
+    'prev. bal',
+    'closing balance',
+    'closing bal',
+    'cl. bal',
+    'cl bal',
+    'final balance',
+    'net balance',
+    'page total',
+    'grand total',
+    'sub total',
+    'subtotal',
+    'total debit',
+    'total credit',
+    'total amount',
+    'total',
+    'carried forward',
+    'brought forward',
+    'balance c/f',
+    'balance b/f',
+    'bal c/f',
+    'bal b/f',
+    'c/f',
+    'b/f',
+    't&c apply',
+    'terms and conditions',
+    'statement summary',
+    'report generated',
+    'generated on',
+    'powered by khatabook',
+    'you will get',
+    'you will give',
+    'कुल योग',
+    'योग',
+    'पिछला बाकी',
+    'अंतिम शेष',
+    'ओपनिंग बैलेंस',
+    'क्लोजिंग बैलेंस',
+  ];
+
+  if (
+    exactOrPrefixNoise.some(
+      (n) => p === n || p.startsWith(`${n}:`) || p.startsWith(`${n} -`) || p.startsWith(`${n} (`)
+    )
+  ) {
+    return true;
+  }
+
+  if (/^(page\s*\d+\s*)?(sub\s*)?total(\s*\(|$)/i.test(p)) {
+    return true;
+  }
+  if (/^(opening|closing)\s+balance\b/i.test(p) && !p.includes('paid') && !p.includes('received')) {
+    return true;
+  }
+
+  return false;
+}
+
+const MONTH_MAP: Record<string, string> = {
+  jan: '01',
+  january: '01',
+  feb: '02',
+  february: '02',
+  mar: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  may: '05',
+  jun: '06',
+  june: '06',
+  jul: '07',
+  july: '07',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  dec: '12',
+  december: '12',
+};
+
+export function normalizeDateStr(raw?: string): string {
+  const fallback = new Date().toISOString().slice(0, 10);
+  if (!raw) return fallback;
+  const s = String(raw).trim();
+  if (!s) return fallback;
+
+  const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+
+  const dmyMatch = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
+  if (dmyMatch) {
+    const dd = dmyMatch[1].padStart(2, '0');
+    const mm = dmyMatch[2].padStart(2, '0');
+    const yyyy = dmyMatch[3].length === 2 ? `20${dmyMatch[3]}` : dmyMatch[3];
+    if (Number(mm) >= 1 && Number(mm) <= 12 && Number(dd) >= 1 && Number(dd) <= 31) {
+      return `${yyyy}-${mm}-${dd}`;
+    }
+  }
+
+  const textMonthMatch = s.match(/^(\d{1,2})[\s,-]+([a-zA-Z]{3,9})[\s,-]+(\d{2,4})/);
+  if (textMonthMatch) {
+    const dd = textMonthMatch[1].padStart(2, '0');
+    const mm = MONTH_MAP[textMonthMatch[2].toLowerCase()];
+    const yyyy = textMonthMatch[3].length === 2 ? `20${textMonthMatch[3]}` : textMonthMatch[3];
+    if (mm) return `${yyyy}-${mm}-${dd}`;
+  }
+
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return fallback;
+}
+
+export function verifyMathRunningBalances(
+  inputRows: ParsedScannerRow[],
+  perspective: StatementPerspective = 'our_books'
+): ParsedScannerRow[] {
+  if (inputRows.length === 0) return [];
+
+  let reverseOrder = false;
+  if (inputRows.length >= 2) {
+    const firstDate = inputRows[0].date;
+    const lastDate = inputRows[inputRows.length - 1].date;
+    if (firstDate && lastDate && firstDate > lastDate) {
+      reverseOrder = true;
+    }
+  }
+
+  return inputRows.map((row, idx) => {
+    const neighborIdx = reverseOrder ? idx + 1 : idx - 1;
+    if (
+      row.balance === null ||
+      neighborIdx < 0 ||
+      neighborIdx >= inputRows.length ||
+      inputRows[neighborIdx].balance === null
+    ) {
+      return { ...row, mathValid: row.balance !== null ? true : null, mathNote: '' };
+    }
+
+    const prevSigned = toSignedDr(inputRows[neighborIdx].balance, inputRows[neighborIdx].balanceSide, 'Dr');
+    const curSigned = toSignedDr(row.balance, row.balanceSide, 'Dr');
+
+    const delta =
+      perspective === 'bank_statement'
+        ? Number(row.credit || 0) - Number(row.debit || 0)
+        : Number(row.debit || 0) - Number(row.credit || 0);
+
+    const expectedSigned = prevSigned + delta;
+    const curAbs = Math.abs(Number(row.balance));
+    const prevAbs = Math.abs(Number(inputRows[neighborIdx].balance));
+    const match =
+      Math.abs(curSigned - expectedSigned) <= 2 ||
+      Math.abs(curAbs - Math.abs(prevAbs + delta)) <= 2 ||
+      Math.abs(curAbs - Math.abs(prevAbs - delta)) <= 2;
+
+    return {
+      ...row,
+      mathValid: match,
+      mathNote: match
+        ? 'Math Verified'
+        : `Check Bal: Exp ${Math.abs(Math.round(expectedSigned)).toLocaleString('en-IN')}`,
+    };
+  });
+}
+
+export function sortRowsChronological(rows: ParsedScannerRow[]): ParsedScannerRow[] {
+  if (rows.length <= 1) return rows;
+  const firstDate = rows[0].date;
+  const lastDate = rows[rows.length - 1].date;
+  if (firstDate && lastDate && firstDate > lastDate) {
+    return [...rows].reverse();
+  }
+  return [...rows].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export function inferBucketFromName(
+  name: string,
+  matchedAcc: ShopAccount | null
+): { bucket: BucketType; category: string } {
+  if (matchedAcc) {
+    return {
+      bucket: getAccountBucket(matchedAcc),
+      category: getBaseCategory(matchedAcc.category),
+    };
+  }
+  const p = phoneticNormalize(name || '');
+  if (
+    /\b(card|hdfc|axis|sbi card|bharatpe|loan|emi|financer|bajaj|karz|credit card|cc)\b/.test(p)
+  ) {
+    return {
+      bucket: 'bucket3',
+      category: /\b(card|bharatpe|cc)\b/.test(p) ? 'Credit Card' : 'Loan',
+    };
+  }
+  if (/\b(cash|galla|nakad|rokad)\b/.test(p)) {
+    return { bucket: 'bucket1', category: 'Cash' };
+  }
+  if (/\b(bank|sbi|fd|au|bob|icici|kotak|pnb)\b/.test(p)) {
+    return { bucket: 'bucket1', category: 'Bank' };
+  }
+  if (
+    /\b(airtel|digipay|a2z|cms|estamp|digikhata|paypoint|emitra|spice|fino|paytm|phonepe|gpay|upi|portal|wallet)\b/.test(
+      p
+    )
+  ) {
+    return { bucket: 'bucket1', category: 'Portal' };
+  }
+  return { bucket: 'bucket2', category: 'Udhari' };
+}
+
+export interface GroupManualOverride {
+  partyName?: string;
+  matchedAccountId?: string | null;
+  selectedAccountIds?: string[];
+  multiAccountSplitMode?: 'split' | 'each';
+  matchConfirmed?: boolean;
+  bucket?: BucketType;
+  category?: string;
+  reconcileMode?: 'exact_statement' | 'append_only';
+  balanceAction?: BalanceActionMode | null;
+  perspective?: StatementPerspective;
+  openingSignedDr?: number;
+  statementSignedDr?: number | null;
+}
+
+export function extractPartyHintFromFileName(fileName: string): string | null {
+  if (!fileName) return null;
+  const stem = fileName
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b(khatabook|khata|statement|ledger|report|export|passbook|rojmel|daybook|account|customer|pdf|csv|xlsx|xls|\d{4,})\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleaned = cleanPartyName(stem);
+  return cleaned.length >= 2 ? cleaned : null;
+}
+
+export interface PartySummaryEntry {
+  openingSignedDr: number | null;
+  closingSignedDr: number | null;
+  openingRawSide?: 'Dr' | 'Cr' | null;
+  closingRawSide?: 'Dr' | 'Cr' | null;
+}
+
+export function buildScannerAccountGroups(params: {
+  rows: ParsedScannerRow[];
+  accounts: ShopAccount[];
+  recentAccountIds?: Set<string>;
+  scanPartyMode: ScanPartyMode;
+  targetShopAccount: ShopAccount | null;
+  pageAccountHints: string[];
+  pageReportTypes: string[];
+  firstPageOpeningSignedDr: number | null;
+  lastReportedClosingSignedDr: number | null;
+  firstPageOpeningRawSide?: 'Dr' | 'Cr' | null;
+  lastReportedClosingRawSide?: 'Dr' | 'Cr' | null;
+  partySummaryMap: Record<string, PartySummaryEntry>;
+  manualOverrides?: Record<string, GroupManualOverride>;
+  greenDebitRules?: GreenDebitRuleStore;
+}): {
+  detectedMode: Exclude<ScanPartyMode, 'auto'>;
+  groups: ScannerAccountPreview[];
+} {
+  const {
+    rows,
+    accounts,
+    recentAccountIds = new Set<string>(),
+    scanPartyMode,
+    targetShopAccount,
+    pageAccountHints,
+    pageReportTypes,
+    firstPageOpeningSignedDr,
+    lastReportedClosingSignedDr,
+    firstPageOpeningRawSide,
+    lastReportedClosingRawSide,
+    partySummaryMap,
+    manualOverrides = {},
+    greenDebitRules = loadGreenDebitRules(),
+  } = params;
+
+  const activeRows = rows.filter((r) => r.selected);
+
+  // Group normalized party names using Hindi + English phonetic key
+  const rowParties = new Set<string>();
+  const rowPartyDisplay: Record<string, string> = {};
+  for (const r of rows) {
+    const key = normalizePartyKey(r.partyName);
+    if (key) {
+      rowParties.add(key);
+      if (!rowPartyDisplay[key]) rowPartyDisplay[key] = cleanPartyName(r.partyName);
+    }
+  }
+
+  const hintParties = new Set<string>();
+  const hintPartyDisplay: Record<string, string> = {};
+  for (const h of pageAccountHints) {
+    const key = normalizePartyKey(h);
+    if (key) {
+      hintParties.add(key);
+      if (!hintPartyDisplay[key]) hintPartyDisplay[key] = cleanPartyName(h);
+    }
+  }
+
+  const hasBankReport = pageReportTypes.some((t) => t === 'bank_statement');
+  const hasMultiReport = pageReportTypes.some((t) => t === 'multi_customer' || t === 'rojmel');
+
+  let detectedMode: Exclude<ScanPartyMode, 'auto'>;
+  if (scanPartyMode !== 'auto') {
+    detectedMode = scanPartyMode;
+  } else if (hasBankReport) {
+    detectedMode = 'shop_account';
+  } else if (rowParties.size > 1 || (hasMultiReport && rowParties.size >= 1)) {
+    detectedMode = 'multi_party';
+  } else if (rowParties.size === 1 || hintParties.size === 1) {
+    detectedMode = 'single_party';
+  } else if (hintParties.size > 1) {
+    detectedMode = 'multi_party';
+  } else {
+    detectedMode = 'shop_account';
+  }
+
+  const isPortalOrBankAsset = (
+    account: ShopAccount | null,
+    bucket?: BucketType,
+    category?: string
+  ): boolean => {
+    const effectiveBucket = bucket || (account ? getAccountBucket(account) : 'bucket2');
+    if (effectiveBucket !== 'bucket1') return false;
+    const base = getBaseCategory(category || account?.category || '').toLowerCase();
+    return base.includes('bank') || base.includes('portal') || base.includes('wallet');
+  };
+
+  const inferPerspective = (
+    account: ShopAccount | null,
+    bucket?: BucketType,
+    category?: string
+  ): StatementPerspective => {
+    if (hasBankReport) return 'bank_statement';
+    if (isPortalOrBankAsset(account, bucket, category)) return 'bank_statement';
+    return 'our_books';
+  };
+
+  const alignSummarySignedForPerspective = (
+    signedVal: number | null | undefined,
+    rawSide: 'Dr' | 'Cr' | null | undefined,
+    perspective: StatementPerspective,
+    bucket: BucketType
+  ): number | null => {
+    if (signedVal === null || signedVal === undefined) return null;
+    if (perspective === 'bank_statement' && bucket === 'bucket1') {
+      if (rawSide === 'Cr') return Math.abs(signedVal);
+      if (rawSide === 'Dr') return -Math.abs(signedVal);
+    }
+    return signedVal;
+  };
+
+  if (detectedMode === 'shop_account') {
+    const groupKey = '__shop_target__';
+    const ov = manualOverrides[groupKey] || {};
+    const matchedAcc =
+      (ov.matchedAccountId ? accounts.find((a) => a.id === ov.matchedAccountId) : null) ||
+      targetShopAccount ||
+      accounts[0] ||
+      null;
+    const bucket = ov.bucket || (matchedAcc ? getAccountBucket(matchedAcc) : 'bucket1');
+    const category = ov.category || (matchedAcc ? getBaseCategory(matchedAcc.category) : 'Bank');
+    const perspective = ov.perspective || inferPerspective(matchedAcc, bucket, category);
+    const chronoRows = sortRowsChronological(activeRows);
+
+    const debitCount = chronoRows.filter((r) => r.debit > 0).length;
+    const creditCount = chronoRows.filter((r) => r.credit > 0).length;
+    const totalDebit = chronoRows.reduce((s, r) => s + Number(r.debit || 0), 0);
+    const totalCredit = chronoRows.reduce((s, r) => s + Number(r.credit || 0), 0);
+
+    const alignedFirstOpening = alignSummarySignedForPerspective(
+      firstPageOpeningSignedDr,
+      firstPageOpeningRawSide,
+      perspective,
+      bucket
+    );
+    const openingSignedDr =
+      ov.openingSignedDr !== undefined ? ov.openingSignedDr : alignedFirstOpening ?? 0;
+
+    const netTxSignedDelta =
+      perspective === 'bank_statement' ? totalCredit - totalDebit : totalDebit - totalCredit;
+    const calculatedSignedDr = openingSignedDr + netTxSignedDelta;
+
+    const latestRowBal =
+      chronoRows.length > 0 && chronoRows[chronoRows.length - 1].balance !== null
+        ? toSignedDr(
+            chronoRows[chronoRows.length - 1].balance,
+            chronoRows[chronoRows.length - 1].balanceSide,
+            'Dr',
+            perspective
+          )
+        : null;
+
+    const alignedLastClosing = alignSummarySignedForPerspective(
+      lastReportedClosingSignedDr,
+      lastReportedClosingRawSide,
+      perspective,
+      bucket
+    );
+
+    const statementSignedDr =
+      ov.statementSignedDr !== undefined
+        ? ov.statementSignedDr
+        : alignedLastClosing ?? latestRowBal;
+
+    const candidates = findAccountMatchCandidates(
+      matchedAcc?.name || pageAccountHints[0] || '',
+      accounts,
+      recentAccountIds
+    );
+    const selectedAccountIds =
+      ov.selectedAccountIds && ov.selectedAccountIds.length > 0
+        ? ov.selectedAccountIds
+        : matchedAcc
+        ? [matchedAcc.id]
+        : [];
+    const resolvedShopPartyName =
+      ov.partyName ||
+      matchedAcc?.name ||
+      pageAccountHints[0] ||
+      activeRows[0]?.partyName ||
+      'Shop Account';
+    const ruleMatch = matchesLearnedGreenDebitRule(
+      {
+        id: matchedAcc?.id,
+        name: resolvedShopPartyName,
+        category,
+        bucket,
+      },
+      greenDebitRules
+    );
+    const effectiveStatementSignedDr =
+      ruleMatch.matched && bucket === 'bucket1' && statementSignedDr !== null && statementSignedDr < 0
+        ? Math.abs(statementSignedDr)
+        : statementSignedDr;
+    const balanceAction = selectedAccountIds.length > 0 ? (ov.balanceAction ?? null) : 'new_account';
+    const isAmbiguousCreditDebit =
+      balanceAction === null ||
+      (bucket === 'bucket1' && effectiveStatementSignedDr !== null && effectiveStatementSignedDr < 0) ||
+      (totalDebit > 0 && totalCredit > 0);
+
+    return {
+      detectedMode,
+      groups: [
+        {
+          groupKey,
+          partyName: resolvedShopPartyName,
+          englishNameHint: phoneticNormalize(resolvedShopPartyName),
+          matchedAccountId: selectedAccountIds[0] || matchedAcc?.id || null,
+          matchedAccountName: matchedAcc?.name || null,
+          selectedAccountIds,
+          multiAccountSplitMode: ov.multiAccountSplitMode || 'each',
+          matchConfirmed: ov.matchConfirmed ?? true,
+          candidates,
+          bucket,
+          category,
+          reconcileMode: ov.reconcileMode || (effectiveStatementSignedDr !== null ? 'exact_statement' : 'append_only'),
+          balanceAction,
+          perspective,
+          openingSignedDr,
+          calculatedSignedDr,
+          statementSignedDr: effectiveStatementSignedDr,
+          debitCount,
+          creditCount,
+          totalDebit,
+          totalCredit,
+          rows: chronoRows,
+          learnedGreenDebitReason: ruleMatch.reason,
+          isAmbiguousCreditDebit,
+        },
+      ],
+    };
+  }
+
+  if (detectedMode === 'single_party') {
+    const groupKey = '__single_party__';
+    const ov = manualOverrides[groupKey] || {};
+    const firstKey = Array.from(rowParties)[0] || Array.from(hintParties)[0] || '';
+    const detectedPartyName =
+      rowPartyDisplay[firstKey] ||
+      hintPartyDisplay[firstKey] ||
+      targetShopAccount?.name ||
+      'Customer Ledger';
+    const finalPartyName = ov.partyName !== undefined ? ov.partyName : detectedPartyName;
+
+    const candidates = findAccountMatchCandidates(finalPartyName, accounts, recentAccountIds);
+    const topMatch = candidates.length > 0 ? candidates[0].account : null;
+
+    const matchedAcc =
+      ov.matchedAccountId !== undefined
+        ? accounts.find((a) => a.id === ov.matchedAccountId) || null
+        : topMatch;
+
+    // If an account match candidate was found, require explicit user confirmation unless overridden
+    const matchConfirmed =
+      ov.matchConfirmed !== undefined
+        ? ov.matchConfirmed
+        : candidates.length === 0;
+
+    const inferred = inferBucketFromName(finalPartyName, matchedAcc);
+    const bucket: BucketType = ov.bucket || inferred.bucket;
+    const category = ov.category || (matchedAcc ? getBaseCategory(matchedAcc.category) : inferred.category);
+    const perspective = ov.perspective || inferPerspective(matchedAcc, bucket, category);
+    const chronoRows = sortRowsChronological(activeRows);
+    const selectedAccountIds =
+      ov.selectedAccountIds !== undefined
+        ? ov.selectedAccountIds
+        : matchedAcc
+        ? [matchedAcc.id]
+        : [];
+    const primaryMatchedAcc =
+      selectedAccountIds.length > 0
+        ? accounts.find((a) => a.id === selectedAccountIds[0]) || matchedAcc
+        : matchedAcc;
+
+    const debitCount = chronoRows.filter((r) => r.debit > 0).length;
+    const creditCount = chronoRows.filter((r) => r.credit > 0).length;
+    const totalDebit = chronoRows.reduce((s, r) => s + Number(r.debit || 0), 0);
+    const totalCredit = chronoRows.reduce((s, r) => s + Number(r.credit || 0), 0);
+
+    const partySum = partySummaryMap[normalizePartyKey(finalPartyName)];
+    const alignedFirstOpening = alignSummarySignedForPerspective(
+      firstPageOpeningSignedDr,
+      firstPageOpeningRawSide,
+      perspective,
+      bucket
+    );
+    const alignedPartyOpening = alignSummarySignedForPerspective(
+      partySum?.openingSignedDr,
+      partySum?.openingRawSide,
+      perspective,
+      bucket
+    );
+
+    const inferredOpening = (() => {
+      if (alignedFirstOpening !== null) return alignedFirstOpening;
+      if (alignedPartyOpening !== null) {
+        return alignedPartyOpening;
+      }
+      if (chronoRows.length > 0 && chronoRows[0].balance !== null) {
+        const firstBal = toSignedDr(chronoRows[0].balance, chronoRows[0].balanceSide, 'Dr', perspective);
+        const firstDelta =
+          perspective === 'bank_statement'
+            ? chronoRows[0].credit - chronoRows[0].debit
+            : chronoRows[0].debit - chronoRows[0].credit;
+        return firstBal - firstDelta;
+      }
+      return 0;
+    })();
+
+    const openingSignedDr = ov.openingSignedDr !== undefined ? ov.openingSignedDr : inferredOpening;
+    const netTxSignedDelta =
+      perspective === 'bank_statement' ? totalCredit - totalDebit : totalDebit - totalCredit;
+    const calculatedSignedDr = openingSignedDr + netTxSignedDelta;
+
+    const latestRowBal =
+      chronoRows.length > 0 && chronoRows[chronoRows.length - 1].balance !== null
+        ? toSignedDr(
+            chronoRows[chronoRows.length - 1].balance,
+            chronoRows[chronoRows.length - 1].balanceSide,
+            'Dr',
+            perspective
+          )
+        : null;
+
+    const alignedLastClosing = alignSummarySignedForPerspective(
+      lastReportedClosingSignedDr,
+      lastReportedClosingRawSide,
+      perspective,
+      bucket
+    );
+    const alignedPartyClosing = alignSummarySignedForPerspective(
+      partySum?.closingSignedDr,
+      partySum?.closingRawSide,
+      perspective,
+      bucket
+    );
+
+    const statementSignedDr =
+      ov.statementSignedDr !== undefined
+        ? ov.statementSignedDr
+        : alignedLastClosing ?? alignedPartyClosing ?? latestRowBal;
+
+    const ruleMatch = matchesLearnedGreenDebitRule(
+      {
+        id: primaryMatchedAcc?.id,
+        name: finalPartyName,
+        category: ov.category || (primaryMatchedAcc ? getBaseCategory(primaryMatchedAcc.category) : inferred.category),
+        bucket,
+      },
+      greenDebitRules
+    );
+    const effectiveBucket: BucketType =
+      !ov.bucket && ruleMatch.matched && bucket !== 'bucket3' ? 'bucket1' : bucket;
+    const effectiveStatementSignedDr =
+      ruleMatch.matched && effectiveBucket === 'bucket1' && statementSignedDr !== null && statementSignedDr < 0
+        ? Math.abs(statementSignedDr)
+        : statementSignedDr;
+    const balanceAction = selectedAccountIds.length > 0 ? (ov.balanceAction ?? null) : 'new_account';
+    const isAmbiguousCreditDebit =
+      balanceAction === null ||
+      (effectiveBucket === 'bucket1' && effectiveStatementSignedDr !== null && effectiveStatementSignedDr < 0) ||
+      (totalDebit > 0 && totalCredit > 0);
+
+    return {
+      detectedMode,
+      groups: [
+        {
+          groupKey,
+          partyName: finalPartyName,
+          englishNameHint: hasDevanagari(finalPartyName)
+            ? transliterateDevanagariToLatin(finalPartyName)
+            : undefined,
+          matchedAccountId: primaryMatchedAcc?.id || null,
+          matchedAccountName: primaryMatchedAcc?.name || null,
+          selectedAccountIds,
+          multiAccountSplitMode: ov.multiAccountSplitMode || 'each',
+          matchConfirmed,
+          candidates,
+          bucket: effectiveBucket,
+          category: ov.category || (primaryMatchedAcc ? getBaseCategory(primaryMatchedAcc.category) : inferred.category),
+          reconcileMode: ov.reconcileMode || 'exact_statement',
+          balanceAction,
+          perspective,
+          openingSignedDr,
+          calculatedSignedDr,
+          statementSignedDr: effectiveStatementSignedDr,
+          debitCount,
+          creditCount,
+          totalDebit,
+          totalCredit,
+          rows: chronoRows,
+          learnedGreenDebitReason: ruleMatch.reason,
+          isAmbiguousCreditDebit,
+        },
+      ],
+    };
+  }
+
+  // Multi-party mode: group rows by Hindi+English normalized party name
+  const groupedMap = new Map<string, { displayName: string; rows: ParsedScannerRow[] }>();
+  const fallbackPartyName = cleanPartyName(pageAccountHints[0]) || 'General Party';
+
+  for (const r of activeRows) {
+    const rawName = cleanPartyName(r.partyName) || fallbackPartyName;
+    const key = normalizePartyKey(rawName) || 'general_party';
+    const existing = groupedMap.get(key);
+    if (existing) {
+      existing.rows.push(r);
+    } else {
+      groupedMap.set(key, { displayName: rawName, rows: [r] });
+    }
+  }
+
+  const groups: ScannerAccountPreview[] = [];
+  for (const [key, entry] of groupedMap.entries()) {
+    const ov = manualOverrides[key] || {};
+    const finalPartyName = ov.partyName !== undefined ? ov.partyName : entry.displayName;
+    const candidates = findAccountMatchCandidates(finalPartyName, accounts, recentAccountIds);
+    const topMatch = candidates.length > 0 ? candidates[0].account : null;
+
+    const matchedAcc =
+      ov.matchedAccountId !== undefined
+        ? accounts.find((a) => a.id === ov.matchedAccountId) || null
+        : topMatch;
+
+    const matchConfirmed =
+      ov.matchConfirmed !== undefined
+        ? ov.matchConfirmed
+        : candidates.length === 0;
+
+    const inferred = inferBucketFromName(finalPartyName, matchedAcc);
+    const bucket: BucketType = ov.bucket || inferred.bucket;
+    const category = ov.category || (matchedAcc ? getBaseCategory(matchedAcc.category) : inferred.category);
+    const perspective = ov.perspective || inferPerspective(matchedAcc, bucket, category);
+    const chronoRows = sortRowsChronological(entry.rows);
+    const selectedAccountIds =
+      ov.selectedAccountIds !== undefined
+        ? ov.selectedAccountIds
+        : matchedAcc
+        ? [matchedAcc.id]
+        : [];
+    const primaryMatchedAcc =
+      selectedAccountIds.length > 0
+        ? accounts.find((a) => a.id === selectedAccountIds[0]) || matchedAcc
+        : matchedAcc;
+
+    const debitCount = chronoRows.filter((r) => r.debit > 0).length;
+    const creditCount = chronoRows.filter((r) => r.credit > 0).length;
+    const totalDebit = chronoRows.reduce((s, r) => s + Number(r.debit || 0), 0);
+    const totalCredit = chronoRows.reduce((s, r) => s + Number(r.credit || 0), 0);
+
+    const partySum = partySummaryMap[key];
+    const alignedPartyOpening = alignSummarySignedForPerspective(
+      partySum?.openingSignedDr,
+      partySum?.openingRawSide,
+      perspective,
+      bucket
+    );
+    const inferredOpening = (() => {
+      if (alignedPartyOpening !== null) {
+        return alignedPartyOpening;
+      }
+      if (chronoRows.length > 0 && chronoRows[0].balance !== null) {
+        const firstBal = toSignedDr(chronoRows[0].balance, chronoRows[0].balanceSide, 'Dr', perspective);
+        const firstDelta =
+          perspective === 'bank_statement'
+            ? chronoRows[0].credit - chronoRows[0].debit
+            : chronoRows[0].debit - chronoRows[0].credit;
+        if (Math.abs(firstBal - firstDelta) > 1 && chronoRows.length > 1) {
+          return firstBal - firstDelta;
+        }
+      }
+      return 0;
+    })();
+
+    const openingSignedDr = ov.openingSignedDr !== undefined ? ov.openingSignedDr : inferredOpening;
+    const netTxSignedDelta =
+      perspective === 'bank_statement' ? totalCredit - totalDebit : totalDebit - totalCredit;
+    const calculatedSignedDr = openingSignedDr + netTxSignedDelta;
+
+    const latestRowBal =
+      chronoRows.length > 0 && chronoRows[chronoRows.length - 1].balance !== null
+        ? toSignedDr(
+            chronoRows[chronoRows.length - 1].balance,
+            chronoRows[chronoRows.length - 1].balanceSide,
+            'Dr',
+            perspective
+          )
+        : null;
+
+    const alignedPartyClosing = alignSummarySignedForPerspective(
+      partySum?.closingSignedDr,
+      partySum?.closingRawSide,
+      perspective,
+      bucket
+    );
+
+    const statementSignedDr =
+      ov.statementSignedDr !== undefined
+        ? ov.statementSignedDr
+        : alignedPartyClosing ?? latestRowBal;
+
+    const ruleMatch = matchesLearnedGreenDebitRule(
+      {
+        id: primaryMatchedAcc?.id,
+        name: finalPartyName,
+        category: ov.category || (primaryMatchedAcc ? getBaseCategory(primaryMatchedAcc.category) : inferred.category),
+        bucket,
+      },
+      greenDebitRules
+    );
+    const effectiveBucket: BucketType =
+      !ov.bucket && ruleMatch.matched && bucket !== 'bucket3' ? 'bucket1' : bucket;
+    const effectiveStatementSignedDr =
+      ruleMatch.matched && effectiveBucket === 'bucket1' && statementSignedDr !== null && statementSignedDr < 0
+        ? Math.abs(statementSignedDr)
+        : statementSignedDr;
+    const balanceAction = selectedAccountIds.length > 0 ? (ov.balanceAction ?? null) : 'new_account';
+    const isAmbiguousCreditDebit =
+      balanceAction === null ||
+      (effectiveBucket === 'bucket1' && effectiveStatementSignedDr !== null && effectiveStatementSignedDr < 0) ||
+      (totalDebit > 0 && totalCredit > 0);
+
+    groups.push({
+      groupKey: key,
+      partyName: finalPartyName,
+      englishNameHint: hasDevanagari(finalPartyName)
+        ? transliterateDevanagariToLatin(finalPartyName)
+        : undefined,
+      matchedAccountId: primaryMatchedAcc?.id || null,
+      matchedAccountName: primaryMatchedAcc?.name || null,
+      selectedAccountIds,
+      multiAccountSplitMode: ov.multiAccountSplitMode || 'each',
+      matchConfirmed,
+      candidates,
+      bucket: effectiveBucket,
+      category: ov.category || (primaryMatchedAcc ? getBaseCategory(primaryMatchedAcc.category) : inferred.category),
+      reconcileMode: ov.reconcileMode || 'exact_statement',
+      balanceAction,
+      perspective,
+      openingSignedDr,
+      calculatedSignedDr,
+      statementSignedDr: effectiveStatementSignedDr,
+      debitCount,
+      creditCount,
+      totalDebit,
+      totalCredit,
+      rows: chronoRows,
+      learnedGreenDebitReason: ruleMatch.reason,
+      isAmbiguousCreditDebit,
+    });
+  }
+
+  groups.sort((a, b) => b.rows.length - a.rows.length);
+  return { detectedMode, groups };
+}
+
+export interface PdfTextItemLike {
+  str: string;
+  transform?: number[];
+}
+
+interface PositionedLine {
+  y: number;
+  items: Array<{ x: number; text: string }>;
+  fullText: string;
+}
+
+function parseInlineAmountWithSide(raw: string): { amount: number; side: 'Dr' | 'Cr' | null } | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  const m = s.match(/(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(dr\.?|cr\.?|you\s+will\s+get|you\s+will\s+give|lena|dena|लेना|देना)?/i);
+  if (!m) return null;
+  const num = Number(m[1].replace(/,/g, ''));
+  if (!Number.isFinite(num)) return null;
+  const side = m[2] ? parseBalanceSide(m[2]) : null;
+  return { amount: num, side };
+}
+
+function extractDatePrefixFromLine(lineText: string): { date: string; rest: string } | null {
+  const s = lineText.trim();
+  const patterns: RegExp[] = [
+    /^(\d{1,2}\s+[a-zA-Z]{3,9}\s+\d{2,4})(?:\s*,?\s*\d{1,2}:\d{2}\s*(?:am|pm)?)?\s+(.*)$/i,
+    /^(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})(?:\s+\d{1,2}:\d{2}(?:\s*(?:am|pm))?)?\s+(.*)$/i,
+    /^(\d{4}[-/]\d{1,2}[-/]\d{1,2})\s+(.*)$/i,
+  ];
+  for (const pat of patterns) {
+    const m = s.match(pat);
+    if (m) {
+      return { date: normalizeDateStr(m[1]), rest: (m[2] || '').trim() };
+    }
+  }
+  return null;
+}
+
+/**
+ * Local fallback parser for digital Khatabook / Ledger / Bank PDFs using pdf.js text coordinates.
+ * Groups text items into horizontal lines and aligns Debit/Credit/Balance columns without AI.
+ */
+export function extractDigitalKhatabookPageFromTextContent(
+  items: PdfTextItemLike[],
+  pageNumber = 1
+): PageExtractPayload {
+  const cleanItems = (items || [])
+    .map((it) => ({
+      text: String(it.str || '').replace(/\s+/g, ' ').trim(),
+      x: Array.isArray(it.transform) ? Number(it.transform[4] || 0) : 0,
+      y: Array.isArray(it.transform) ? Number(it.transform[5] || 0) : 0,
+    }))
+    .filter((it) => it.text.length > 0);
+
+  if (cleanItems.length === 0) {
+    return { rows: [] };
+  }
+
+  // Group into horizontal lines by Y coordinate (within 5pt)
+  cleanItems.sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines: PositionedLine[] = [];
+  for (const item of cleanItems) {
+    const existing = lines.find((ln) => Math.abs(ln.y - item.y) <= 5);
+    if (existing) {
+      existing.items.push({ x: item.x, text: item.text });
+    } else {
+      lines.push({ y: item.y, items: [{ x: item.x, text: item.text }], fullText: '' });
+    }
+  }
+  for (const ln of lines) {
+    ln.items.sort((a, b) => a.x - b.x);
+    ln.fullText = ln.items.map((i) => i.text).join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // Detect column X positions from header row if available
+  let debitColX: number | null = null;
+  let creditColX: number | null = null;
+  let balColX: number | null = null;
+  let partyColX: number | null = null;
+
+  for (const ln of lines.slice(0, 20)) {
+    const lower = ln.fullText.toLowerCase();
+    if (
+      (lower.includes('gave') || lower.includes('debit') || lower.includes('diya') || lower.includes('withdraw')) &&
+      (lower.includes('got') || lower.includes('credit') || lower.includes('mila') || lower.includes('deposit'))
+    ) {
+      for (const cell of ln.items) {
+        const cl = cell.text.toLowerCase();
+        if (cl.includes('gave') || cl.includes('debit') || cl.includes('diya') || cl.includes('withdraw')) {
+          debitColX = cell.x;
+        } else if (cl.includes('got') || cl.includes('credit') || cl.includes('mila') || cl.includes('deposit')) {
+          creditColX = cell.x;
+        } else if (cl.includes('bal')) {
+          balColX = cell.x;
+        } else if (cl.includes('party') || cl.includes('name') || cl.includes('customer')) {
+          partyColX = cell.x;
+        }
+      }
+      break;
+    }
+  }
+
+  // Detect party hint, opening & closing balance from header/footer lines
+  let accountHint = '';
+  let openingBalance: number | null = null;
+  let openingBalanceSide: 'Dr' | 'Cr' | null = null;
+  let closingBalance: number | null = null;
+  let closingBalanceSide: 'Dr' | 'Cr' | null = null;
+
+  for (const ln of lines) {
+    const txt = ln.fullText;
+    const lower = txt.toLowerCase();
+
+    if (!accountHint) {
+      const mParty =
+        txt.match(/(?:statement\s+for|ledger\s+of|customer\s*name\s*[:\-]|customer\s*[:\-]|party\s*name\s*[:\-]|party\s*[:\-]|account\s*holder\s*[:\-]|name\s*[:\-]|ग्राहक\s*[:\-]|खाता\s*[:\-])\s*(.+)$/i) ||
+        txt.match(/^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F\s.]{1,40})\s*(?:\+91[\s-]?)?\d{10}$/);
+      if (mParty && mParty[1]) {
+        const candidate = cleanPartyName(mParty[1]);
+        if (candidate && !/khatabook|statement|summary|report|page\s*\d+/i.test(candidate)) {
+          accountHint = candidate;
+        }
+      }
+    }
+
+    if (openingBalance === null && (lower.includes('opening bal') || lower.includes('op. bal') || lower.includes('previous bal') || lower.includes('पिछला बाकी'))) {
+      const parsed = parseInlineAmountWithSide(txt);
+      if (parsed) {
+        openingBalance = parsed.amount;
+        openingBalanceSide = parsed.side || 'Dr';
+      }
+    }
+
+    if (lower.includes('closing bal') || lower.includes('net balance') || lower.includes('final balance') || lower.includes('you will get') || lower.includes('you will give') || lower.includes('अंतिम शेष')) {
+      const parsed = parseInlineAmountWithSide(txt);
+      if (parsed) {
+        closingBalance = parsed.amount;
+        closingBalanceSide = parsed.side || parseBalanceSide(txt) || 'Dr';
+      }
+    }
+  }
+
+  const rows: NonNullable<PageExtractPayload['rows']> = [];
+  for (const ln of lines) {
+    const dateParsed = extractDatePrefixFromLine(ln.fullText);
+    if (!dateParsed) continue;
+
+    // Extract numeric cells with their x coordinates
+    const numCells: Array<{ x: number; amount: number; side: 'Dr' | 'Cr' | null; raw: string }> = [];
+    const textCells: Array<{ x: number; text: string }> = [];
+
+    for (const cell of ln.items) {
+      if (extractDatePrefixFromLine(cell.text)) continue;
+      // Ignore pure date fragments inside first 80pt
+      if (/^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/.test(cell.text) || /^\d{1,2}:\d{2}/.test(cell.text)) {
+        continue;
+      }
+      const amtMatch = cell.text.match(/^(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(dr\.?|cr\.?)?$/i);
+      if (amtMatch) {
+        const val = Number(amtMatch[1].replace(/,/g, ''));
+        if (Number.isFinite(val)) {
+          numCells.push({
+            x: cell.x,
+            amount: val,
+            side: amtMatch[2] ? parseBalanceSide(amtMatch[2]) : null,
+            raw: cell.text,
+          });
+          continue;
+        }
+      }
+      textCells.push(cell);
+    }
+
+    if (numCells.length === 0) continue;
+
+    let debit = 0;
+    let credit = 0;
+    let balance: number | null = null;
+    let balanceSide: 'Dr' | 'Cr' | null = null;
+
+    if (debitColX !== null && creditColX !== null) {
+      for (const nc of numCells) {
+        const dDebit = Math.abs(nc.x - debitColX);
+        const dCredit = Math.abs(nc.x - creditColX);
+        const dBal = balColX !== null ? Math.abs(nc.x - balColX) : Infinity;
+
+        if (dBal < dDebit && dBal < dCredit && dBal < 95) {
+          balance = nc.amount;
+          balanceSide = nc.side;
+        } else if (dDebit <= dCredit) {
+          debit += nc.amount;
+        } else {
+          credit += nc.amount;
+        }
+      }
+    } else if (numCells.length === 1) {
+      const lower = ln.fullText.toLowerCase();
+      if (lower.includes('got') || lower.includes('cr') || lower.includes('received') || lower.includes('jama') || lower.includes('मिला')) {
+        credit = numCells[0].amount;
+      } else {
+        debit = numCells[0].amount;
+      }
+    } else if (numCells.length === 2) {
+      const lower = ln.fullText.toLowerCase();
+      if (numCells[1].side) {
+        balance = numCells[1].amount;
+        balanceSide = numCells[1].side;
+        if (lower.includes('got') || lower.includes('received') || lower.includes('mila') || lower.includes('jama')) {
+          credit = numCells[0].amount;
+        } else {
+          debit = numCells[0].amount;
+        }
+      } else {
+        debit = numCells[0].amount;
+        credit = numCells[1].amount;
+      }
+    } else {
+      debit = numCells[0].amount;
+      credit = numCells[1].amount;
+      balance = numCells[numCells.length - 1].amount;
+      balanceSide = numCells[numCells.length - 1].side;
+    }
+
+    // Build particulars & optional partyName
+    let rowParty = accountHint;
+    if (partyColX !== null) {
+      const partyItem = textCells.find((c) => Math.abs(c.x - partyColX!) < 90);
+      if (partyItem) {
+        const cleaned = cleanPartyName(partyItem.text);
+        if (cleaned) rowParty = cleaned;
+      }
+    }
+
+    const particulars =
+      textCells
+        .map((c) => c.text)
+        .join(' ')
+        .replace(dateParsed.date, '')
+        .replace(/\s+/g, ' ')
+        .trim() || 'Khatabook Entry';
+
+    if (isNoiseSummaryRow(particulars, debit, credit)) continue;
+
+    rows.push({
+      date: dateParsed.date,
+      partyName: rowParty,
+      particulars,
+      debit,
+      credit,
+      balance,
+      balanceSide,
+      utr: '',
+    });
+  }
+
+  return {
+    accountHint: accountHint || undefined,
+    reportType: partyColX !== null ? 'multi_customer' : accountHint ? 'single_customer' : 'rojmel',
+    openingBalance,
+    openingBalanceSide,
+    closingBalance,
+    closingBalanceSide,
+    rows,
+  };
+}
+

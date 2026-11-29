@@ -1,0 +1,299 @@
+export type StaffMember = 'Suraj' | 'Sanjay' | 'Bhai';
+
+export type BucketType = 'bucket1' | 'bucket2' | 'bucket3';
+
+export type DatePeriod = 'today' | 'yesterday' | '7days' | '1month' | '1year' | 'custom';
+
+export type EntryMode = 'aeps' | 'dmt' | 'debit' | 'credit' | 'transfer';
+
+export type ItrClass = 'dukan_kharch' | 'loan_emi' | 'ghar_kharch' | 'party_other';
+
+export interface ShopAccount {
+  id: string;
+  shop_id: string;
+  name: string;
+  category: string;
+  opening: number;
+  balance: number;
+}
+
+export interface ShopTransaction {
+  id: number;
+  shop_id: string;
+  from_account_id: string;
+  to_account_id: string;
+  amount: number;
+  fee: number;
+  note: string;
+  staff: string;
+  source: string;
+  created_at: string;
+}
+
+export interface PendingAlert {
+  id: number;
+  shop_id: string;
+  source_app: string;
+  raw_text: string;
+  detected_type: string;
+  detected_amount: number;
+  suggested_from_account: string | null;
+  suggested_to_account: string | null;
+  status: 'pending' | 'posted' | 'dismissed' | 'duplicate' | string;
+  created_at: string;
+}
+
+export interface WalkInCustomer {
+  id: string;
+  name: string;
+  phone: string;
+  aadhaarLast4: string;
+  aadhaarNumber?: string;
+  fatherOrHusbandName?: string;
+  villageOrAddress?: string;
+  pan: string;
+  janAadhaarOrAccount?: string;
+  serviceType: string;
+  amount: number;
+  photoDataUrl: string;
+  docPhotoDataUrl?: string;
+  note: string;
+  staff: StaffMember;
+  accountId?: string;
+  txId?: number;
+  supabaseId?: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface KycPrefillEntryPayload {
+  customer: WalkInCustomer;
+  nonce: number;
+}
+
+export type ScanPartyMode = 'auto' | 'single_party' | 'multi_party' | 'shop_account';
+
+export type StatementPerspective = 'our_books' | 'bank_statement';
+
+export interface ParsedScannerRow {
+  id: string;
+  date: string;
+  partyName?: string;
+  particulars: string;
+  debit: number;
+  credit: number;
+  balance: number | null;
+  balanceSide?: 'Dr' | 'Cr' | null;
+  utr?: string;
+  mathValid?: boolean | null;
+  mathNote?: string;
+  selected: boolean;
+  pageNumber?: number;
+}
+
+export type BalanceActionMode = 'add' | 'minus' | 'replace' | 'new_account';
+
+export interface AccountMatchCandidate {
+  account: ShopAccount;
+  score: number;
+  reason: string;
+  isActive: boolean;
+  isRecent: boolean;
+}
+
+export interface ScannerAccountPreview {
+  groupKey: string;
+  partyName: string;
+  englishNameHint?: string;
+  matchedAccountId: string | null;
+  matchedAccountName: string | null;
+  selectedAccountIds: string[];
+  multiAccountSplitMode: 'split' | 'each';
+  matchConfirmed: boolean;
+  candidates: AccountMatchCandidate[];
+  bucket: BucketType;
+  category: string;
+  reconcileMode: 'exact_statement' | 'append_only';
+  balanceAction: BalanceActionMode | null;
+  perspective: StatementPerspective;
+  openingSignedDr: number;
+  calculatedSignedDr: number;
+  statementSignedDr: number | null;
+  debitCount: number;
+  creditCount: number;
+  totalDebit: number;
+  totalCredit: number;
+  rows: ParsedScannerRow[];
+  learnedGreenDebitReason?: string | null;
+  isAmbiguousCreditDebit?: boolean;
+}
+
+export interface AccountImportBatch {
+  partyName: string;
+  matchedAccountId: string | null;
+  selectedAccountIds?: string[];
+  multiAccountSplitMode?: 'split' | 'each';
+  bucket: BucketType;
+  category: string;
+  reconcileMode: 'exact_statement' | 'append_only';
+  balanceAction: BalanceActionMode;
+  perspective: StatementPerspective;
+  openingSignedDr: number;
+  calculatedSignedDr: number;
+  statementSignedDr: number | null;
+  rows: ParsedScannerRow[];
+  sourceLabel: string;
+  forceCreateNew?: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+}
+
+export interface ShopQrScanner {
+  id: string;
+  label: string;
+  upiId: string;
+  merchantName: string;
+  keywords: string[];
+  linkedAccountId: string;
+  qrImageDataUrl?: string;
+  createdAt: string;
+}
+
+export interface PendingScannerConfirm {
+  id: string;
+  flow: 'scanner_credit' | 'upi_debit';
+  scannerId?: string;
+  scannerName: string;
+  linkedAccountId: string;
+  counterpartyAccountId?: string;
+  itrClass?: ItrClass;
+  purposeType?: 'money_transfer' | 'scanner_galla_deduct' | string;
+  receiverInfo?: string;
+  purposeLabel?: string;
+  amount: number;
+  fee?: number;
+  note: string;
+  timestamp: string;
+  alertId?: number;
+  sourceApp?: string;
+  rawText?: string;
+}
+
+export interface BalanceChangeRecord {
+  accountId: string;
+  accountName: string;
+  beforeRaw: number;
+  afterRaw: number;
+  beforeLabel: string;
+  afterLabel: string;
+}
+
+export interface BalanceUpdateNotice {
+  id: string;
+  actionLabel: string;
+  changes: BalanceChangeRecord[];
+  timestamp: string;
+}
+
+export interface EditTransactionDraft {
+  amount: number;
+  fee: number;
+  fromAccountId: string;
+  toAccountId: string;
+  singleDirection?: 'debit' | 'credit';
+  note: string;
+}
+
+export type BulkPortalActionMode = 'add' | 'minus' | 'replace' | 'make_dr' | 'flip_sign';
+
+export interface BulkPortalUpdateItem {
+  account: ShopAccount;
+  currentRaw: number;
+  targetRaw: number;
+  rawDelta: number;
+  changeAmount: number;
+  changeDirectionLabel: string;
+}
+
+export interface BulkPortalUpdateMeta {
+  actionMode: BulkPortalActionMode;
+  note: string;
+  date: string;
+  staff: StaffMember;
+}
+
+export type SpecialKhataKind = 'vyapar' | 'kharcha' | 'mal';
+
+export type MainHisabPushOption =
+  | 'view_only'
+  | 'credit'
+  | 'debit'
+  | 'udhari'
+  | 'assets'
+  | 'loan'
+  | 'replace';
+
+export interface StandaloneKhatabookPushMeta {
+  option: MainHisabPushOption;
+  targetAccountId?: string;
+  targetAccountName?: string;
+  pushedAt: string;
+  txId?: number;
+}
+
+export interface StandaloneKhatabookEntry {
+  id: string;
+  partyName: string;
+  phone?: string;
+  amount: number;
+  direction: 'diya' | 'mila';
+  date: string;
+  note: string;
+  staff: StaffMember;
+  pushedToMain?: StandaloneKhatabookPushMeta | null;
+  supabaseId?: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface MainHisabPushRequest {
+  sourceKind: 'khatabook' | SpecialKhataKind;
+  title: string;
+  subtitle?: string;
+  partyName: string;
+  amount: number;
+  suggestedDirection?: 'diya' | 'mila';
+  date: string;
+  note: string;
+  staff: StaffMember;
+  sourceAccount?: ShopAccount;
+  khatabookEntryId?: string;
+}
+
+export type UniversalAccountType = BucketType | SpecialKhataKind;
+
+export interface SwipeConvertModalRequest {
+  accounts: ShopAccount[];
+  initialMode?: 'convert_type' | 'swipe_amount';
+  prefillAmount?: number;
+  prefillNote?: string;
+}
+
+export interface SwipeConvertExecutionPayload {
+  mode: 'convert_type' | 'swipe_amount';
+  sourceAccounts: ShopAccount[];
+  targetType: UniversalAccountType;
+  targetCategory: string;
+  alignSignWithTarget?: boolean;
+  amount?: number;
+  targetAccountId?: string;
+  createNewTargetName?: string;
+  swipeBehavior?: 'move_balance' | 'double_entry_cr_to_dr';
+  note: string;
+  staff: StaffMember;
+}

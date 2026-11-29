@@ -1,0 +1,6 @@
+{
+  "name": "Dhanlaxmi Smart Hisab AI",
+  "description": "Hindi & English CSC / E-Mitra / SBI Sewa Kendra shop accounting, 3-Bucket Tally ledger, live mobile SMS alerts, AI scanner, and night closing hisab.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

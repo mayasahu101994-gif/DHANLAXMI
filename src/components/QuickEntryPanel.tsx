@@ -1,0 +1,1917 @@
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import {
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  CheckCircle2,
+  UserCheck,
+  FileDown,
+  Upload,
+  Mic,
+  QrCode,
+  ArrowUpRight,
+  ArrowDownLeft,
+  Search,
+  X,
+  Sparkles,
+} from 'lucide-react';
+import type {
+  BalanceChangeRecord,
+  EntryMode,
+  ItrClass,
+  KycPrefillEntryPayload,
+  PendingScannerConfirm,
+  ShopAccount,
+  ShopQrScanner,
+  StaffMember,
+  WalkInCustomer,
+} from '../types/hisab';
+import { callGeminiExtract } from '../lib/geminiClient';
+import { compressImageTo150KB, downloadKycProofSlipPdf } from '../lib/exportUtils';
+import {
+  formatINR,
+  formatRawBalance,
+  getAccountBucket,
+  getAccountVisualMeta,
+  getDisplayBalance,
+} from '../lib/accounting';
+import {
+  learnGreenDebitAccounts,
+  matchesLearnedGreenDebitRule,
+  resolveAmbiguousCreditOrDebitSuggestion,
+} from '../lib/greenDebitRules';
+import { deriveAadhaarLast4, formatAadhaarDisplay, searchKycCustomers } from '../lib/kycVault';
+
+export type KioskPresetId =
+  | 'aeps_sbi'
+  | 'aeps_paypoint'
+  | 'aeps_spice'
+  | 'dmt_transfer'
+  | 'emitra_bill';
+
+interface QuickEntryPanelProps {
+  accounts: ShopAccount[];
+  scanners: ShopQrScanner[];
+  walkInCustomers?: WalkInCustomer[];
+  staff: StaffMember;
+  activePresetRequest?: { preset: KioskPresetId; nonce: number } | null;
+  prefilledKyc?: KycPrefillEntryPayload | null;
+  onOpenVoiceAi: () => void;
+  onOpenScannersModal: () => void;
+  onOpenKycVault?: () => void;
+  onTriggerScannerConfirm: (confirmData: PendingScannerConfirm) => void;
+  onPostEntry: (payload: {
+    mode: EntryMode;
+    amount: number;
+    fee: number;
+    fromAccountId: string;
+    toAccountId: string;
+    itrClass: ItrClass;
+    loanPrincipal?: number;
+    loanInterest?: number;
+    loanLiabilityAccountId?: string;
+    paidFromAccountId?: string;
+    note: string;
+    source: string;
+    kycCustomer?: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string };
+  }) => Promise<{ kycRecord?: WalkInCustomer; changes?: BalanceChangeRecord[] } | WalkInCustomer | void>;
+}
+
+const FEE_CHIPS = [0, 10, 20, 30, 50, 100];
+
+export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
+  accounts,
+  scanners,
+  walkInCustomers = [],
+  staff,
+  activePresetRequest,
+  prefilledKyc,
+  onOpenVoiceAi,
+  onOpenScannersModal,
+  onOpenKycVault,
+  onTriggerScannerConfirm,
+  onPostEntry,
+}) => {
+  const defaultCashAcc = useMemo(
+    () => accounts.find((a) => a.name.toLowerCase().includes('cash galla')) || accounts[0] || null,
+    [accounts]
+  );
+  const defaultCash = defaultCashAcc?.id || '';
+  const cashGallaVisual = useMemo(
+    () => (defaultCashAcc ? getAccountVisualMeta(defaultCashAcc) : null),
+    [defaultCashAcc]
+  );
+
+  const defaultPortal = useMemo(
+    () =>
+      accounts.find((a) => a.name.toLowerCase().includes('sbi bank'))?.id ||
+      accounts.find((a) => a.name.toLowerCase().includes('e-mitra'))?.id ||
+      accounts.find((a) => a.id !== defaultCash)?.id ||
+      defaultCash,
+    [accounts, defaultCash]
+  );
+
+  const defaultLoanAcc = useMemo(
+    () => accounts.find((a) => getAccountBucket(a) === 'bucket3')?.id || '',
+    [accounts]
+  );
+
+  const [mode, setMode] = useState<EntryMode>('aeps');
+  const [activePreset, setActivePreset] = useState<KioskPresetId | null>('aeps_sbi');
+  const [amount, setAmount] = useState('');
+  const [fee, setFee] = useState('');
+  const [fromAcc, setFromAcc] = useState('');
+  const [toAcc, setToAcc] = useState('');
+  const [paidFromAcc, setPaidFromAcc] = useState('');
+  const [itrClass, setItrClass] = useState<ItrClass>('dukan_kharch');
+  const [loanPrincipal, setLoanPrincipal] = useState('');
+  const [loanInterest, setLoanInterest] = useState('');
+  const [loanLiabilityAcc, setLoanLiabilityAcc] = useState('');
+  const [note, setNote] = useState('');
+  const [customerQuickInfo, setCustomerQuickInfo] = useState('');
+
+  // Optional Customer KYC Drawer + Quick Lookup
+  const [kycOpen, setKycOpen] = useState(false);
+  const [loadedKycId, setLoadedKycId] = useState<string | undefined>(undefined);
+  const [loadedKycSupabaseId, setLoadedKycSupabaseId] = useState<number | undefined>(undefined);
+  const [custName, setCustName] = useState('');
+  const [custFather, setCustFather] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [custAadhaarFull, setCustAadhaarFull] = useState('');
+  const [custAadhaar4, setCustAadhaar4] = useState('');
+  const [custVillage, setCustVillage] = useState('');
+  const [custPan, setCustPan] = useState('');
+  const [custJanAadhaar, setCustJanAadhaar] = useState('');
+  const [custService, setCustService] = useState('AEPS Cash Withdrawal');
+  const [custPhoto, setCustPhoto] = useState('');
+  const [custDocPhoto, setCustDocPhoto] = useState('');
+  const [lastSavedKyc, setLastSavedKyc] = useState<WalkInCustomer | null>(null);
+
+  const [kycLookupOpen, setKycLookupOpen] = useState(false);
+  const [kycLookupQuery, setKycLookupQuery] = useState('');
+
+  const [extracting, setExtracting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+
+  // Scanner Auto-Credit & UPI Transfer Auto-Debit Quick Action Drawer
+  const [upiQuickMode, setUpiQuickMode] = useState<'none' | 'scanner_credit' | 'upi_debit'>('none');
+  const [selectedScannerId, setSelectedScannerId] = useState('');
+  const [upiQuickAmt, setUpiQuickAmt] = useState('');
+  const [upiQuickFromAcc, setUpiQuickFromAcc] = useState('');
+  const [upiQuickToAcc, setUpiQuickToAcc] = useState('');
+  const [upiQuickItr, setUpiQuickItr] = useState<ItrClass>('party_other');
+  const [upiQuickNote, setUpiQuickNote] = useState('');
+
+  const receiptInputRef = useRef<HTMLInputElement>(null);
+  const kycPhotoRef = useRef<HTMLInputElement>(null);
+
+  const effectiveFrom =
+    fromAcc || (mode === 'aeps' || mode === 'debit' || mode === 'credit' ? defaultCash : defaultPortal);
+  const effectiveTo = toAcc || (mode === 'aeps' ? defaultPortal : defaultCash);
+  const effectivePaidFrom = paidFromAcc || defaultCash;
+  const effectiveLoanLiability = loanLiabilityAcc || defaultLoanAcc;
+  const activeScanner =
+    scanners.find((s) => s.id === selectedScannerId) || scanners[0] || null;
+  const effectiveUpiDebitFrom =
+    upiQuickFromAcc ||
+    accounts.find((a) => a.name.toLowerCase().includes('upi bank'))?.id ||
+    defaultPortal;
+
+  const findAccountByKeywords = (keywords: string[]) => {
+    const found = accounts.find((a) =>
+      keywords.some((kw) => a.name.toLowerCase().includes(kw.toLowerCase()))
+    );
+    return found?.id || defaultPortal;
+  };
+
+  const applyKioskPreset = (preset: KioskPresetId) => {
+    setActivePreset(preset);
+    setFeedback(null);
+    if (preset === 'aeps_sbi') {
+      setMode('aeps');
+      setFromAcc(defaultCash);
+      setToAcc(findAccountByKeywords(['sbi bank', 'bc portal', 'sbi']));
+      setCustService('AEPS · SBI CSP');
+      if (!note) setNote('AEPS · SBI CSP');
+    } else if (preset === 'aeps_paypoint') {
+      setMode('aeps');
+      setFromAcc(defaultCash);
+      setToAcc(findAccountByKeywords(['paypoint', 'digikhata']));
+      setCustService('AEPS · PayPoint');
+      if (!note) setNote('AEPS · PayPoint');
+    } else if (preset === 'aeps_spice') {
+      setMode('aeps');
+      setFromAcc(defaultCash);
+      setToAcc(findAccountByKeywords(['spice', 'digipay', 'rapipay', 'a2z']));
+      setCustService('AEPS · Spice Money');
+      if (!note) setNote('AEPS · Spice Money');
+    } else if (preset === 'dmt_transfer') {
+      setMode('dmt');
+      setFromAcc(findAccountByKeywords(['upi bank', 'sbi bank', 'paypoint']));
+      setToAcc(defaultCash);
+      setCustService('DMT Money Transfer');
+      if (!note) setNote('DMT Money Transfer');
+    } else if (preset === 'emitra_bill') {
+      setMode('dmt');
+      setFromAcc(findAccountByKeywords(['e-mitra', 'emitra', 'cms']));
+      setToAcc(defaultCash);
+      setCustService('e-Mitra / Bill Pay');
+      if (!note) setNote('e-Mitra / Bill Pay');
+    }
+  };
+
+  const applyLoadedKyc = (customer: WalkInCustomer) => {
+    setLoadedKycId(customer.id);
+    setLoadedKycSupabaseId(customer.supabaseId);
+    setCustName(customer.name || '');
+    setCustFather(customer.fatherOrHusbandName || '');
+    setCustPhone(customer.phone || '');
+    setCustAadhaarFull(customer.aadhaarNumber || '');
+    setCustAadhaar4(deriveAadhaarLast4(customer.aadhaarNumber, customer.aadhaarLast4));
+    setCustVillage(customer.villageOrAddress || '');
+    setCustPan(customer.pan || '');
+    setCustJanAadhaar(customer.janAadhaarOrAccount || '');
+    if (customer.serviceType) setCustService(customer.serviceType);
+    setCustPhoto(customer.photoDataUrl || '');
+    setCustDocPhoto(customer.docPhotoDataUrl || '');
+    const quickStr = [customer.name, customer.phone].filter(Boolean).join(' · ');
+    setCustomerQuickInfo(quickStr);
+    setKycOpen(true);
+    setKycLookupOpen(false);
+    setKycLookupQuery('');
+    setFeedback({
+      type: 'ok',
+      msg: `Loaded KYC profile for "${customer.name}"${customer.phone ? ` (${customer.phone})` : ''}.`,
+    });
+  };
+
+  useEffect(() => {
+    if (prefilledKyc?.customer) {
+      applyLoadedKyc(prefilledKyc.customer);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefilledKyc?.nonce]);
+
+  const kycLookupMatches = useMemo(
+    () => searchKycCustomers(walkInCustomers, kycLookupQuery, 'all', accounts).slice(0, 12),
+    [walkInCustomers, kycLookupQuery, accounts]
+  );
+
+  useEffect(() => {
+    if (activePresetRequest) {
+      applyKioskPreset(activePresetRequest.preset);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePresetRequest?.nonce]);
+
+  const handleModeSwitch = (nextMode: EntryMode) => {
+    setMode(nextMode);
+    setActivePreset(null);
+    setFeedback(null);
+    if (nextMode === 'aeps') {
+      setFromAcc(defaultCash);
+      setToAcc(defaultPortal);
+      setCustService('AEPS Cash Withdrawal');
+    } else if (nextMode === 'dmt') {
+      setFromAcc(defaultPortal);
+      setToAcc(defaultCash);
+      setCustService('DMT Money Transfer');
+    } else if (nextMode === 'debit') {
+      setFromAcc(defaultCash);
+      setToAcc(accounts.find((a) => getAccountBucket(a) === 'bucket2')?.id || defaultCash);
+      setCustService('Cash / Expense Payment');
+    } else if (nextMode === 'credit') {
+      setFromAcc(defaultCash);
+      setToAcc(defaultCash);
+      setCustService('Payment Received');
+    } else {
+      setFromAcc(defaultPortal);
+      setToAcc(defaultCash);
+    }
+  };
+
+  const handleReceiptAiUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setExtracting(true);
+    setFeedback(null);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve((reader.result as string).split(',')[1] || '');
+        reader.onerror = () => reject(new Error('Failed to read image'));
+        reader.readAsDataURL(file);
+      });
+
+      const res = await callGeminiExtract<{
+        mode: EntryMode;
+        amount: number;
+        fee: number;
+        fromAccountId: string;
+        toAccountId: string;
+        itrClass: ItrClass;
+        note: string;
+        utr?: string;
+      }>({
+        task: 'receipt',
+        imageBase64: base64,
+        mimeType: file.type || 'image/jpeg',
+        text: 'Extract transaction amount, fee/commission, mode (AEPS/DMT/UPI/Debit/Credit), UTR, and best matching shop accounts from this receipt/screenshot.',
+        accountsContext: accounts.map((a) => ({ id: a.id, name: a.name, category: a.category })),
+      });
+
+      const d = res.data;
+      if (d.mode) setMode(d.mode);
+      if (d.amount) setAmount(String(d.amount));
+      if (d.fee) setFee(String(d.fee));
+      if (d.fromAccountId) setFromAcc(d.fromAccountId);
+      if (d.toAccountId) setToAcc(d.toAccountId);
+      if (d.itrClass) setItrClass(d.itrClass);
+      const utrSuffix = d.utr ? ` [UTR: ${d.utr}]` : '';
+      setNote(`${d.note || 'AI Receipt Extracted'}${utrSuffix}`);
+      setFeedback({ type: 'ok', msg: `AI extracted ₹${d.amount || 0} (${res.modelUsed}). Review and save.` });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Receipt AI extraction failed',
+      });
+    } finally {
+      setExtracting(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleKycPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImageTo150KB(file);
+      setCustPhoto(compressed);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Photo compression failed',
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const [pendingSingleConfirm, setPendingSingleConfirm] = useState<{
+    chosenMode: 'debit' | 'credit';
+    finalAmt: number;
+    parsedFee: number;
+    pPrincipal: number;
+    pInterest: number;
+    combinedNote: string;
+    hasKyc: boolean;
+    cleanFullAadhaar: string;
+    learnedReason: string | null;
+  } | null>(null);
+
+  const executePostEntry = async (
+    resolvedMode: EntryMode,
+    finalAmt: number,
+    parsedFee: number,
+    pPrincipal: number,
+    pInterest: number,
+    combinedNote: string,
+    hasKyc: boolean,
+    cleanFullAadhaar: string
+  ) => {
+    setSubmitting(true);
+    try {
+      const sourceMap: Record<EntryMode, string> = {
+        aeps: 'AEPS Cash Withdrawal',
+        dmt: 'DMT Money Transfer',
+        debit:
+          itrClass === 'loan_emi'
+            ? 'DEBIT (Dr.) — Loan EMI & Byaj'
+            : itrClass === 'dukan_kharch'
+            ? 'DEBIT (Dr.) — Dukan Kharch (ITR)'
+            : itrClass === 'ghar_kharch'
+            ? 'DEBIT (Dr.) — Ghar Kharch (Drawings)'
+            : 'Direct Debit',
+        credit: 'Direct Add (Credit)',
+        transfer: 'Account Transfer',
+      };
+
+      const postResult = await onPostEntry({
+        mode: resolvedMode,
+        amount: finalAmt,
+        fee: parsedFee,
+        fromAccountId: effectiveFrom,
+        toAccountId: resolvedMode === 'debit' || resolvedMode === 'credit' ? effectiveFrom : effectiveTo,
+        itrClass,
+        loanPrincipal: pPrincipal,
+        loanInterest: pInterest,
+        loanLiabilityAccountId: effectiveLoanLiability,
+        paidFromAccountId: effectivePaidFrom,
+        note: combinedNote,
+        source: sourceMap[resolvedMode],
+        kycCustomer: hasKyc
+          ? {
+              id: loadedKycId,
+              supabaseId: loadedKycSupabaseId,
+              name: custName.trim() || customerQuickInfo.trim() || 'Walk-In Customer',
+              fatherOrHusbandName: custFather.trim() || undefined,
+              phone: custPhone.trim(),
+              aadhaarNumber: cleanFullAadhaar || undefined,
+              aadhaarLast4: deriveAadhaarLast4(cleanFullAadhaar, custAadhaar4),
+              villageOrAddress: custVillage.trim() || undefined,
+              pan: custPan.trim().toUpperCase(),
+              janAadhaarOrAccount: custJanAadhaar.trim() || undefined,
+              serviceType: custService,
+              amount: finalAmt,
+              photoDataUrl: custPhoto,
+              docPhotoDataUrl: custDocPhoto || undefined,
+              note: combinedNote,
+              staff,
+              accountId: effectiveTo,
+            }
+          : undefined,
+      });
+
+      if (resolvedMode === 'debit') {
+        const targetAcc = accounts.find((a) => a.id === effectiveFrom);
+        if (targetAcc && getAccountBucket(targetAcc) === 'bucket1') {
+          learnGreenDebitAccounts([targetAcc]);
+        }
+      }
+
+      const savedKyc =
+        postResult && typeof postResult === 'object' && 'kycRecord' in postResult
+          ? postResult.kycRecord
+          : (postResult as WalkInCustomer | undefined);
+      const changes =
+        postResult && typeof postResult === 'object' && 'changes' in postResult
+          ? postResult.changes || []
+          : [];
+
+      if (savedKyc) {
+        setLastSavedKyc(savedKyc);
+      }
+      setAmount('');
+      setFee('');
+      setLoanPrincipal('');
+      setLoanInterest('');
+      setNote('');
+      setCustomerQuickInfo('');
+      setLoadedKycId(undefined);
+      setLoadedKycSupabaseId(undefined);
+      setCustName('');
+      setCustFather('');
+      setCustPhone('');
+      setCustAadhaarFull('');
+      setCustAadhaar4('');
+      setCustVillage('');
+      setCustPan('');
+      setCustJanAadhaar('');
+      setCustPhoto('');
+      setCustDocPhoto('');
+      const changeStr = changes
+        .map((c) => `Updated ${c.accountName}: ${c.beforeLabel} → ${c.afterLabel}`)
+        .join(' | ');
+      setFeedback({
+        type: 'ok',
+        msg: changeStr
+          ? `${changeStr} (Saved by ${staff})`
+          : `Entry posted (${formatINR(finalAmt)}) by ${staff}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Failed to post entry',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+
+    const parsedAmt = Number(amount);
+    const parsedFee = Number(fee || 0);
+    const pPrincipal = Number(loanPrincipal || 0);
+    const pInterest = Number(loanInterest || 0);
+
+    const finalAmt =
+      mode === 'debit' && itrClass === 'loan_emi' && (pPrincipal > 0 || pInterest > 0)
+        ? pPrincipal + pInterest
+        : parsedAmt;
+
+    if (!finalAmt || finalAmt <= 0) {
+      setFeedback({ type: 'err', msg: 'Please enter a valid positive amount (₹).' });
+      return;
+    }
+
+    const combinedNote = [customerQuickInfo.trim(), note.trim()].filter(Boolean).join(' · ');
+    const hasKyc = Boolean(custName.trim() || custPhone.trim() || custPhoto);
+    const cleanFullAadhaar = custAadhaarFull.replace(/\D/g, '').slice(0, 12);
+
+    if ((mode === 'debit' || mode === 'credit') && !(mode === 'debit' && itrClass === 'loan_emi')) {
+      const targetAcc = accounts.find((a) => a.id === effectiveFrom);
+      const suggestion = resolveAmbiguousCreditOrDebitSuggestion(targetAcc, mode);
+      setPendingSingleConfirm({
+        chosenMode: suggestion.learnedMatch.matched ? suggestion.defaultChoice : mode,
+        finalAmt,
+        parsedFee,
+        pPrincipal,
+        pInterest,
+        combinedNote,
+        hasKyc,
+        cleanFullAadhaar,
+        learnedReason: suggestion.learnedMatch.reason,
+      });
+      return;
+    }
+
+    await executePostEntry(
+      mode,
+      finalAmt,
+      parsedFee,
+      pPrincipal,
+      pInterest,
+      combinedNote,
+      hasKyc,
+      cleanFullAadhaar
+    );
+  };
+
+  const renderAccountOption = (a: ShopAccount) => {
+    const d = getDisplayBalance(a);
+    return (
+      <option key={a.id} value={a.id}>
+        {a.name} ({formatINR(d.absAmount)} {d.side})
+      </option>
+    );
+  };
+
+  const submitButtonLabel = () => {
+    if (submitting) return 'Saving to Live Supabase...';
+    if (mode === 'aeps') return 'Save Cash Withdrawal (AEPS / UPI)';
+    if (mode === 'dmt') return 'Save Money Transfer (DMT / UPI)';
+    if (mode === 'debit') return 'Save DEBIT (Diya / Kharch)';
+    if (mode === 'credit') return 'Save CREDIT (Aaya / Jama)';
+    return 'Save TRANSFER (Khate Se Khate)';
+  };
+
+  const kioskChips: { id: KioskPresetId; label: string }[] = [
+    { id: 'aeps_sbi', label: '🏧 AEPS · SBI CSP' },
+    { id: 'aeps_paypoint', label: '🏧 AEPS · PayPoint' },
+    { id: 'aeps_spice', label: '🏧 AEPS · Spice Money' },
+    { id: 'dmt_transfer', label: '💸 DMT Transfer' },
+    { id: 'emitra_bill', label: '🏛️ e-Mitra / Bill Pay' },
+  ];
+
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">
+            Quick Auto Debit &amp; Credit Entry
+          </h2>
+          <p className="text-xs text-slate-500">
+            Live direct balance update · Staff: <span className="font-semibold text-slate-700">{staff}</span>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setKycLookupOpen((v) => !v)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0"
+          >
+            <Search className="h-3.5 w-3.5" />
+            Search Saved KYC ({walkInCustomers.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenScannersModal}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+          >
+            <QrCode className="h-3.5 w-3.5" />
+            QR Scanners / UPI IDs ({scanners.length})
+          </button>
+
+          <input
+            ref={receiptInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleReceiptAiUpload}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => receiptInputRef.current?.click()}
+            disabled={extracting}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+          >
+            {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5 text-blue-700" />}
+            {extracting ? 'Scanning...' : 'Receipt / Screenshot'}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenVoiceAi}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+          >
+            <Mic className="h-3.5 w-3.5" />
+            Hindi Voice
+          </button>
+        </div>
+      </div>
+
+      {/* Inline Quick KYC Lookup Drawer */}
+      {kycLookupOpen && (
+        <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-slate-900">
+                🔍 Quick Customer KYC Lookup — 1-Tap Auto-Fill
+              </h3>
+              <p className="text-[11px] text-slate-600">
+                Search by Name (Hindi/English), Mobile last 4-5 digits, Aadhaar, Father Name, Village or Jan Aadhaar
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {onOpenKycVault && (
+                <button
+                  type="button"
+                  onClick={onOpenKycVault}
+                  className="text-xs font-semibold text-blue-700 hover:underline"
+                >
+                  Open Full KYC Vault →
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setKycLookupOpen(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              autoFocus
+              value={kycLookupQuery}
+              onChange={(e) => setKycLookupQuery(e.target.value)}
+              placeholder="Type name (रमेश / Ramesh), last 4-5 mobile digits, Aadhaar, village..."
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-sm"
+            />
+          </div>
+
+          {kycLookupMatches.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">
+              No saved KYC customer matches &quot;{kycLookupQuery}&quot;.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto">
+              {kycLookupMatches.map(({ customer: c, matchedFields }) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => applyLoadedKyc(c)}
+                  className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-2.5 text-left hover:border-indigo-400 hover:bg-indigo-50/40"
+                >
+                  {c.photoDataUrl ? (
+                    <img
+                      src={c.photoDataUrl}
+                      alt={c.name}
+                      className="h-10 w-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-bold text-slate-600">
+                      {(c.name || 'KY').slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-slate-900 truncate">{c.name}</div>
+                    <div className="font-mono text-[11px] text-slate-600 truncate">
+                      {c.phone || 'No mobile'} · {formatAadhaarDisplay(c, true)}
+                    </div>
+                    <div className="text-[10px] text-indigo-700 truncate">
+                      {matchedFields.length > 0 ? `Match: ${matchedFields.join(', ')}` : c.villageOrAddress || c.serviceType}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 5-Mode Selector (Exact 2-Row Layout) */}
+      <div className="mt-4 space-y-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('aeps')}
+            className={`min-h-[42px] rounded-xl px-4 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
+              mode === 'aeps'
+                ? 'border-teal-700 bg-teal-700 text-white'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            🏧 Cash Withdrawal (AEPS / UPI)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('dmt')}
+            className={`min-h-[42px] rounded-xl px-4 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
+              mode === 'dmt'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            💸 Money Transfer (DMT / UPI)
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('debit')}
+            className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-semibold transition-colors border whitespace-nowrap ${
+              mode === 'debit'
+                ? 'border-blue-700 bg-blue-700 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            DEBIT (Asset Dr. / Diya)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('credit')}
+            className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-semibold transition-colors border whitespace-nowrap ${
+              mode === 'credit'
+                ? 'border-emerald-700 bg-emerald-700 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            CREDIT (Aaya / Received)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('transfer')}
+            className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-semibold transition-colors border whitespace-nowrap ${
+              mode === 'transfer'
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            TRANSFER (Khate Se Khate)
+          </button>
+        </div>
+      </div>
+
+      {/* 1-TAP KIOSK ENTRY CHIPS */}
+      <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2">
+        <span className="text-[11px] font-bold text-slate-600 mr-1 whitespace-nowrap">
+          ⚡ 1-TAP KIOSK ENTRY:
+        </span>
+        {kioskChips.map((chip) => (
+          <button
+            key={chip.id}
+            type="button"
+            onClick={() => applyKioskPreset(chip.id)}
+            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activePreset === chip.id
+                ? 'border-teal-600 bg-teal-50 text-teal-800'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {chip.label}
+          </button>
+        ))}
+
+        <button
+          type="button"
+          onClick={() =>
+            setUpiQuickMode((prev) => (prev === 'scanner_credit' ? 'none' : 'scanner_credit'))
+          }
+          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            upiQuickMode === 'scanner_credit'
+              ? 'border-emerald-700 bg-emerald-700 text-white'
+              : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+          }`}
+        >
+          <ArrowDownLeft className="h-3.5 w-3.5" />
+          Scanner Payment Received
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setUpiQuickMode((prev) => (prev === 'upi_debit' ? 'none' : 'upi_debit'))
+          }
+          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            upiQuickMode === 'upi_debit'
+              ? 'border-rose-700 bg-rose-700 text-white'
+              : 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+          }`}
+        >
+          <ArrowUpRight className="h-3.5 w-3.5" />
+          UPI Payment
+        </button>
+      </div>
+
+      {/* Inline Scanner Payment (Auto Credit) OR UPI Transfer (Auto Debit) Pre-Fill Bar */}
+      {upiQuickMode !== 'none' && (
+        <div
+          className={`mt-3 rounded-xl border p-4 space-y-3 ${
+            upiQuickMode === 'scanner_credit'
+              ? 'border-emerald-200 bg-emerald-50/50'
+              : 'border-rose-200 bg-rose-50/50'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-slate-900">
+                {upiQuickMode === 'scanner_credit'
+                  ? '📲 Scanner Payment Incoming -> Auto Credit (with "Kya ye sahi hai?" Confirmation)'
+                  : '📤 UPI Transfer Outgoing -> Auto Debit (with "Kya ye sahi hai?" Confirmation)'}
+              </h3>
+              <p className="text-[11px] text-slate-600">
+                {upiQuickMode === 'scanner_credit'
+                  ? 'Dr. Linked Scanner / Portal (+Asset) · Cr. Customer / Sales'
+                  : 'Cr. Selected UPI / Bank / Portal (−Asset) · Dr. Receiver / Expense / Party'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUpiQuickMode('none')}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            {upiQuickMode === 'scanner_credit' ? (
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">
+                  Select QR Scanner
+                </label>
+                <select
+                  value={activeScanner?.id || ''}
+                  onChange={(e) => setSelectedScannerId(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
+                >
+                  {scanners.map((sc) => {
+                    const acc = accounts.find((a) => a.id === sc.linkedAccountId);
+                    return (
+                      <option key={sc.id} value={sc.id}>
+                        {sc.label} → {acc?.name || sc.linkedAccountId}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">
+                  From UPI / Bank / Portal (Cr. −)
+                </label>
+                <select
+                  value={effectiveUpiDebitFrom}
+                  onChange={(e) => setUpiQuickFromAcc(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
+                >
+                  {accounts.map(renderAccountOption)}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block font-semibold text-slate-700">
+                Amount (₹)
+              </label>
+              <input
+                type="number"
+                min="1"
+                step="any"
+                value={upiQuickAmt}
+                onChange={(e) => setUpiQuickAmt(e.target.value)}
+                placeholder="e.g. 500"
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm font-bold"
+              />
+            </div>
+
+            {upiQuickMode === 'upi_debit' ? (
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">
+                  To / Reason / Khata
+                </label>
+                <select
+                  value={upiQuickToAcc ? `acc:${upiQuickToAcc}` : `itr:${upiQuickItr}`}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val.startsWith('acc:')) {
+                      setUpiQuickToAcc(val.slice(4));
+                    } else {
+                      setUpiQuickToAcc('');
+                      setUpiQuickItr(val.slice(4) as ItrClass);
+                    }
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                >
+                  <option value="itr:party_other">➖ Receiver / Party / UPI Paid</option>
+                  <option value="itr:dukan_kharch">🏪 Dukan Kharch (ITR Expense)</option>
+                  <option value="itr:ghar_kharch">🏠 Ghar Kharch (Drawings)</option>
+                  {accounts
+                    .filter((a) => a.id !== effectiveUpiDebitFrom)
+                    .map((a) => (
+                      <option key={a.id} value={`acc:${a.id}`}>
+                        Khata: {a.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">
+                  Counterparty (Optional)
+                </label>
+                <select
+                  value={upiQuickToAcc}
+                  onChange={(e) => setUpiQuickToAcc(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                >
+                  <option value="">General Customer / Sales</option>
+                  {accounts
+                    .filter((a) => a.id !== activeScanner?.linkedAccountId)
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block font-semibold text-slate-700">
+                Note / Customer / Receiver
+              </label>
+              <input
+                type="text"
+                value={upiQuickNote}
+                onChange={(e) => setUpiQuickNote(e.target.value)}
+                placeholder={
+                  upiQuickMode === 'scanner_credit'
+                    ? 'Customer name / UTR / QR'
+                    : 'Receiver / Shop expense / UTR'
+                }
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                const amt = Number(upiQuickAmt || 0);
+                if (!amt || amt <= 0) {
+                  setFeedback({ type: 'err', msg: 'Please enter a valid positive amount (₹).' });
+                  return;
+                }
+                if (upiQuickMode === 'scanner_credit') {
+                  const targetAccId = activeScanner?.linkedAccountId || defaultPortal;
+                  onTriggerScannerConfirm({
+                    id: `manual_scan_${Date.now()}`,
+                    flow: 'scanner_credit',
+                    scannerId: activeScanner?.id,
+                    scannerName: activeScanner?.label || 'Digikhata Scanner',
+                    linkedAccountId: targetAccId,
+                    counterpartyAccountId: upiQuickToAcc || undefined,
+                    amount: amt,
+                    note:
+                      upiQuickNote.trim() ||
+                      `QR Payment received on ${activeScanner?.label || 'Scanner'}`,
+                    timestamp: new Date().toISOString(),
+                  });
+                } else {
+                  onTriggerScannerConfirm({
+                    id: `manual_upi_debit_${Date.now()}`,
+                    flow: 'upi_debit',
+                    scannerName: 'UPI Transfer (Auto Debit)',
+                    linkedAccountId: effectiveUpiDebitFrom,
+                    counterpartyAccountId: upiQuickToAcc || undefined,
+                    itrClass: upiQuickItr,
+                    amount: amt,
+                    note: upiQuickNote.trim() || 'Outgoing UPI Transfer',
+                    timestamp: new Date().toISOString(),
+                  });
+                }
+                setUpiQuickAmt('');
+                setUpiQuickNote('');
+                setUpiQuickMode('none');
+              }}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white ${
+                upiQuickMode === 'scanner_credit'
+                  ? 'bg-emerald-700 hover:bg-emerald-800'
+                  : 'bg-rose-700 hover:bg-rose-800'
+              }`}
+            >
+              {upiQuickMode === 'scanner_credit'
+                ? 'Confirm Scanner Credit ("Kya ye sahi hai?") →'
+                : 'Confirm UPI Debit ("Kya ye sahi hai?") →'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+        {mode === 'aeps' && (
+          <div className="space-y-3">
+            <div>
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700">
+                  Select Portal / App (AEPS / UPI) — DEBIT (Dr.) Portal + · CREDIT (Cr.) Cash Galla −
+                </label>
+                <span
+                  className={`font-mono text-xs font-bold tabular-nums ${
+                    cashGallaVisual ? cashGallaVisual.textClass : 'text-slate-600'
+                  }`}
+                >
+                  Cash Galla: {cashGallaVisual ? formatRawBalance(cashGallaVisual.raw) : '₹0'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="md:col-span-2">
+                  <select
+                    value={effectiveTo}
+                    onChange={(e) => setToAcc(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+                  >
+                    {accounts.map(renderAccountOption)}
+                  </select>
+                </div>
+                <div>
+                  <select
+                    value={effectiveFrom}
+                    onChange={(e) => setFromAcc(e.target.value)}
+                    aria-label="Cash Paid From Account"
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-medium text-slate-700"
+                  >
+                    {accounts.map(renderAccountOption)}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  Amount (₹)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder="e.g. 5000"
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm font-semibold text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  Commission / Fee (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={fee}
+                  onChange={(e) => setFee(e.target.value)}
+                  placeholder="e.g. 50"
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm text-slate-900"
+                />
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {FEE_CHIPS.map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setFee(String(val))}
+                      className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
+                        Number(fee) === val && fee !== ''
+                          ? 'border-teal-600 bg-teal-50 text-teal-800'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      ₹{val}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-600">
+                    Customer Name / Mobile (Optional)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setKycLookupOpen(true)}
+                    className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                  >
+                    🔍 Lookup Saved KYC
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={customerQuickInfo}
+                  onChange={(e) => setCustomerQuickInfo(e.target.value)}
+                  placeholder="Walk-in Portal Service / Name / Mobile"
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {mode === 'dmt' && (
+          <div className="space-y-3">
+            <div>
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700">
+                  Select Portal / App (DMT / UPI) — CREDIT (Cr.) Portal − · DEBIT (Dr.) Cash Galla +
+                </label>
+                <span
+                  className={`font-mono text-xs font-bold tabular-nums ${
+                    cashGallaVisual ? cashGallaVisual.textClass : 'text-slate-600'
+                  }`}
+                >
+                  Cash Galla: {cashGallaVisual ? formatRawBalance(cashGallaVisual.raw) : '₹0'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="md:col-span-2">
+                  <select
+                    value={effectiveFrom}
+                    onChange={(e) => setFromAcc(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+                  >
+                    {accounts.map(renderAccountOption)}
+                  </select>
+                </div>
+                <div>
+                  <select
+                    value={effectiveTo}
+                    onChange={(e) => setToAcc(e.target.value)}
+                    aria-label="Cash Received In Account"
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-medium text-slate-700"
+                  >
+                    {accounts.map(renderAccountOption)}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  Amount (₹)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder="e.g. 10000"
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm font-semibold text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  Commission / Fee (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={fee}
+                  onChange={(e) => setFee(e.target.value)}
+                  placeholder="e.g. 100"
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm text-slate-900"
+                />
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {FEE_CHIPS.map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setFee(String(val))}
+                      className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
+                        Number(fee) === val && fee !== ''
+                          ? 'border-blue-600 bg-blue-50 text-blue-800'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      ₹{val}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-600">
+                    Customer Name / Mobile (Optional)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setKycLookupOpen(true)}
+                    className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                  >
+                    🔍 Lookup Saved KYC
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={customerQuickInfo}
+                  onChange={(e) => setCustomerQuickInfo(e.target.value)}
+                  placeholder="Walk-in Portal Service / Name / Mobile"
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {mode === 'debit' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {[
+                { id: 'dukan_kharch' as const, label: '🏪 Dukan Kharch' },
+                { id: 'loan_emi' as const, label: '🏦 Loan EMI & Byaj' },
+                { id: 'ghar_kharch' as const, label: '🏠 Ghar Kharch' },
+                { id: 'party_other' as const, label: '➖ Party / Other' },
+              ].map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setItrClass(c.id)}
+                  className={`min-h-[40px] rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                    itrClass === c.id
+                      ? 'border-blue-700 bg-blue-50 text-blue-800'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+
+            {itrClass === 'loan_emi' ? (
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-rose-200 bg-rose-50/40 p-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Loan / Credit Card (Bucket 3)
+                  </label>
+                  <select
+                    value={effectiveLoanLiability}
+                    onChange={(e) => setLoanLiabilityAcc(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                  >
+                    {accounts.map(renderAccountOption)}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Paid From (Cash / Bank)
+                  </label>
+                  <select
+                    value={effectivePaidFrom}
+                    onChange={(e) => setPaidFromAcc(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                  >
+                    {accounts.map(renderAccountOption)}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Principal (Reduces Liability ₹)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={loanPrincipal}
+                    onChange={(e) => setLoanPrincipal(e.target.value)}
+                    placeholder="e.g. 8500"
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Interest / Byaj (ITR Expense ₹)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={loanInterest}
+                    onChange={(e) => setLoanInterest(e.target.value)}
+                    placeholder="e.g. 1500"
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm font-semibold"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    Debit Account (Dr. Khata)
+                  </label>
+                  <select
+                    value={effectiveFrom}
+                    onChange={(e) => setFromAcc(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+                  >
+                    {accounts.map(renderAccountOption)}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    Amount (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="any"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder="e.g. 1200"
+                    className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm font-semibold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    Customer / Party Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={customerQuickInfo}
+                    onChange={(e) => setCustomerQuickInfo(e.target.value)}
+                    placeholder="Party / Purpose"
+                    className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {mode === 'credit' && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">
+                Credit Account (Cr. Jama Khata)
+              </label>
+              <select
+                value={effectiveFrom}
+                onChange={(e) => setFromAcc(e.target.value)}
+                className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+              >
+                {accounts.map(renderAccountOption)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">
+                Credit Amount (₹)
+              </label>
+              <input
+                type="number"
+                min="1"
+                step="any"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="e.g. 2500"
+                className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm font-semibold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">
+                Fee / Commission (Optional ₹)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={fee}
+                onChange={(e) => setFee(e.target.value)}
+                placeholder="0"
+                className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm text-slate-900"
+              />
+            </div>
+          </div>
+        )}
+
+        {mode === 'transfer' && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">
+                From Account (Cr. — Money Out)
+              </label>
+              <select
+                value={effectiveFrom}
+                onChange={(e) => setFromAcc(e.target.value)}
+                className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+              >
+                {accounts.map(renderAccountOption)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">
+                To Account (Dr. — Money In)
+              </label>
+              <select
+                value={effectiveTo}
+                onChange={(e) => setToAcc(e.target.value)}
+                className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+              >
+                {accounts.map(renderAccountOption)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">
+                Transfer Amount (₹)
+              </label>
+              <input
+                type="number"
+                min="1"
+                step="any"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="e.g. 15000"
+                className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm font-semibold text-slate-900"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Narration */}
+        <div>
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Walk-in Portal Service / Narration / UTR / Purpose..."
+            className="h-10 w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900"
+          />
+        </div>
+
+        {/* Live Account Balance & Projected Impact Strip */}
+        {(() => {
+          const previewItems: Array<{ acc: ShopAccount; delta: number; role: string }> = [];
+          const pAmt = Number(amount || 0);
+          const pFee = Number(fee || 0);
+          const pPrin = Number(loanPrincipal || 0);
+          const pInt = Number(loanInterest || 0);
+          const byId = (id: string) => accounts.find((a) => a.id === id);
+
+          if (mode === 'aeps') {
+            const portal = byId(effectiveTo);
+            const cash = byId(effectiveFrom);
+            if (portal) previewItems.push({ acc: portal, delta: pAmt > 0 ? -pAmt : 0, role: 'Portal (Dr.+)' });
+            if (cash && cash.id !== portal?.id) {
+              previewItems.push({ acc: cash, delta: pAmt > 0 ? pAmt - pFee : 0, role: 'Cash Paid (Cr.−)' });
+            }
+          } else if (mode === 'dmt') {
+            const portal = byId(effectiveFrom);
+            const cash = byId(effectiveTo);
+            if (portal) previewItems.push({ acc: portal, delta: pAmt > 0 ? pAmt : 0, role: 'Portal (Cr.−)' });
+            if (cash && cash.id !== portal?.id) {
+              previewItems.push({ acc: cash, delta: pAmt > 0 ? -(pAmt + pFee) : 0, role: 'Cash In (Dr.+)' });
+            }
+          } else if (mode === 'debit') {
+            if (itrClass === 'loan_emi') {
+              const paidAcc = byId(effectivePaidFrom);
+              const loanAcc = byId(effectiveLoanLiability);
+              const totalOut = pPrin + pInt || pAmt;
+              if (paidAcc) previewItems.push({ acc: paidAcc, delta: totalOut > 0 ? totalOut : 0, role: 'Paid From (Cr.−)' });
+              if (loanAcc && loanAcc.id !== paidAcc?.id) {
+                previewItems.push({ acc: loanAcc, delta: pPrin > 0 ? -pPrin : 0, role: 'Loan Principal (Dr.+)' });
+              }
+            } else {
+              const acc = byId(effectiveFrom);
+              if (acc) previewItems.push({ acc, delta: pAmt > 0 ? -pAmt : 0, role: 'Debit (Dr.)' });
+            }
+          } else if (mode === 'credit') {
+            const acc = byId(effectiveFrom);
+            if (acc) previewItems.push({ acc, delta: pAmt > 0 ? pAmt : 0, role: 'Credit (Cr.)' });
+          } else {
+            const fromA = byId(effectiveFrom);
+            const toA = byId(effectiveTo);
+            if (fromA) previewItems.push({ acc: fromA, delta: pAmt > 0 ? pAmt : 0, role: 'From (Cr.−)' });
+            if (toA && toA.id !== fromA?.id) {
+              previewItems.push({ acc: toA, delta: pAmt > 0 ? -pAmt : 0, role: 'To (Dr.+)' });
+            }
+          }
+
+          if (previewItems.length === 0) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+              <span className="font-bold text-slate-600 mr-1">Selected A/c Live Status:</span>
+              {previewItems.map(({ acc, delta, role }) => {
+                const curVisual = getAccountVisualMeta(acc);
+                const nextRaw = curVisual.raw + delta;
+                const nextVisual = getAccountVisualMeta({ ...acc, balance: nextRaw });
+                return (
+                  <div
+                    key={`${acc.id}-${role}`}
+                    className={`inline-flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1 ${curVisual.cardAccentClass}`}
+                  >
+                    <span className="font-bold text-slate-900">{acc.name}</span>
+                    <span className="text-[10px] font-semibold text-slate-500">({role})</span>
+                    <span className={`font-mono font-bold ${curVisual.textClass}`}>
+                      {formatRawBalance(curVisual.raw)}
+                    </span>
+                    {delta !== 0 && (
+                      <>
+                        <span className="text-slate-400">→</span>
+                        <span className={`font-mono font-bold ${nextVisual.textClass}`}>
+                          {formatRawBalance(nextRaw)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
+
+        {/* Collapsible KYC Row */}
+        <div>
+          <button
+            type="button"
+            onClick={() => setKycOpen(!kycOpen)}
+            className="flex h-11 w-full items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <UserCheck className="h-4 w-4 text-blue-700 shrink-0" />
+              {loadedKycId && custName
+                ? `✓ KYC Loaded: ${custName}${custPhone ? ` (${custPhone})` : ''}`
+                : '📷 Add Customer Photo & KYC (Optional — Or Lookup Saved Customer)'}
+            </span>
+            <span className="inline-flex items-center gap-1 text-slate-500 shrink-0">
+              {kycOpen ? 'Collapse' : 'Expand'}
+              {kycOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </span>
+          </button>
+
+          {kycOpen && (
+            <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-700">
+                  Customer KYC (Synced to Supabase Vault · Auto-compressed &lt;150KB + A4 Proof Slip)
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setKycLookupOpen(true)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    Search Saved KYC
+                  </button>
+                  <input
+                    ref={kycPhotoRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleKycPhotoUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => kycPhotoRef.current?.click()}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {custPhoto ? 'Change Photo' : 'Capture / Upload Photo (<150KB)'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  value={custName}
+                  onChange={(e) => setCustName(e.target.value)}
+                  placeholder="Customer Full Name *"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                />
+                <input
+                  type="text"
+                  value={custFather}
+                  onChange={(e) => setCustFather(e.target.value)}
+                  placeholder="Father / Husband Name"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                />
+                <input
+                  type="tel"
+                  value={custPhone}
+                  onChange={(e) => setCustPhone(e.target.value)}
+                  placeholder="Mobile Number"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm"
+                />
+                <input
+                  type="text"
+                  maxLength={12}
+                  value={custAadhaarFull}
+                  onChange={(e) => {
+                    const d = e.target.value.replace(/\D/g, '').slice(0, 12);
+                    setCustAadhaarFull(d);
+                    if (d.length >= 4) setCustAadhaar4(d.slice(-4));
+                  }}
+                  placeholder="12-Digit Aadhaar (Optional)"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm"
+                />
+                <input
+                  type="text"
+                  maxLength={4}
+                  value={custAadhaar4}
+                  onChange={(e) => setCustAadhaar4(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Aadhaar Last 4"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm"
+                />
+                <input
+                  type="text"
+                  value={custVillage}
+                  onChange={(e) => setCustVillage(e.target.value)}
+                  placeholder="Village / Address"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                />
+                <input
+                  type="text"
+                  maxLength={10}
+                  value={custPan}
+                  onChange={(e) => setCustPan(e.target.value.toUpperCase())}
+                  placeholder="PAN (Optional)"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm uppercase"
+                />
+                <input
+                  type="text"
+                  value={custJanAadhaar}
+                  onChange={(e) => setCustJanAadhaar(e.target.value)}
+                  placeholder="Jan Aadhaar / A/c No."
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={custService}
+                  onChange={(e) => setCustService(e.target.value)}
+                  placeholder="Service Type"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                />
+                {loadedKycId && (
+                  <div className="flex items-center justify-between rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
+                    <span className="truncate font-semibold">
+                      Using Saved Profile ({loadedKycId})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoadedKycId(undefined);
+                        setLoadedKycSupabaseId(undefined);
+                        setCustName('');
+                        setCustFather('');
+                        setCustPhone('');
+                        setCustAadhaarFull('');
+                        setCustAadhaar4('');
+                        setCustVillage('');
+                        setCustPan('');
+                        setCustJanAadhaar('');
+                        setCustPhoto('');
+                        setCustDocPhoto('');
+                      }}
+                      className="text-[11px] font-bold text-indigo-700 hover:underline shrink-0 ml-2"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {custPhoto && (
+                <div className="flex items-center gap-3 pt-1">
+                  <img
+                    src={custPhoto}
+                    alt="Customer KYC Preview"
+                    className="h-14 w-14 rounded-lg border border-slate-300 object-cover"
+                  />
+                  <span className="text-xs text-emerald-700 font-medium">
+                    Compressed ({Math.round((custPhoto.length * 0.75) / 1024)} KB) · Ready for A4 KYC Slip
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {feedback && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-sm ${
+              feedback.type === 'ok'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-800'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <span>{feedback.msg}</span>
+            </div>
+            {lastSavedKyc && feedback.type === 'ok' && (
+              <button
+                type="button"
+                onClick={() => downloadKycProofSlipPdf(lastSavedKyc)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                Download A4 KYC Proof Slip PDF
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Full-Width Submit Button */}
+        <button
+          type="submit"
+          disabled={submitting}
+          className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-sm font-bold text-white disabled:opacity-60 transition-colors ${
+            mode === 'credit'
+              ? 'bg-emerald-700 hover:bg-emerald-800'
+              : 'bg-blue-700 hover:bg-blue-800'
+          }`}
+        >
+          {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+          {submitButtonLabel()}
+        </button>
+      </form>
+
+      {/* Unified "क्या यह सही है?" CREDIT vs DEBIT Confirmation Modal for Single-Account Entries */}
+      {pendingSingleConfirm && (() => {
+        const targetAcc = accounts.find((a) => a.id === effectiveFrom);
+        const curRaw = Number(targetAcc?.balance || 0);
+        const delta =
+          pendingSingleConfirm.chosenMode === 'credit'
+            ? pendingSingleConfirm.finalAmt
+            : -pendingSingleConfirm.finalAmt;
+        const afterRaw = curRaw + delta;
+        const curVis = targetAcc ? getAccountVisualMeta(targetAcc) : null;
+        const afterVis = targetAcc
+          ? getAccountVisualMeta({ ...targetAcc, balance: afterRaw })
+          : null;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+            <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    क्या यह सही है? (Kya ye sahi hai?)
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {targetAcc?.name || effectiveFrom} · {formatINR(pendingSingleConfirm.finalAmt)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingSingleConfirm(null)}
+                  disabled={submitting}
+                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold text-slate-700">
+                  <span>Apply DEBIT or CREDIT? (चुनें: Debit या Credit)</span>
+                  {(pendingSingleConfirm.learnedReason ||
+                    (targetAcc &&
+                      matchesLearnedGreenDebitRule({
+                        id: targetAcc.id,
+                        name: targetAcc.name,
+                        category: targetAcc.category,
+                        bucket: getAccountBucket(targetAcc),
+                      }).matched)) && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-800">
+                      <Sparkles className="h-3 w-3" />
+                      Green Debit Rule
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingSingleConfirm({ ...pendingSingleConfirm, chosenMode: 'debit' })
+                    }
+                    className={`min-h-[40px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                      pendingSingleConfirm.chosenMode === 'debit'
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-blue-200 bg-white text-blue-800 hover:bg-blue-50'
+                    }`}
+                  >
+                    🔵 DEBIT (Green Debit / Dr.)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingSingleConfirm({ ...pendingSingleConfirm, chosenMode: 'credit' })
+                    }
+                    className={`min-h-[40px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                      pendingSingleConfirm.chosenMode === 'credit'
+                        ? 'border-emerald-700 bg-emerald-700 text-white'
+                        : 'border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                  >
+                    🟢 CREDIT (Received / Cr.)
+                  </button>
+                </div>
+              </div>
+
+              {targetAcc && curVis && afterVis && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Current Balance:</span>
+                    <span className={`font-mono font-semibold ${curVis.textClass}`}>
+                      {formatRawBalance(curRaw)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">New Balance After Save:</span>
+                    <span className={`font-mono font-bold ${afterVis.textClass}`}>
+                      {formatRawBalance(afterRaw)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingSingleConfirm(null)}
+                  disabled={submitting}
+                  className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={async () => {
+                    const snap = pendingSingleConfirm;
+                    setPendingSingleConfirm(null);
+                    await executePostEntry(
+                      snap.chosenMode,
+                      snap.finalAmt,
+                      snap.parsedFee,
+                      snap.pPrincipal,
+                      snap.pInterest,
+                      snap.combinedNote,
+                      snap.hasKyc,
+                      snap.cleanFullAadhaar
+                    );
+                  }}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-5 text-xs font-bold text-white ${
+                    pendingSingleConfirm.chosenMode === 'credit'
+                      ? 'bg-emerald-700 hover:bg-emerald-800'
+                      : 'bg-blue-700 hover:bg-blue-800'
+                  }`}
+                >
+                  {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                  Haan, Sahi Hai (Save Entry)
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </section>
+  );
+};

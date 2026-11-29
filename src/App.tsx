@@ -1,0 +1,3895 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Mic,
+  Bot,
+  BookOpen,
+  Wallet,
+  Bell,
+  Moon,
+  RefreshCw,
+  AlertTriangle,
+  LayoutDashboard,
+  ArrowLeft,
+  Users,
+  Layers,
+  ScanLine,
+  FileSpreadsheet,
+  BookOpenCheck,
+  BarChart2,
+  Calculator,
+  FileText,
+  AudioLines,
+  QrCode,
+  Undo2,
+  Trash2,
+  CheckCircle2,
+  X,
+  Search,
+  Pencil,
+  ArrowRight,
+  ArrowLeftRight,
+  Download,
+} from 'lucide-react';
+import type {
+  AccountImportBatch,
+  BalanceChangeRecord,
+  BalanceUpdateNotice,
+  BucketType,
+  BulkPortalUpdateItem,
+  BulkPortalUpdateMeta,
+  DatePeriod,
+  EditTransactionDraft,
+  EntryMode,
+  ItrClass,
+  KycPrefillEntryPayload,
+  MainHisabPushOption,
+  MainHisabPushRequest,
+  ParsedScannerRow,
+  PendingAlert,
+  PendingScannerConfirm,
+  ShopAccount,
+  ShopQrScanner,
+  ShopTransaction,
+  StaffMember,
+  StandaloneKhatabookEntry,
+  StatementPerspective,
+  SwipeConvertExecutionPayload,
+  SwipeConvertModalRequest,
+  WalkInCustomer,
+} from './types/hisab';
+import { SHOP_ID, supabase } from './lib/supabase';
+import {
+  computeBucketTotals,
+  formatINR,
+  formatRawBalance,
+  getAccountBucket,
+  getAccountVisualMeta,
+  getDateRangeForPeriod,
+  getDisplayBalance,
+  getSpecialKhataKind,
+  getTransactionRawDeltas,
+  getTransactionVisualMeta,
+  isSingleAccountDebit,
+  isZeroImpactVerification,
+  withBucketSuffix,
+  withSpecialKhataSuffix,
+} from './lib/accounting';
+import {
+  buildConfirmFromAlert,
+  loadStoredScanners,
+  saveStoredScanners,
+} from './lib/scanners';
+import {
+  computeBalanceActionOutcome,
+  findMatchingAccount,
+} from './lib/khatabookReconcile';
+import { learnGreenDebitAccounts } from './lib/greenDebitRules';
+import {
+  KYC_VAULT_SOURCE_APP,
+  KYC_VAULT_STATUS,
+  deleteKycCustomerFromSupabase,
+  loadLocalKycCustomers,
+  mergeKycCustomers,
+  parseKycAlertRow,
+  saveLocalKycCustomers,
+  upsertKycCustomerToSupabase,
+} from './lib/kycVault';
+import {
+  KHATABOOK_VAULT_SOURCE_APP,
+  KHATABOOK_VAULT_STATUS,
+  deleteKhatabookEntryFromSupabase,
+  loadLocalKhatabookEntries,
+  mergeKhatabookEntries,
+  parseKhatabookAlertRow,
+  saveLocalKhatabookEntries,
+  upsertKhatabookEntryToSupabase,
+} from './lib/khatabookVault';
+import { getStoredGeminiApiKey } from './lib/geminiClient';
+import { computeCaItrSummary } from './lib/exportUtils';
+import { ApiKeyModal } from './components/ApiKeyModal';
+import { VoiceAiModal } from './components/VoiceAiModal';
+import { HisabAssistantDrawer } from './components/HisabAssistantDrawer';
+import { QuickEntryPanel, type KioskPresetId } from './components/QuickEntryPanel';
+import { LedgerFeed } from './components/LedgerFeed';
+import {
+  AccountsDirectory,
+  type CategoryFilter,
+  type PrefillNewAccountDraft,
+} from './components/AccountsDirectory';
+import { PassbookModal } from './components/PassbookModal';
+import { AlertsPanel, DEFAULT_TRUSTED_APPS } from './components/AlertsPanel';
+import { UniversalScanner } from './components/UniversalScanner';
+import { NightClosing } from './components/NightClosing';
+import { ReportsCenterModal } from './components/ReportsCenterModal';
+import { QrScannersModal } from './components/QrScannersModal';
+import { EntryConfirmModal } from './components/EntryConfirmModal';
+import { UpiPaymentModal } from './components/UpiPaymentModal';
+import { UpiScannerHub } from './components/UpiScannerHub';
+import { EditTransactionModal } from './components/EditTransactionModal';
+import { MainHisabPushModal } from './components/MainHisabPushModal';
+import { StandaloneKhatabookSection } from './components/StandaloneKhatabookSection';
+import { SwipeConvertModal } from './components/SwipeConvertModal';
+import {
+  buildTargetCategoryString,
+  computeFullTypeConversionOutcome,
+  computeSwipeAmountOutcome,
+  getUniversalTypeMeta,
+} from './lib/swipeConvert';
+import {
+  TxActionConfirmModal,
+  type TxActionConfirmRequest,
+} from './components/TxActionConfirmModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { downloadVerifiedZip } from './lib/downloadBackup';
+
+type WorkspaceTab =
+  | 'overview'
+  | 'accounts'
+  | 'khatabook'
+  | 'alerts'
+  | 'ledger'
+  | 'closing'
+  | 'scanner'
+  | 'upi_hub';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [accountsSubTab, setAccountsSubTab] = useState<'buckets' | 'kyc'>('buckets');
+  const [closingSubTab, setClosingSubTab] = useState<'daily' | 'monthly' | 'ca_itr'>('daily');
+  const [upiHubSubTab, setUpiHubSubTab] = useState<'scanners' | 'pay'>('scanners');
+  const [scannerInitialMode, setScannerInitialMode] = useState<'universal' | 'khatabook'>('universal');
+  const [kioskPresetReq, setKioskPresetReq] = useState<{ preset: KioskPresetId; nonce: number } | null>(null);
+
+  const [staff, setStaff] = useState<StaffMember>('Suraj');
+  const [period, setPeriod] = useState<DatePeriod>('today');
+  const [customStart, setCustomStart] = useState(() => new Date().toISOString().slice(0, 10));
+  const [customEnd, setCustomEnd] = useState(() => new Date().toISOString().slice(0, 10));
+
+  const [accounts, setAccounts] = useState<ShopAccount[]>([]);
+  const [transactions, setTransactions] = useState<ShopTransaction[]>([]);
+  const [alerts, setAlerts] = useState<PendingAlert[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [dbError, setDbError] = useState('');
+
+  const [walkInCustomers, setWalkInCustomers] = useState<WalkInCustomer[]>(() =>
+    loadLocalKycCustomers()
+  );
+  const [standaloneKhatabookEntries, setStandaloneKhatabookEntries] = useState<StandaloneKhatabookEntry[]>(() =>
+    loadLocalKhatabookEntries()
+  );
+  const [pushModalRequest, setPushModalRequest] = useState<MainHisabPushRequest | null>(null);
+  const [pushModalSubmitting, setPushModalSubmitting] = useState(false);
+  const [swipeConvertRequest, setSwipeConvertRequest] = useState<SwipeConvertModalRequest | null>(null);
+  const [swipeConvertSaving, setSwipeConvertSaving] = useState(false);
+
+  const [autoPostEnabled, setAutoPostEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dhanlaxmi_auto_post_alerts') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [trustedApps, setTrustedApps] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('dhanlaxmi_trusted_apps');
+      return saved ? JSON.parse(saved) : DEFAULT_TRUSTED_APPS;
+    } catch {
+      return DEFAULT_TRUSTED_APPS;
+    }
+  });
+
+  const [soundAlertEnabled, setSoundAlertEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dhanlaxmi_sound_alert') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  const [voiceAlertEnabled, setVoiceAlertEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dhanlaxmi_voice_alert') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [browserNotifEnabled, setBrowserNotifEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dhanlaxmi_browser_notif') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [hasApiKey, setHasApiKey] = useState<boolean>(() => Boolean(getStoredGeminiApiKey()));
+  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [voiceModalMode, setVoiceModalMode] = useState<'live' | 'transcribe'>('live');
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [reportsModalOpen, setReportsModalOpen] = useState(false);
+  const [passbookAccount, setPassbookAccount] = useState<ShopAccount | null>(null);
+
+  const [scanners, setScanners] = useState<ShopQrScanner[]>(() => loadStoredScanners([]));
+  const [scannersModalOpen, setScannersModalOpen] = useState(false);
+  const [upiPaymentModalOpen, setUpiPaymentModalOpen] = useState(false);
+  const [pendingConfirmQueue, setPendingConfirmQueue] = useState<PendingScannerConfirm[]>([]);
+  const [todaySelectedIds, setTodaySelectedIds] = useState<Record<number, boolean>>({});
+  const [showAllToday, setShowAllToday] = useState(false);
+  const [pendingTxAction, setPendingTxAction] = useState<TxActionConfirmRequest | null>(null);
+  const [txActionLoading, setTxActionLoading] = useState(false);
+  const [editingTx, setEditingTx] = useState<ShopTransaction | null>(null);
+  const [editTxLoading, setEditTxLoading] = useState(false);
+  const [prefillNewAccount, setPrefillNewAccount] = useState<PrefillNewAccountDraft | null>(null);
+  const [accountsCategoryReq, setAccountsCategoryReq] = useState<{
+    category: CategoryFilter;
+    nonce: number;
+  } | null>(null);
+  const [accountsBucketReq, setAccountsBucketReq] = useState<{
+    bucket: 'all' | BucketType;
+    nonce: number;
+  } | null>(null);
+  const [prefilledKyc, setPrefilledKyc] = useState<KycPrefillEntryPayload | null>(null);
+  const [kycFocusTrigger, setKycFocusTrigger] = useState(0);
+  const [toastMsg, setToastMsg] = useState('');
+  const [lastBalanceUpdate, setLastBalanceUpdate] = useState<BalanceUpdateNotice | null>(null);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [targetRegisterTotalInput, setTargetRegisterTotalInput] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('dhanlaxmi_target_register_total');
+      return saved !== null ? saved : '850974';
+    } catch {
+      return '850974';
+    }
+  });
+
+  const parsedTargetRegister = useMemo(() => {
+    const cleaned = targetRegisterTotalInput.replace(/,/g, '').trim();
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }, [targetRegisterTotalInput]);
+
+  const handleTargetRegisterChange = (val: string) => {
+    setTargetRegisterTotalInput(val);
+    try {
+      localStorage.setItem('dhanlaxmi_target_register_total', val);
+    } catch {
+      // ignore
+    }
+  };
+
+  const workspaceAnchorRef = useRef<HTMLDivElement>(null);
+  const migratedLocalKycIdsRef = useRef<Set<string>>(new Set());
+  const migratedLocalKhatabookIdsRef = useRef<Set<string>>(new Set());
+  const autoPostedAlertIdsRef = useRef<Set<number>>(new Set());
+  const soundEnabledRef = useRef(soundAlertEnabled);
+  const voiceEnabledRef = useRef(voiceAlertEnabled);
+  const browserNotifRef = useRef(browserNotifEnabled);
+  const accountsRef = useRef<ShopAccount[]>(accounts);
+  const scannersRef = useRef<ShopQrScanner[]>(scanners);
+  const autoPostRef = useRef<boolean>(autoPostEnabled);
+
+  soundEnabledRef.current = soundAlertEnabled;
+  voiceEnabledRef.current = voiceAlertEnabled;
+  browserNotifRef.current = browserNotifEnabled;
+  accountsRef.current = accounts;
+  scannersRef.current = scanners;
+  autoPostRef.current = autoPostEnabled;
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((cur) => (cur === msg ? '' : cur));
+    }, 3600);
+  };
+
+  const publishBalanceUpdate = (actionLabel: string, changes: BalanceChangeRecord[]) => {
+    const valid = changes.filter((c) => Math.abs(c.afterRaw - c.beforeRaw) >= 0.01);
+    if (valid.length === 0) return;
+    setLastBalanceUpdate({
+      id: `bal_${Date.now()}`,
+      actionLabel,
+      changes: valid,
+      timestamp: new Date().toISOString(),
+    });
+    const summary = valid
+      .slice(0, 2)
+      .map((c) => `Updated ${c.accountName}: ${c.beforeLabel} → ${c.afterLabel}`)
+      .join(' | ');
+    showToast(valid.length > 2 ? `${summary} (+${valid.length - 2} more)` : summary);
+  };
+
+  const navigateToTab = (
+    tab: WorkspaceTab,
+    opts?: {
+      accountsSub?: 'buckets' | 'kyc';
+      accountsCategory?: CategoryFilter;
+      accountsBucket?: 'all' | BucketType;
+      closingSub?: 'daily' | 'monthly' | 'ca_itr';
+      upiSub?: 'scanners' | 'pay';
+      scannerMode?: 'universal' | 'khatabook';
+      kioskPreset?: KioskPresetId;
+    }
+  ) => {
+    if (opts?.accountsSub) {
+      setAccountsSubTab(opts.accountsSub);
+      if (opts.accountsSub === 'kyc') {
+        setKycFocusTrigger((n) => n + 1);
+      }
+    }
+    if (opts?.accountsCategory) {
+      setAccountsCategoryReq({ category: opts.accountsCategory, nonce: Date.now() });
+    }
+    if (opts?.accountsBucket) {
+      setAccountsBucketReq({ bucket: opts.accountsBucket, nonce: Date.now() });
+    }
+    if (opts?.closingSub) setClosingSubTab(opts.closingSub);
+    if (opts?.upiSub) setUpiHubSubTab(opts.upiSub);
+    if (opts?.scannerMode) setScannerInitialMode(opts.scannerMode);
+    if (opts?.kioskPreset) setKioskPresetReq({ preset: opts.kioskPreset, nonce: Date.now() });
+    setActiveTab(tab);
+    requestAnimationFrame(() => {
+      workspaceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  useEffect(() => {
+    if (accounts.length > 0) {
+      setScanners(loadStoredScanners(accounts));
+    }
+  }, [accounts]);
+
+  const handleSaveScanners = (next: ShopQrScanner[]) => {
+    setScanners(next);
+    saveStoredScanners(next);
+  };
+
+  const enqueueConfirmPopup = (confirmItem: PendingScannerConfirm) => {
+    setPendingConfirmQueue((prev) =>
+      prev.some((p) => p.id === confirmItem.id || (confirmItem.alertId && p.alertId === confirmItem.alertId))
+        ? prev
+        : [...prev, confirmItem]
+    );
+  };
+
+  const triggerIncomingAlertFeedback = (alertRow: PendingAlert) => {
+    if (soundEnabledRef.current) {
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(880, ctx.currentTime);
+          osc.frequency.setValueAtTime(1174, ctx.currentTime + 0.12);
+          gain.gain.setValueAtTime(0.15, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.36);
+        }
+      } catch {
+        // ignore audio errors
+      }
+    }
+
+    if (voiceEnabledRef.current && 'speechSynthesis' in window) {
+      try {
+        const utter = new SpeechSynthesisUtterance(
+          `Naya bank alert aaya hai, ${alertRow.detected_amount} rupaye, ${alertRow.source_app}`
+        );
+        utter.lang = 'hi-IN';
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // ignore speech errors
+      }
+    }
+
+    if (browserNotifRef.current && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification(`Dhanlaxmi Alert: ₹${alertRow.detected_amount}`, {
+          body: `${alertRow.source_app} · ${alertRow.raw_text.slice(0, 80)}`,
+        });
+      } catch {
+        // ignore notification errors
+      }
+    }
+  };
+
+  const fetchAllData = async (manualRefresh = false) => {
+    setDbError('');
+    if (manualRefresh) setLoading(true);
+    try {
+      const [accRes, txRes, alertRes, kycRes, kbRes] = await Promise.all([
+        supabase
+          .from('shop_accounts')
+          .select('*')
+          .eq('shop_id', SHOP_ID)
+          .order('id', { ascending: true }),
+        supabase
+          .from('shop_transactions')
+          .select('*')
+          .eq('shop_id', SHOP_ID)
+          .order('created_at', { ascending: false })
+          .limit(1000),
+        supabase
+          .from('pending_alerts')
+          .select('*')
+          .eq('shop_id', SHOP_ID)
+          .not('status', 'in', `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS})`)
+          .order('created_at', { ascending: false })
+          .limit(200),
+        supabase
+          .from('pending_alerts')
+          .select('*')
+          .eq('shop_id', SHOP_ID)
+          .eq('status', KYC_VAULT_STATUS)
+          .order('created_at', { ascending: false })
+          .limit(1000),
+        supabase
+          .from('pending_alerts')
+          .select('*')
+          .eq('shop_id', SHOP_ID)
+          .eq('status', KHATABOOK_VAULT_STATUS)
+          .order('created_at', { ascending: false })
+          .limit(1000),
+      ]);
+
+      if (accRes.error) throw new Error(accRes.error.message);
+      if (txRes.error) throw new Error(txRes.error.message);
+      if (alertRes.error) throw new Error(alertRes.error.message);
+
+      setAccounts((accRes.data || []) as ShopAccount[]);
+      setTransactions((txRes.data || []) as ShopTransaction[]);
+      setAlerts((alertRes.data || []) as PendingAlert[]);
+
+      if (!kycRes.error && kycRes.data) {
+        const remoteKycs = (kycRes.data as PendingAlert[])
+          .map(parseKycAlertRow)
+          .filter((x): x is WalkInCustomer => Boolean(x));
+        const localKycs = loadLocalKycCustomers();
+        const merged = mergeKycCustomers(remoteKycs, localKycs);
+        setWalkInCustomers(merged);
+        saveLocalKycCustomers(merged);
+
+        // Gently sync any pre-existing local-only KYC records to Supabase once
+        const remoteIdSet = new Set(remoteKycs.map((r) => r.id));
+        const toMigrate = merged.filter(
+          (c) => !remoteIdSet.has(c.id) && !c.supabaseId && !migratedLocalKycIdsRef.current.has(c.id)
+        );
+        if (toMigrate.length > 0) {
+          for (const item of toMigrate) {
+            migratedLocalKycIdsRef.current.add(item.id);
+            upsertKycCustomerToSupabase(item)
+              .then((saved) => {
+                setWalkInCustomers((prev) => {
+                  const next = prev.map((p) => (p.id === saved.id ? saved : p));
+                  saveLocalKycCustomers(next);
+                  return next;
+                });
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      if (!kbRes.error && kbRes.data) {
+        const remoteKbs = (kbRes.data as PendingAlert[])
+          .map(parseKhatabookAlertRow)
+          .filter((x): x is StandaloneKhatabookEntry => Boolean(x));
+        const localKbs = loadLocalKhatabookEntries();
+        const mergedKb = mergeKhatabookEntries(remoteKbs, localKbs);
+        setStandaloneKhatabookEntries(mergedKb);
+        saveLocalKhatabookEntries(mergedKb);
+
+        const remoteKbIdSet = new Set(remoteKbs.map((r) => r.id));
+        const toMigrateKb = mergedKb.filter(
+          (c) => !remoteKbIdSet.has(c.id) && !c.supabaseId && !migratedLocalKhatabookIdsRef.current.has(c.id)
+        );
+        if (toMigrateKb.length > 0) {
+          for (const item of toMigrateKb) {
+            migratedLocalKhatabookIdsRef.current.add(item.id);
+            upsertKhatabookEntryToSupabase(item)
+              .then((saved) => {
+                setStandaloneKhatabookEntries((prev) => {
+                  const next = prev.map((p) => (p.id === saved.id ? saved : p));
+                  saveLocalKhatabookEntries(next);
+                  return next;
+                });
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      if (manualRefresh) {
+        showToast('Live Supabase data refreshed!');
+      }
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to connect to Supabase');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchAllData();
+
+    const channel = supabase
+      .channel('dhanlaxmi-live-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'shop_accounts', filter: `shop_id=eq.${SHOP_ID}` },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const row = payload.new as ShopAccount;
+            setAccounts((prev) => (prev.some((a) => a.id === row.id) ? prev : [...prev, row]));
+          } else if (payload.eventType === 'UPDATE') {
+            const row = payload.new as ShopAccount;
+            setAccounts((prev) => prev.map((a) => (a.id === row.id ? row : a)));
+          } else if (payload.eventType === 'DELETE') {
+            const row = payload.old as { id: string };
+            setAccounts((prev) => prev.filter((a) => a.id !== row.id));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'shop_transactions', filter: `shop_id=eq.${SHOP_ID}` },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            const row = payload.new as ShopTransaction;
+            setTransactions((prev) => (prev.some((t) => t.id === row.id) ? prev : [row, ...prev]));
+          } else if (payload.eventType === 'UPDATE') {
+            const row = payload.new as ShopTransaction;
+            setTransactions((prev) => prev.map((t) => (t.id === row.id ? row : t)));
+          } else if (payload.eventType === 'DELETE') {
+            const row = payload.old as { id: number };
+            setTransactions((prev) => prev.filter((t) => t.id !== row.id));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pending_alerts', filter: `shop_id=eq.${SHOP_ID}` },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const row = payload.new as PendingAlert;
+            if (row.status === KYC_VAULT_STATUS || row.source_app === KYC_VAULT_SOURCE_APP) {
+              const kycObj = parseKycAlertRow(row);
+              if (kycObj) {
+                setWalkInCustomers((prev) => {
+                  const next = mergeKycCustomers([kycObj], prev);
+                  saveLocalKycCustomers(next);
+                  return next;
+                });
+              }
+              return;
+            }
+            if (row.status === KHATABOOK_VAULT_STATUS || row.source_app === KHATABOOK_VAULT_SOURCE_APP) {
+              const kbObj = parseKhatabookAlertRow(row);
+              if (kbObj) {
+                setStandaloneKhatabookEntries((prev) => {
+                  const next = mergeKhatabookEntries([kbObj], prev);
+                  saveLocalKhatabookEntries(next);
+                  return next;
+                });
+              }
+              return;
+            }
+          }
+
+          if (payload.eventType === 'INSERT') {
+            const row = payload.new as PendingAlert;
+            setAlerts((prev) => {
+              if (prev.some((al) => al.id === row.id)) return prev;
+              if (row.status === 'pending') {
+                triggerIncomingAlertFeedback(row);
+                if (!autoPostRef.current && Number(row.detected_amount || 0) > 0 && accountsRef.current.length > 0) {
+                  const confirmItem = buildConfirmFromAlert(
+                    row,
+                    scannersRef.current,
+                    accountsRef.current
+                  );
+                  enqueueConfirmPopup(confirmItem);
+                }
+              }
+              return [row, ...prev];
+            });
+          } else if (payload.eventType === 'UPDATE') {
+            const row = payload.new as PendingAlert;
+            setAlerts((prev) => prev.map((al) => (al.id === row.id ? row : al)));
+          } else if (payload.eventType === 'DELETE') {
+            const row = payload.old as { id: number };
+            setAlerts((prev) => prev.filter((al) => al.id !== row.id));
+            setWalkInCustomers((prev) => {
+              if (!prev.some((c) => c.supabaseId === row.id)) return prev;
+              const next = prev.filter((c) => c.supabaseId !== row.id);
+              saveLocalKycCustomers(next);
+              return next;
+            });
+            setStandaloneKhatabookEntries((prev) => {
+              if (!prev.some((c) => c.supabaseId === row.id)) return prev;
+              const next = prev.filter((c) => c.supabaseId !== row.id);
+              saveLocalKhatabookEntries(next);
+              return next;
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
+  const toggleAutoPost = (enabled: boolean) => {
+    setAutoPostEnabled(enabled);
+    try {
+      localStorage.setItem('dhanlaxmi_auto_post_alerts', String(enabled));
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleTrustedApp = (app: string) => {
+    setTrustedApps((prev) => {
+      const next = prev.includes(app) ? prev.filter((x) => x !== app) : [...prev, app];
+      try {
+        localStorage.setItem('dhanlaxmi_trusted_apps', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const toggleSoundAlert = (enabled: boolean) => {
+    setSoundAlertEnabled(enabled);
+    try {
+      localStorage.setItem('dhanlaxmi_sound_alert', String(enabled));
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleVoiceAlert = (enabled: boolean) => {
+    setVoiceAlertEnabled(enabled);
+    try {
+      localStorage.setItem('dhanlaxmi_voice_alert', String(enabled));
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleBrowserNotif = async (enabled: boolean) => {
+    if (enabled && 'Notification' in window && Notification.permission !== 'granted') {
+      await Notification.requestPermission().catch(() => {});
+    }
+    setBrowserNotifEnabled(enabled);
+    try {
+      localStorage.setItem('dhanlaxmi_browser_notif', String(enabled));
+    } catch {
+      // ignore
+    }
+  };
+
+  const livePassbookAccount = useMemo(() => {
+    if (!passbookAccount) return null;
+    return accounts.find((a) => a.id === passbookAccount.id) || passbookAccount;
+  }, [passbookAccount, accounts]);
+
+  const accMap = useMemo(() => {
+    const m: Record<string, ShopAccount> = {};
+    for (const a of accounts) m[a.id] = a;
+    return m;
+  }, [accounts]);
+
+  const dateRange = useMemo(
+    () => getDateRangeForPeriod(period, customStart, customEnd),
+    [period, customStart, customEnd]
+  );
+
+  const periodTransactions = useMemo(() => {
+    const startMs = dateRange.start.getTime();
+    const endMs = dateRange.end.getTime();
+    return transactions.filter((tx) => {
+      const t = new Date(tx.created_at).getTime();
+      return t >= startMs && t <= endMs;
+    });
+  }, [transactions, dateRange]);
+
+  const todayTransactions = useMemo(() => {
+    const todayRange = getDateRangeForPeriod('today');
+    const startMs = todayRange.start.getTime();
+    const endMs = todayRange.end.getTime();
+    return transactions.filter((tx) => {
+      const t = new Date(tx.created_at).getTime();
+      return t >= startMs && t <= endMs;
+    });
+  }, [transactions]);
+
+  const last5TodayEntries = useMemo(() => todayTransactions.slice(0, 5), [todayTransactions]);
+
+  const totals = useMemo(() => computeBucketTotals(accounts), [accounts]);
+
+  const periodFlows = useMemo(() => {
+    let assetsIn = 0;
+    let assetsOut = 0;
+    let financerLiya = 0;
+    let financerChuka = 0;
+
+    for (const tx of periodTransactions) {
+      if (isZeroImpactVerification(tx)) continue;
+      if (tx.from_account_id === tx.to_account_id) {
+        const selfAcc = accMap[tx.to_account_id];
+        if (selfAcc && getSpecialKhataKind(selfAcc) !== null) continue;
+      }
+      const deltas = getTransactionRawDeltas(tx);
+      for (const [accId, rawDelta] of Object.entries(deltas)) {
+        if (!rawDelta) continue;
+        const acc = accMap[accId];
+        if (!acc || getSpecialKhataKind(acc) !== null) continue;
+        const bucket = getAccountBucket(acc);
+        if (bucket === 'bucket1') {
+          const eff = -rawDelta;
+          if (eff > 0) assetsIn += eff;
+          else if (eff < 0) assetsOut += Math.abs(eff);
+        } else if (bucket === 'bucket3') {
+          if (rawDelta > 0) financerLiya += rawDelta;
+          else if (rawDelta < 0) financerChuka += Math.abs(rawDelta);
+        }
+      }
+    }
+
+    return { assetsIn, assetsOut, financerLiya, financerChuka };
+  }, [periodTransactions, accMap]);
+
+  const periodItrSummary = useMemo(
+    () => computeCaItrSummary(accounts, periodTransactions, dateRange.label),
+    [accounts, periodTransactions, dateRange.label]
+  );
+
+  const cashGallaDisplay = useMemo(() => {
+    const cg = accounts.find((a) => a.name.toLowerCase().includes('cash galla'));
+    return cg ? getDisplayBalance(cg).absAmount : 0;
+  }, [accounts]);
+
+  const pendingAlertsCount = useMemo(
+    () => alerts.filter((a) => a.status === 'pending').length,
+    [alerts]
+  );
+
+  const applyAccountDelta = async (
+    accountId: string,
+    rawDelta: number
+  ): Promise<BalanceChangeRecord> => {
+    const { data: freshAcc, error: fetchErr } = await supabase
+      .from('shop_accounts')
+      .select('*')
+      .eq('id', accountId)
+      .eq('shop_id', SHOP_ID)
+      .single();
+
+    if (fetchErr || !freshAcc) throw new Error(fetchErr?.message || `Account ${accountId} not found`);
+
+    const beforeRaw = Number(freshAcc.balance || 0);
+    const nextBal = beforeRaw + rawDelta;
+    const { data: updated, error: updErr } = await supabase
+      .from('shop_accounts')
+      .update({ balance: nextBal })
+      .eq('id', accountId)
+      .eq('shop_id', SHOP_ID)
+      .select()
+      .single();
+
+    if (updErr) throw new Error(updErr.message);
+    const normalizedRow: ShopAccount = updated
+      ? { ...(updated as ShopAccount), balance: Number((updated as ShopAccount).balance ?? nextBal) }
+      : { ...(freshAcc as ShopAccount), balance: nextBal };
+
+    setAccounts((prev) => prev.map((a) => (a.id === accountId ? normalizedRow : a)));
+
+    const afterRaw = Number(normalizedRow.balance || 0);
+    return {
+      accountId,
+      accountName: normalizedRow.name,
+      beforeRaw,
+      afterRaw,
+      beforeLabel: formatRawBalance(beforeRaw),
+      afterLabel: formatRawBalance(afterRaw),
+    };
+  };
+
+  const handlePostEntry = async (payload: {
+    mode: EntryMode;
+    amount: number;
+    fee: number;
+    fromAccountId: string;
+    toAccountId: string;
+    itrClass: ItrClass;
+    loanPrincipal?: number;
+    loanInterest?: number;
+    loanLiabilityAccountId?: string;
+    paidFromAccountId?: string;
+    note: string;
+    source: string;
+    kycCustomer?: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string };
+  }): Promise<{ kycRecord?: WalkInCustomer; changes: BalanceChangeRecord[] }> => {
+    const amt = Number(payload.amount);
+    const fee = Number(payload.fee || 0);
+
+    let insertFrom = payload.fromAccountId;
+    let insertTo = payload.toAccountId;
+    let finalNote = payload.note;
+    const changes: BalanceChangeRecord[] = [];
+
+    if (payload.mode === 'aeps') {
+      changes.push(await applyAccountDelta(payload.fromAccountId, amt - fee));
+      changes.push(await applyAccountDelta(payload.toAccountId, -amt));
+      if (!finalNote) finalNote = 'AEPS Cash Withdrawal';
+    } else if (payload.mode === 'dmt') {
+      changes.push(await applyAccountDelta(payload.fromAccountId, amt));
+      changes.push(await applyAccountDelta(payload.toAccountId, -(amt + fee)));
+      if (!finalNote) finalNote = 'DMT Money Transfer';
+    } else if (payload.mode === 'debit') {
+      if (
+        payload.itrClass === 'loan_emi' &&
+        payload.loanLiabilityAccountId &&
+        payload.paidFromAccountId
+      ) {
+        const principal = Number(payload.loanPrincipal || 0);
+        const interest = Number(payload.loanInterest || 0);
+        const totalOut = principal + interest || amt;
+        changes.push(await applyAccountDelta(payload.paidFromAccountId, totalOut));
+        if (principal > 0) {
+          changes.push(await applyAccountDelta(payload.loanLiabilityAccountId, -principal));
+        }
+        insertFrom = payload.paidFromAccountId;
+        insertTo = payload.loanLiabilityAccountId;
+        finalNote = `[ITR: Loan EMI & Byaj] Principal: ₹${principal} | Interest: ₹${interest}${
+          payload.note ? ` — ${payload.note}` : ''
+        }`;
+      } else {
+        insertTo = insertFrom;
+        changes.push(await applyAccountDelta(insertFrom, -amt));
+        const itrPrefix =
+          payload.itrClass === 'dukan_kharch'
+            ? '[ITR: Dukan Kharch] '
+            : payload.itrClass === 'ghar_kharch'
+            ? '[ITR: Ghar Kharch] '
+            : '[Direct Debit] ';
+        finalNote = `${itrPrefix}${payload.note || 'Debit Entry'}`;
+      }
+    } else if (payload.mode === 'credit') {
+      insertTo = insertFrom;
+      changes.push(await applyAccountDelta(insertFrom, amt));
+      finalNote = `[Direct Add] ${payload.note || 'Credit Entry'}`;
+    } else {
+      changes.push(await applyAccountDelta(payload.fromAccountId, amt));
+      changes.push(await applyAccountDelta(payload.toAccountId, -amt));
+      if (!finalNote) finalNote = 'Account Transfer';
+    }
+
+    const { data: insertedTx, error: txErr } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: insertFrom,
+        to_account_id: insertTo,
+        amount: amt,
+        fee,
+        note: finalNote,
+        staff,
+        source: payload.source,
+      })
+      .select()
+      .single();
+
+    if (txErr) throw new Error(txErr.message);
+
+    if (insertedTx) {
+      setTransactions((prev) =>
+        prev.some((t) => t.id === (insertedTx as ShopTransaction).id)
+          ? prev
+          : [insertedTx as ShopTransaction, ...prev]
+      );
+    }
+
+    publishBalanceUpdate('Quick Entry', changes);
+
+    if (payload.kycCustomer) {
+      const existingMatch = payload.kycCustomer.id
+        ? walkInCustomers.find((c) => c.id === payload.kycCustomer?.id)
+        : undefined;
+      const nowIso = new Date().toISOString();
+      const kycRecord: WalkInCustomer = {
+        ...existingMatch,
+        ...payload.kycCustomer,
+        id: existingMatch?.id || payload.kycCustomer.id || `KYC-${Date.now().toString().slice(-6)}`,
+        txId: (insertedTx as ShopTransaction | undefined)?.id,
+        createdAt: existingMatch?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      setWalkInCustomers((prev) => {
+        const next = mergeKycCustomers([kycRecord], prev);
+        saveLocalKycCustomers(next);
+        return next;
+      });
+
+      upsertKycCustomerToSupabase(kycRecord)
+        .then((saved) => {
+          setWalkInCustomers((prev) => {
+            const next = mergeKycCustomers([saved], prev);
+            saveLocalKycCustomers(next);
+            return next;
+          });
+        })
+        .catch(() => {});
+
+      return { kycRecord, changes };
+    }
+    return { changes };
+  };
+
+  const handleSaveKycCustomer = async (customer: WalkInCustomer) => {
+    const saved = await upsertKycCustomerToSupabase(customer);
+    setWalkInCustomers((prev) => {
+      const next = mergeKycCustomers([saved], prev);
+      saveLocalKycCustomers(next);
+      return next;
+    });
+    showToast(`KYC Vault synced to Supabase for "${saved.name}"`);
+  };
+
+  const handleDeleteKycCustomer = async (customer: WalkInCustomer) => {
+    await deleteKycCustomerFromSupabase(customer);
+    setWalkInCustomers((prev) => {
+      const next = prev.filter((c) => c.id !== customer.id);
+      saveLocalKycCustomers(next);
+      return next;
+    });
+    showToast(`KYC profile "${customer.name}" removed.`);
+  };
+
+  const handleUseKycInEntry = (customer: WalkInCustomer) => {
+    setPrefilledKyc({ customer, nonce: Date.now() });
+    navigateToTab('overview');
+    showToast(`Loaded "${customer.name}" KYC into Quick Entry`);
+  };
+
+  const handleBatchUndo = async (txs: ShopTransaction[]) => {
+    if (txs.length === 0) return;
+    // Accumulate net revert delta per account across all selected entries cleanly
+    const revertByAcc: Record<string, number> = {};
+    for (const tx of txs) {
+      const deltas = getTransactionRawDeltas(tx);
+      for (const [accId, delta] of Object.entries(deltas)) {
+        if (delta !== 0) {
+          revertByAcc[accId] = (revertByAcc[accId] || 0) - delta;
+        }
+      }
+    }
+    const changes: BalanceChangeRecord[] = [];
+    for (const [accId, revDelta] of Object.entries(revertByAcc)) {
+      if (Math.abs(revDelta) > 0.01) {
+        changes.push(await applyAccountDelta(accId, revDelta));
+      }
+    }
+    const ids = txs.map((t) => t.id);
+    const { error } = await supabase
+      .from('shop_transactions')
+      .delete()
+      .in('id', ids)
+      .eq('shop_id', SHOP_ID);
+    if (error) throw new Error(error.message);
+    const idSet = new Set(ids);
+    setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
+    publishBalanceUpdate(`Undo (${txs.length} entry)`, changes);
+  };
+
+  const handleBatchDeleteOnly = async (txs: ShopTransaction[]) => {
+    if (txs.length === 0) return;
+    const ids = txs.map((t) => t.id);
+    const { error } = await supabase
+      .from('shop_transactions')
+      .delete()
+      .in('id', ids)
+      .eq('shop_id', SHOP_ID);
+    if (error) throw new Error(error.message);
+    const idSet = new Set(ids);
+    setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
+  };
+
+  const requestTxAction = (
+    mode: 'undo' | 'delete',
+    txs: ShopTransaction[],
+    onCompleted?: () => void
+  ) => {
+    if (txs.length === 0) return;
+    setPendingTxAction({ mode, transactions: txs, onCompleted });
+  };
+
+  const executePendingTxAction = async (
+    mode: 'undo' | 'delete',
+    txs: ShopTransaction[]
+  ) => {
+    setTxActionLoading(true);
+    try {
+      if (mode === 'undo') {
+        await handleBatchUndo(txs);
+      } else {
+        await handleBatchDeleteOnly(txs);
+        showToast(`🗑️ Deleted ${txs.length} entry(s) cleanly.`);
+      }
+      pendingTxAction?.onCompleted?.();
+      setPendingTxAction(null);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Transaction action failed');
+    } finally {
+      setTxActionLoading(false);
+    }
+  };
+
+  const handleEditTransaction = async (
+    original: ShopTransaction,
+    draft: EditTransactionDraft
+  ) => {
+    setEditTxLoading(true);
+    try {
+      const oldDeltas = getTransactionRawDeltas(original);
+      const isSingle = draft.fromAccountId === draft.toAccountId;
+      const zeroImpact = isZeroImpactVerification(original);
+
+      let nextSource = original.source;
+      let nextNote = draft.note;
+
+      if (isSingle && !zeroImpact && draft.singleDirection) {
+        if (draft.singleDirection === 'debit') {
+          nextSource = original.source.toLowerCase().includes('debit')
+            ? original.source
+            : 'Direct Debit (Edited)';
+          if (nextNote.toLowerCase().startsWith('[direct add]')) {
+            nextNote = nextNote.replace(/^\[Direct Add\]\s*/i, '[Direct Debit] ');
+          }
+        } else {
+          nextSource = original.source.toLowerCase().includes('debit')
+            ? 'Direct Add (Edited)'
+            : original.source;
+          if (nextNote.toLowerCase().startsWith('[direct debit]')) {
+            nextNote = nextNote.replace(/^\[Direct Debit\]\s*/i, '[Direct Add] ');
+          }
+        }
+      }
+
+      const candidateTx: ShopTransaction = {
+        ...original,
+        amount: draft.amount,
+        fee: draft.fee,
+        from_account_id: draft.fromAccountId,
+        to_account_id: draft.toAccountId,
+        source: nextSource,
+        note: nextNote,
+      };
+      const newDeltas = getTransactionRawDeltas(candidateTx);
+
+      const allAccIds = new Set([...Object.keys(oldDeltas), ...Object.keys(newDeltas)]);
+      const changes: BalanceChangeRecord[] = [];
+      for (const accId of allAccIds) {
+        const diff = (newDeltas[accId] || 0) - (oldDeltas[accId] || 0);
+        if (Math.abs(diff) >= 0.01) {
+          changes.push(await applyAccountDelta(accId, diff));
+        }
+      }
+
+      const { data: updatedTx, error } = await supabase
+        .from('shop_transactions')
+        .update({
+          amount: draft.amount,
+          fee: draft.fee,
+          from_account_id: draft.fromAccountId,
+          to_account_id: draft.toAccountId,
+          source: nextSource,
+          note: nextNote,
+        })
+        .eq('id', original.id)
+        .eq('shop_id', SHOP_ID)
+        .select()
+        .single();
+
+      if (error) throw new Error(error.message);
+      if (updatedTx) {
+        setTransactions((prev) =>
+          prev.map((t) => (t.id === original.id ? (updatedTx as ShopTransaction) : t))
+        );
+      }
+
+      if (changes.length > 0) {
+        publishBalanceUpdate(`Edit Entry #${original.id}`, changes);
+      } else {
+        showToast(`Updated Entry #${original.id} note/metadata.`);
+      }
+      setEditingTx(null);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to edit transaction');
+    } finally {
+      setEditTxLoading(false);
+    }
+  };
+
+  const handleQuickAdjust = async (
+    account: ShopAccount,
+    type: 'credit' | 'debit',
+    amount: number,
+    note: string
+  ): Promise<BalanceChangeRecord> => {
+    const delta = type === 'credit' ? amount : -amount;
+    const change = await applyAccountDelta(account.id, delta);
+
+    const { data: txData, error } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: account.id,
+        to_account_id: account.id,
+        amount,
+        fee: 0,
+        note:
+          type === 'credit'
+            ? `[Direct Add] ${note || `Quick Add to ${account.name}`}`
+            : `[Direct Debit] ${note || `Direct debit from ${account.name}`}`,
+        staff,
+        source: type === 'credit' ? 'Direct Add (Quick Add)' : 'Direct Debit',
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    if (txData) {
+      setTransactions((prev) =>
+        prev.some((t) => t.id === (txData as ShopTransaction).id)
+          ? prev
+          : [txData as ShopTransaction, ...prev]
+      );
+    }
+    const specialKind = getSpecialKhataKind(account);
+    if (!specialKind && type === 'debit' && getAccountBucket(account) === 'bucket1') {
+      learnGreenDebitAccounts([account]);
+    }
+    publishBalanceUpdate(
+      specialKind
+        ? `${account.name} (${specialKind.toUpperCase()} Khata Standalone)`
+        : type === 'credit'
+        ? '+ Add (Credit)'
+        : '− Minus (Debit)',
+      [change]
+    );
+    return change;
+  };
+
+  const handleBulkUpdateAccounts = async (
+    items: BulkPortalUpdateItem[],
+    meta: BulkPortalUpdateMeta
+  ): Promise<BalanceChangeRecord[]> => {
+    const actionable = items.filter((i) => Math.abs(i.rawDelta) >= 0.01);
+    if (actionable.length === 0) return [];
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const changes: BalanceChangeRecord[] = [];
+    const txPayloads: Array<{
+      shop_id: string;
+      from_account_id: string;
+      to_account_id: string;
+      amount: number;
+      fee: number;
+      note: string;
+      staff: string;
+      source: string;
+      created_at: string;
+    }> = [];
+
+    for (let i = 0; i < actionable.length; i++) {
+      const item = actionable[i];
+      const change = await applyAccountDelta(item.account.id, item.rawDelta);
+      changes.push(change);
+
+      const actualDelta = change.afterRaw - change.beforeRaw;
+      const isDrIncrease = actualDelta < 0;
+      const source =
+        meta.actionMode === 'make_dr'
+          ? 'Direct Debit (Make Green Dr. · Fix Sign)'
+          : meta.actionMode === 'flip_sign'
+          ? isDrIncrease
+            ? 'Direct Debit (Flip Sign Cr. → Dr.)'
+            : 'Direct Add (Flip Sign Dr. → Cr.)'
+          : meta.actionMode === 'replace'
+          ? isDrIncrease
+            ? 'Direct Debit (Bulk Portal Exact Set · Dr.)'
+            : 'Direct Add (Bulk Portal Exact Set · Cr.)'
+          : isDrIncrease
+          ? 'Direct Debit (Bulk Portal Add +Asset Dr.)'
+          : 'Direct Add (Bulk Portal Cr. -Asset)';
+
+      const prefix =
+        meta.actionMode === 'make_dr'
+          ? '[Make Green Dr. Fix]'
+          : meta.actionMode === 'flip_sign'
+          ? isDrIncrease
+            ? '[Flip Cr. → Dr.]'
+            : '[Flip Dr. → Cr.]'
+          : meta.actionMode === 'replace'
+          ? isDrIncrease
+            ? '[Portal Exact Set Dr.]'
+            : '[Portal Exact Set Cr.]'
+          : isDrIncrease
+          ? '[Portal Add +Asset Dr.]'
+          : '[Portal Minus -Asset Cr.]';
+
+      const ts =
+        meta.date === todayStr
+          ? new Date(Date.now() + i * 1000).toISOString()
+          : new Date(`${meta.date}T18:00:0${i % 10}`).toISOString();
+
+      txPayloads.push({
+        shop_id: SHOP_ID,
+        from_account_id: item.account.id,
+        to_account_id: item.account.id,
+        amount: Math.abs(Math.round(actualDelta)),
+        fee: 0,
+        note: `${prefix} ${meta.note ? `${meta.note} · ` : ''}${change.accountName}: ${
+          change.beforeLabel
+        } → ${change.afterLabel}`,
+        staff: meta.staff,
+        source,
+        created_at: ts,
+      });
+    }
+
+    if (txPayloads.length > 0) {
+      const { data: insertedTxs, error: txErr } = await supabase
+        .from('shop_transactions')
+        .insert(txPayloads)
+        .select();
+
+      if (txErr) throw new Error(txErr.message);
+      if (insertedTxs && insertedTxs.length > 0) {
+        setTransactions((prev) => {
+          const existingIds = new Set(prev.map((t) => t.id));
+          const fresh = (insertedTxs as ShopTransaction[])
+            .filter((t) => !existingIds.has(t.id))
+            .reverse();
+          return [...fresh, ...prev];
+        });
+      }
+    }
+
+    const learnedDrAccounts = actionable
+      .filter((item) => {
+        if (getAccountBucket(item.account) !== 'bucket1') return false;
+        if (meta.actionMode === 'make_dr') return true;
+        if (meta.actionMode === 'flip_sign' && item.rawDelta < 0) return true;
+        if (meta.actionMode === 'add' && item.rawDelta < 0) return true;
+        return false;
+      })
+      .map((item) => item.account);
+    if (learnedDrAccounts.length > 0) {
+      learnGreenDebitAccounts(learnedDrAccounts);
+    }
+
+    const bannerLabel =
+      meta.actionMode === 'make_dr'
+        ? `Make Green (Dr.) (${changes.length} Account${changes.length > 1 ? 's' : ''})`
+        : meta.actionMode === 'flip_sign'
+        ? `Flip Dr. ↔ Cr. (${changes.length} Account${changes.length > 1 ? 's' : ''})`
+        : `Bulk Portal Update (${changes.length} Portals)`;
+
+    publishBalanceUpdate(bannerLabel, changes);
+    return changes;
+  };
+
+  const handleSwitchBucket = async (account: ShopAccount, targetBucket: BucketType) => {
+    const nextCategory = withBucketSuffix(account.category, targetBucket);
+    const { data, error } = await supabase
+      .from('shop_accounts')
+      .update({ category: nextCategory })
+      .eq('id', account.id)
+      .eq('shop_id', SHOP_ID)
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    if (data) {
+      setAccounts((prev) => prev.map((a) => (a.id === account.id ? (data as ShopAccount) : a)));
+      showToast(`Moved "${account.name}" to ${targetBucket}.`);
+    }
+  };
+
+  const handleCreateAccount = async (
+    name: string,
+    category: string,
+    bucket: BucketType,
+    opening: number
+  ) => {
+    const hasSpecialSuffix =
+      category.toLowerCase().endsWith('::vyapar') ||
+      category.toLowerCase().endsWith('::kharcha') ||
+      category.toLowerCase().endsWith('::mal');
+    const suffixedCategory = hasSpecialSuffix ? category : withBucketSuffix(category, bucket);
+    const rawOpening = !hasSpecialSuffix && bucket === 'bucket3' ? Math.abs(opening) : -Math.abs(opening);
+    const id = `acc_${Date.now()}`;
+
+    const { data, error } = await supabase
+      .from('shop_accounts')
+      .insert({
+        id,
+        shop_id: SHOP_ID,
+        name,
+        category: suffixedCategory,
+        opening: rawOpening,
+        balance: rawOpening,
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    if (data) {
+      setAccounts((prev) => [...prev, data as ShopAccount]);
+    }
+  };
+
+  const handleEditAccount = async (
+    account: ShopAccount,
+    name: string,
+    category: string,
+    nextRawBalance?: number
+  ): Promise<BalanceChangeRecord | void> => {
+    const beforeRaw = Number(account.balance || 0);
+    const hasBalanceEdit =
+      nextRawBalance !== undefined && Math.abs(nextRawBalance - beforeRaw) >= 0.01;
+
+    const updatePayload: { name: string; category: string; balance?: number } = {
+      name,
+      category,
+    };
+    if (nextRawBalance !== undefined) {
+      updatePayload.balance = nextRawBalance;
+    }
+
+    const { data, error } = await supabase
+      .from('shop_accounts')
+      .update(updatePayload)
+      .eq('id', account.id)
+      .eq('shop_id', SHOP_ID)
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    if (data) {
+      const normalized: ShopAccount = {
+        ...(data as ShopAccount),
+        balance: Number((data as ShopAccount).balance ?? nextRawBalance ?? beforeRaw),
+      };
+      setAccounts((prev) => prev.map((a) => (a.id === account.id ? normalized : a)));
+
+      if (hasBalanceEdit && nextRawBalance !== undefined) {
+        const diff = nextRawBalance - beforeRaw;
+        const change: BalanceChangeRecord = {
+          accountId: account.id,
+          accountName: normalized.name,
+          beforeRaw,
+          afterRaw: nextRawBalance,
+          beforeLabel: formatRawBalance(beforeRaw),
+          afterLabel: formatRawBalance(nextRawBalance),
+        };
+
+        const { data: txData } = await supabase
+          .from('shop_transactions')
+          .insert({
+            shop_id: SHOP_ID,
+            from_account_id: account.id,
+            to_account_id: account.id,
+            amount: Math.abs(Math.round(diff)),
+            fee: 0,
+            note: `[Account Balance Edit] ${normalized.name}: ${change.beforeLabel} → ${change.afterLabel}`,
+            staff,
+            source:
+              diff < 0
+                ? 'Direct Debit (Account Balance Edit)'
+                : 'Direct Add (Account Balance Edit)',
+          })
+          .select()
+          .single();
+
+        if (txData) {
+          setTransactions((prev) =>
+            prev.some((t) => t.id === (txData as ShopTransaction).id)
+              ? prev
+              : [txData as ShopTransaction, ...prev]
+          );
+        }
+        if (getAccountBucket(normalized) === 'bucket1' && nextRawBalance < -0.01) {
+          learnGreenDebitAccounts([normalized]);
+        }
+        publishBalanceUpdate('Edit Account Balance', [change]);
+        return change;
+      }
+    }
+  };
+
+  const handleDeleteAccount = async (account: ShopAccount) => {
+    const { error } = await supabase
+      .from('shop_accounts')
+      .delete()
+      .eq('id', account.id)
+      .eq('shop_id', SHOP_ID);
+
+    if (error) throw new Error(error.message);
+    setAccounts((prev) => prev.filter((a) => a.id !== account.id));
+  };
+
+  const handleApproveAlert = async (
+    alert: PendingAlert,
+    fromAccountId: string,
+    toAccountId: string,
+    mode: 'credit_single' | 'debit_single' | 'transfer'
+  ) => {
+    const amt = Number(alert.detected_amount || 0);
+    if (amt <= 0) return;
+    const changes: BalanceChangeRecord[] = [];
+
+    if (mode === 'transfer') {
+      changes.push(await applyAccountDelta(fromAccountId, amt));
+      changes.push(await applyAccountDelta(toAccountId, -amt));
+    } else if (mode === 'debit_single') {
+      changes.push(await applyAccountDelta(fromAccountId, -amt));
+    } else {
+      changes.push(await applyAccountDelta(fromAccountId, amt));
+    }
+
+    const { data: txData, error: txErr } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: fromAccountId,
+        to_account_id: mode === 'transfer' ? toAccountId : fromAccountId,
+        amount: amt,
+        fee: 0,
+        note: `[SMS Alert - ${alert.source_app}] ${alert.raw_text.slice(0, 180)}`,
+        staff,
+        source:
+          mode === 'transfer'
+            ? 'SMS Alert Transfer'
+            : mode === 'debit_single'
+            ? 'Direct Debit (SMS Alert)'
+            : 'Direct Add (SMS Alert)',
+      })
+      .select()
+      .single();
+
+    if (txErr) throw new Error(txErr.message);
+
+    await supabase
+      .from('pending_alerts')
+      .update({ status: 'posted' })
+      .eq('id', alert.id)
+      .eq('shop_id', SHOP_ID);
+
+    setAlerts((prev) => prev.map((a) => (a.id === alert.id ? { ...a, status: 'posted' } : a)));
+    if (txData) {
+      setTransactions((prev) =>
+        prev.some((t) => t.id === (txData as ShopTransaction).id)
+          ? prev
+          : [txData as ShopTransaction, ...prev]
+      );
+    }
+    publishBalanceUpdate(`SMS Alert (${alert.source_app})`, changes);
+  };
+
+  const handleConfirmScannerOrUpiEntry = async (finalData: PendingScannerConfirm) => {
+    const amt = Number(finalData.amount || 0);
+    if (!amt || amt <= 0) throw new Error('Valid positive amount is required');
+
+    const hasCounterparty =
+      Boolean(finalData.counterpartyAccountId) &&
+      finalData.counterpartyAccountId !== finalData.linkedAccountId;
+
+    let insertFrom = finalData.linkedAccountId;
+    let insertTo = finalData.linkedAccountId;
+    let finalNote = finalData.note;
+    let finalSource = '';
+    const changes: BalanceChangeRecord[] = [];
+
+    if (finalData.flow === 'scanner_credit') {
+      // Incoming Scanner Payment: Dr. Credit To Destination (+Asset => raw -amt)
+      // If Cash Galla counterparty is set (Scanner Galla Deduction), deduct Cash Galla (+amt raw)
+      changes.push(await applyAccountDelta(finalData.linkedAccountId, -amt));
+      if (hasCounterparty && finalData.counterpartyAccountId) {
+        changes.push(await applyAccountDelta(finalData.counterpartyAccountId, amt));
+        insertFrom = finalData.counterpartyAccountId;
+        insertTo = finalData.linkedAccountId;
+      }
+      finalSource =
+        finalData.purposeType === 'scanner_galla_deduct'
+          ? 'Scanner Receipt (Cash Galla → Portal/Bank)'
+          : finalData.alertId
+          ? 'Scanner Auto Credit (Dr. +Asset · SMS/QR Alert)'
+          : 'Scanner Auto Credit (Dr. +Asset)';
+      finalNote = `[Scanner Auto Credit] ${finalData.scannerName}${
+        finalData.note ? ` — ${finalData.note}` : ''
+      }`;
+    } else {
+      // Outgoing UPI Transfer: Cr. Selected UPI/Bank/Portal (-Asset => raw +amt)
+      // For Money Transfer, counterpartyAccountId is Cash Galla -> Dr. Cash Galla (+Cash => raw -amt)
+      changes.push(await applyAccountDelta(finalData.linkedAccountId, amt));
+      if (hasCounterparty && finalData.counterpartyAccountId) {
+        changes.push(await applyAccountDelta(finalData.counterpartyAccountId, -amt));
+        insertFrom = finalData.linkedAccountId;
+        insertTo = finalData.counterpartyAccountId;
+      }
+      const itrPrefix =
+        finalData.itrClass === 'dukan_kharch'
+          ? '[ITR: Dukan Kharch] '
+          : finalData.itrClass === 'ghar_kharch'
+          ? '[ITR: Ghar Kharch] '
+          : finalData.itrClass === 'loan_emi'
+          ? '[ITR: Loan EMI] '
+          : '';
+      finalSource =
+        finalData.purposeType === 'money_transfer'
+          ? 'Money Transfer (UPI/Bank → Cash Galla)'
+          : finalData.alertId
+          ? 'UPI Transfer Outgoing (Cr. -Asset · SMS Alert)'
+          : 'UPI Transfer Outgoing (Cr. -Asset)';
+      finalNote =
+        finalData.purposeType === 'money_transfer'
+          ? `[Money Transfer] ${finalData.note || 'UPI/Bank Debited → Cash Galla Credited'}`
+          : `${itrPrefix}[UPI Transfer Out] ${finalData.note || 'Outgoing UPI Payment'}`;
+    }
+
+    const { data: txData, error: txErr } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: insertFrom,
+        to_account_id: insertTo,
+        amount: amt,
+        fee: Number(finalData.fee || 0),
+        note: finalNote,
+        staff,
+        source: finalSource,
+      })
+      .select()
+      .single();
+
+    if (txErr) throw new Error(txErr.message);
+
+    if (finalData.alertId) {
+      await supabase
+        .from('pending_alerts')
+        .update({ status: 'posted' })
+        .eq('id', finalData.alertId)
+        .eq('shop_id', SHOP_ID);
+      setAlerts((prev) =>
+        prev.map((a) => (a.id === finalData.alertId ? { ...a, status: 'posted' } : a))
+      );
+    }
+
+    if (txData) {
+      setTransactions((prev) =>
+        prev.some((t) => t.id === (txData as ShopTransaction).id)
+          ? prev
+          : [txData as ShopTransaction, ...prev]
+      );
+    }
+
+    publishBalanceUpdate(
+      finalData.flow === 'scanner_credit' ? 'Scanner Credit' : 'UPI Transfer / Pay',
+      changes
+    );
+    setPendingConfirmQueue((prev) => prev.slice(1));
+  };
+
+  useEffect(() => {
+    if (!autoPostEnabled || accounts.length === 0) return;
+    const pending = alerts.filter((a) => {
+      if (a.status !== 'pending' || autoPostedAlertIdsRef.current.has(a.id)) return false;
+      if (trustedApps.length === 0) return true;
+      const src = (a.source_app || '').toLowerCase();
+      return trustedApps.some((app) => src.includes(app.toLowerCase()) || app.toLowerCase().includes(src));
+    });
+    if (pending.length === 0) return;
+
+    for (const alert of pending) {
+      autoPostedAlertIdsRef.current.add(alert.id);
+      const fallbackAcc =
+        alert.suggested_from_account ||
+        accounts.find((a) => a.name.toLowerCase().includes('upi bank'))?.id ||
+        accounts[0]?.id;
+      if (!fallbackAcc) continue;
+      const isDebit = (alert.detected_type || '').toUpperCase() === 'DEBIT';
+      handleApproveAlert(alert, fallbackAcc, fallbackAcc, isDebit ? 'credit_single' : 'debit_single').catch(
+        () => {}
+      );
+    }
+  }, [autoPostEnabled, alerts, accounts, trustedApps]);
+
+  const handleDismissAlert = async (alertId: number) => {
+    await supabase
+      .from('pending_alerts')
+      .update({ status: 'dismissed' })
+      .eq('id', alertId)
+      .eq('shop_id', SHOP_ID);
+    setAlerts((prev) => prev.map((a) => (a.id === alertId ? { ...a, status: 'dismissed' } : a)));
+  };
+
+  const handleSettleUdhaar = async (
+    udhariAccount: ShopAccount,
+    receiveToAccountId: string,
+    amount: number
+  ) => {
+    const c1 = await applyAccountDelta(udhariAccount.id, amount);
+    const c2 = await applyAccountDelta(receiveToAccountId, -amount);
+
+    const { data: txData, error } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: udhariAccount.id,
+        to_account_id: receiveToAccountId,
+        amount,
+        fee: 0,
+        note: `[1-Click Udhaar Settlement] ${udhariAccount.name} settled`,
+        staff,
+        source: 'Udhaar Settlement',
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    if (txData) {
+      setTransactions((prev) => [txData as ShopTransaction, ...prev]);
+    }
+    publishBalanceUpdate('Udhaar Settlement', [c1, c2]);
+  };
+
+  const handleImportOption1 = async (
+    account: ShopAccount,
+    targetClosingBalanceRaw: number,
+    note: string
+  ) => {
+    const diff = targetClosingBalanceRaw - Number(account.balance || 0);
+    if (diff === 0) return;
+
+    const change = await applyAccountDelta(account.id, diff);
+    const { data: txData, error } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: account.id,
+        to_account_id: account.id,
+        amount: Math.abs(diff),
+        fee: 0,
+        note: `${note} | Diff ${formatINR(Math.abs(diff))}`,
+        staff,
+        source: diff < 0 ? 'Direct Debit (Scanner Closing Set)' : 'Direct Add (Scanner Closing Set)',
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    if (txData) setTransactions((prev) => [txData as ShopTransaction, ...prev]);
+    publishBalanceUpdate('Scanner Closing Set', [change]);
+  };
+
+  const handleImportOption2 = async (
+    account: ShopAccount,
+    rows: ParsedScannerRow[],
+    sourceLabel: string,
+    perspective: StatementPerspective = 'our_books'
+  ) => {
+    let totalDelta = 0;
+    const txInserts = rows.map((r) => {
+      const debit = Number(r.debit || 0);
+      const credit = Number(r.credit || 0);
+      const amt = debit > 0 ? debit : credit;
+      // In Tally raw DB sign: - = Dr. (Debit), + = Cr. (Credit)
+      const rawDelta =
+        perspective === 'bank_statement' ? debit - credit : credit - debit;
+      totalDelta += rawDelta;
+
+      return {
+        shop_id: SHOP_ID,
+        from_account_id: account.id,
+        to_account_id: account.id,
+        amount: Math.abs(amt),
+        fee: 0,
+        note: `[${sourceLabel}] ${r.date} — ${r.particulars}${r.utr ? ` (UTR: ${r.utr})` : ''}`,
+        staff,
+        source: rawDelta < 0 ? `Direct Debit (${sourceLabel})` : `Direct Add (${sourceLabel})`,
+        created_at: r.date ? new Date(`${r.date}T12:00:00`).toISOString() : new Date().toISOString(),
+      };
+    });
+
+    const change = await applyAccountDelta(account.id, totalDelta);
+    const { data: inserted, error } = await supabase
+      .from('shop_transactions')
+      .insert(txInserts)
+      .select();
+
+    if (error) throw new Error(error.message);
+    if (inserted) {
+      setTransactions((prev) => [...(inserted as ShopTransaction[]).reverse(), ...prev]);
+    }
+    publishBalanceUpdate(sourceLabel, [change]);
+  };
+
+  const handleKhatabookMigrate = async (
+    entries: Array<{ name: string; netBalance: number; note: string }>
+  ) => {
+    const { data: freshAccountsData } = await supabase
+      .from('shop_accounts')
+      .select('*')
+      .eq('shop_id', SHOP_ID);
+    const liveAccounts: ShopAccount[] = (freshAccountsData as ShopAccount[]) || [...accounts];
+
+    let count = 0;
+    for (const item of entries) {
+      const cleanName = item.name.trim();
+      if (!cleanName) continue;
+      const existing = findMatchingAccount(cleanName, liveAccounts);
+      const targetRaw = -item.netBalance;
+
+      if (existing) {
+        const diff = targetRaw - Number(existing.balance || 0);
+        if (diff !== 0) {
+          await applyAccountDelta(existing.id, diff);
+        }
+      } else {
+        await handleCreateAccount(cleanName, 'Udhari', 'bucket2', item.netBalance);
+      }
+      count++;
+    }
+    return count;
+  };
+
+  const handleBatchImportAccounts = async (
+    batches: AccountImportBatch[]
+  ): Promise<{ accountsCreated: number; accountsUpdated: number; transactionsSaved: number }> => {
+    let accountsCreated = 0;
+    let accountsUpdated = 0;
+    let transactionsSaved = 0;
+
+    // Fetch current accounts snapshot so we never create duplicate party accounts
+    const { data: freshAccountsData } = await supabase
+      .from('shop_accounts')
+      .select('*')
+      .eq('shop_id', SHOP_ID);
+    const liveAccounts: ShopAccount[] = (freshAccountsData as ShopAccount[]) || [...accounts];
+
+    for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+      const batch = batches[bIdx];
+      const cleanName = batch.partyName.trim() || 'Customer Ledger';
+
+      // Expand multi-account selection if user checked multiple existing accounts
+      const explicitIds = (batch.selectedAccountIds || []).filter((id) =>
+        liveAccounts.some((a) => a.id === id)
+      );
+      let targetAccs: ShopAccount[] = explicitIds
+        .map((id) => liveAccounts.find((a) => a.id === id))
+        .filter((a): a is ShopAccount => Boolean(a));
+
+      if (targetAccs.length === 0) {
+        const exactNameMatch = liveAccounts.find(
+          (a) => a.name.trim().toLowerCase() === cleanName.toLowerCase()
+        );
+        const singleExisting = batch.matchedAccountId
+          ? liveAccounts.find((a) => a.id === batch.matchedAccountId)
+          : exactNameMatch ||
+            (batch.forceCreateNew ? undefined : findMatchingAccount(cleanName, liveAccounts) || undefined);
+        if (singleExisting) {
+          targetAccs = [singleExisting];
+        }
+      }
+
+      if (targetAccs.length === 0) {
+        const id = `acc_${Date.now()}_${bIdx}`;
+        const batchCatLower = (batch.category || '').toLowerCase();
+        const suffixedCategory =
+          batchCatLower.includes('vyapar khata')
+            ? withSpecialKhataSuffix('Vyapar Khata', 'vyapar')
+            : batchCatLower.includes('kharcha khata')
+            ? withSpecialKhataSuffix('Kharcha Khata', 'kharcha')
+            : batchCatLower.includes('mal khata')
+            ? withSpecialKhataSuffix('Mal Khata', 'mal')
+            : withBucketSuffix(batch.category || 'Udhari', batch.bucket);
+        const openingRaw = -Number(batch.openingSignedDr || 0);
+
+        const { data: createdAcc, error: createErr } = await supabase
+          .from('shop_accounts')
+          .insert({
+            id,
+            shop_id: SHOP_ID,
+            name: cleanName,
+            category: suffixedCategory,
+            opening: openingRaw,
+            balance: openingRaw,
+          })
+          .select()
+          .single();
+
+        if (createErr || !createdAcc) {
+          throw new Error(createErr?.message || `Failed to create account ${cleanName}`);
+        }
+        const created = createdAcc as ShopAccount;
+        liveAccounts.push(created);
+        setAccounts((prev) => (prev.some((a) => a.id === created.id) ? prev : [...prev, created]));
+        targetAccs = [created];
+        accountsCreated++;
+      } else {
+        accountsUpdated += targetAccs.length;
+      }
+
+      const splitDivisor =
+        targetAccs.length > 1 && batch.multiAccountSplitMode === 'split'
+          ? targetAccs.length
+          : 1;
+
+      for (const targetAcc of targetAccs) {
+        let totalTxRawDelta = 0;
+        const baseDateMs = new Map<string, number>();
+
+        const rawTxPayloads = batch.rows
+          .filter((r) => Number(r.debit || 0) > 0 || Number(r.credit || 0) > 0)
+          .map((r) => {
+            const debit = Math.round(Number(r.debit || 0) / splitDivisor);
+            const credit = Math.round(Number(r.credit || 0) / splitDivisor);
+            const amt = debit > 0 ? debit : credit;
+            const rawDelta =
+              batch.perspective === 'bank_statement' ? debit - credit : credit - debit;
+            totalTxRawDelta += rawDelta;
+
+            const dayKey = r.date || new Date().toISOString().slice(0, 10);
+            const seq = baseDateMs.get(dayKey) || 0;
+            baseDateMs.set(dayKey, seq + 1);
+            const ts = new Date(`${dayKey}T10:00:00`);
+            ts.setSeconds(ts.getSeconds() + seq);
+
+            return {
+              shop_id: SHOP_ID,
+              from_account_id: targetAcc.id,
+              to_account_id: targetAcc.id,
+              amount: Math.abs(amt),
+              fee: 0,
+              note: `[${batch.sourceLabel}] ${dayKey} — ${r.particulars}${r.utr ? ` (UTR: ${r.utr})` : ''}`,
+              staff,
+              source:
+                rawDelta < 0
+                  ? `Direct Debit (${batch.sourceLabel})`
+                  : `Direct Add (${batch.sourceLabel})`,
+              created_at: Number.isNaN(ts.getTime()) ? new Date().toISOString() : ts.toISOString(),
+            };
+          });
+
+        const startingRaw = Number(targetAcc.balance || 0);
+        const baseScannedSigned = batch.statementSignedDr ?? batch.calculatedSignedDr;
+        const scannedSigned = Math.round(baseScannedSigned / splitDivisor);
+        const scannedAbs = Math.abs(scannedSigned);
+        const txPayloads = [...rawTxPayloads];
+
+        let targetRaw: number;
+        if (batch.balanceAction === 'add' || batch.balanceAction === 'minus' || batch.balanceAction === 'replace') {
+          const outcome = computeBalanceActionOutcome({
+            account: targetAcc,
+            scannedAmountAbs: scannedAbs,
+            scannedSignedDr: scannedSigned,
+            action: batch.balanceAction,
+          });
+          targetRaw = outcome.resultingRaw;
+
+          if (batch.balanceAction === 'replace' && rawTxPayloads.length <= 1) {
+            txPayloads.length = 0;
+            const diffRaw = targetRaw - startingRaw;
+            if (Math.abs(diffRaw) > 0.01) {
+              txPayloads.push({
+                shop_id: SHOP_ID,
+                from_account_id: targetAcc.id,
+                to_account_id: targetAcc.id,
+                amount: Math.abs(Math.round(diffRaw)),
+                fee: 0,
+                note: `[${batch.sourceLabel}] Update / Replace Balance: ${outcome.currentDisplay} → ${outcome.resultingDisplay} (Diff ${formatINR(
+                  Math.abs(diffRaw)
+                )})`,
+                staff,
+                source:
+                  diffRaw < 0
+                    ? `Direct Debit (${batch.sourceLabel} Replace)`
+                    : `Direct Add (${batch.sourceLabel} Replace)`,
+                created_at: new Date().toISOString(),
+              });
+            }
+          } else {
+            const expectedAfterTxRaw = startingRaw + totalTxRawDelta;
+            const reconcileDiffRaw = targetRaw - expectedAfterTxRaw;
+            if (Math.abs(reconcileDiffRaw) > 1) {
+              const actionLabel =
+                batch.balanceAction === 'add'
+                  ? 'Add Adjust'
+                  : batch.balanceAction === 'minus'
+                  ? 'Minus Adjust'
+                  : 'Statement Match Reconcile';
+              txPayloads.push({
+                shop_id: SHOP_ID,
+                from_account_id: targetAcc.id,
+                to_account_id: targetAcc.id,
+                amount: Math.abs(Math.round(reconcileDiffRaw)),
+                fee: 0,
+                note: `[${batch.sourceLabel}] ${actionLabel} → Final ${outcome.resultingDisplay}`,
+                staff,
+                source:
+                  reconcileDiffRaw < 0
+                    ? `Direct Debit (${batch.sourceLabel} ${actionLabel})`
+                    : `Direct Add (${batch.sourceLabel} ${actionLabel})`,
+                created_at: new Date().toISOString(),
+              });
+            }
+          }
+        } else {
+          targetRaw = -Number(scannedSigned);
+          const expectedAfterTxRaw = startingRaw + totalTxRawDelta;
+          const reconcileDiffRaw = targetRaw - expectedAfterTxRaw;
+          if (Math.abs(reconcileDiffRaw) > 1) {
+            txPayloads.push({
+              shop_id: SHOP_ID,
+              from_account_id: targetAcc.id,
+              to_account_id: targetAcc.id,
+              amount: Math.abs(Math.round(reconcileDiffRaw)),
+              fee: 0,
+              note: `[${batch.sourceLabel}] Khatabook Statement Balance Match Reconciliation (${formatINR(
+                Math.abs(scannedSigned)
+              )} ${scannedSigned >= 0 ? 'Dr.' : 'Cr.'})`,
+              staff,
+              source:
+                reconcileDiffRaw < 0
+                  ? `Direct Debit (${batch.sourceLabel} Reconcile)`
+                  : `Direct Add (${batch.sourceLabel} Reconcile)`,
+              created_at: new Date().toISOString(),
+            });
+          }
+        }
+
+        const { data: updatedAcc, error: balErr } = await supabase
+          .from('shop_accounts')
+          .update({ balance: targetRaw })
+          .eq('id', targetAcc.id)
+          .eq('shop_id', SHOP_ID)
+          .select()
+          .single();
+
+        if (balErr) throw new Error(balErr.message);
+        if (updatedAcc) {
+          setAccounts((prev) =>
+            prev.map((a) => (a.id === targetAcc.id ? (updatedAcc as ShopAccount) : a))
+          );
+          if (getAccountBucket(updatedAcc as ShopAccount) === 'bucket1' && targetRaw < -0.01) {
+            learnGreenDebitAccounts([updatedAcc as ShopAccount]);
+          }
+          if (Math.abs(targetRaw - startingRaw) >= 0.01) {
+            publishBalanceUpdate(`Batch Import (${targetAcc.name})`, [
+              {
+                accountId: targetAcc.id,
+                accountName: targetAcc.name,
+                beforeRaw: startingRaw,
+                afterRaw: targetRaw,
+                beforeLabel: formatRawBalance(startingRaw),
+                afterLabel: formatRawBalance(targetRaw),
+              },
+            ]);
+          }
+        }
+
+        const insertedAll: ShopTransaction[] = [];
+        for (let i = 0; i < txPayloads.length; i += 100) {
+          const chunk = txPayloads.slice(i, i + 100);
+          const { data: insChunk, error: insErr } = await supabase
+            .from('shop_transactions')
+            .insert(chunk)
+            .select();
+          if (insErr) throw new Error(insErr.message);
+          if (insChunk) insertedAll.push(...(insChunk as ShopTransaction[]));
+        }
+
+        transactionsSaved += insertedAll.length;
+        if (insertedAll.length > 0) {
+          setTransactions((prev) => {
+            const existingIds = new Set(prev.map((t) => t.id));
+            const fresh = insertedAll.filter((t) => !existingIds.has(t.id)).reverse();
+            return [...fresh, ...prev];
+          });
+        }
+      }
+    }
+
+    return { accountsCreated, accountsUpdated, transactionsSaved };
+  };
+
+  const handleLogZeroImpactVerify = async (
+    cashAccount: ShopAccount,
+    verifiedAmount: number,
+    systemAmount: number,
+    breakdownText: string
+  ) => {
+    const diff = verifiedAmount - systemAmount;
+    const diffText =
+      diff === 0
+        ? 'Matched: ₹0'
+        : diff < 0
+        ? `Cash Short (Kam Hai): -${formatINR(Math.abs(diff))}`
+        : `Cash Excess (Zyada Hai): +${formatINR(diff)}`;
+
+    const { data, error } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: cashAccount.id,
+        to_account_id: cashAccount.id,
+        amount: verifiedAmount,
+        fee: 0,
+        note: `DEBIT (Dr.) Closing Cash Verified: ${formatINR(verifiedAmount)} Dr. | System Galla: ${formatINR(
+          systemAmount
+        )} Dr. | ${diffText} | Notes: ${breakdownText}`,
+        staff,
+        source: 'DEBIT (Dr.) — Physical Cash-in-Hand Closing',
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    if (data) setTransactions((prev) => [data as ShopTransaction, ...prev]);
+  };
+
+  const handleAdjustCashGallaClosing = async (
+    cashAccount: ShopAccount,
+    verifiedAmount: number,
+    systemAmount: number,
+    breakdownText: string
+  ) => {
+    const targetRaw = -Math.abs(verifiedAmount);
+    const rawDelta = targetRaw - Number(cashAccount.balance || 0);
+    if (rawDelta !== 0) {
+      const change = await applyAccountDelta(cashAccount.id, rawDelta);
+      publishBalanceUpdate('Night Closing Cash Galla Adjust', [change]);
+    }
+
+    const diff = verifiedAmount - systemAmount;
+    const diffText =
+      diff === 0
+        ? 'Matched: ₹0'
+        : diff < 0
+        ? `Cash Short (Kam Hai): -${formatINR(Math.abs(diff))}`
+        : `Cash Excess (Zyada Hai): +${formatINR(diff)}`;
+
+    const { data, error } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: cashAccount.id,
+        to_account_id: cashAccount.id,
+        amount: verifiedAmount,
+        fee: 0,
+        note: `DEBIT (Dr.) Closing Cash Adjusted: ${formatINR(verifiedAmount)} Dr. (Prev ${formatINR(
+          systemAmount
+        )} Dr., Diff ${diffText}) | Physical Cash-in-Hand Closing | Notes: ${breakdownText}`,
+        staff,
+        source: 'DEBIT (Dr.) — Physical Cash-in-Hand Closing Adjust',
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    if (data) setTransactions((prev) => [data as ShopTransaction, ...prev]);
+  };
+
+  const handleAddStandaloneKhatabookEntry = async (
+    draft: Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>
+  ): Promise<StandaloneKhatabookEntry | null> => {
+    const baseEntry: StandaloneKhatabookEntry = {
+      ...draft,
+      id: `KB-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      createdAt: new Date().toISOString(),
+    };
+    const nextList = [baseEntry, ...standaloneKhatabookEntries];
+    setStandaloneKhatabookEntries(nextList);
+    saveLocalKhatabookEntries(nextList);
+
+    try {
+      const saved = await upsertKhatabookEntryToSupabase(baseEntry);
+      setStandaloneKhatabookEntries((prev) => {
+        const updated = prev.map((e) => (e.id === saved.id ? saved : e));
+        saveLocalKhatabookEntries(updated);
+        return updated;
+      });
+      showToast(`Khatabook entry saved (${saved.partyName} — Non-Intrusive)`);
+      return saved;
+    } catch {
+      showToast(`Saved locally (${baseEntry.partyName})`);
+      return baseEntry;
+    }
+  };
+
+  const handleDeleteStandaloneKhatabookEntry = async (entry: StandaloneKhatabookEntry) => {
+    setStandaloneKhatabookEntries((prev) => {
+      const next = prev.filter((e) => e.id !== entry.id);
+      saveLocalKhatabookEntries(next);
+      return next;
+    });
+    try {
+      await deleteKhatabookEntryFromSupabase(entry);
+      showToast(`Deleted Khatabook entry: ${entry.partyName}`);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to delete Khatabook entry');
+    }
+  };
+
+  const handleConfirmMainHisabPush = async ({
+    option,
+    targetAccountId,
+    createNewAccountName,
+    replaceSide,
+    amount,
+    note,
+  }: {
+    option: MainHisabPushOption;
+    targetAccountId: string;
+    createNewAccountName?: string;
+    replaceSide?: 'Dr.' | 'Cr.';
+    amount: number;
+    note: string;
+  }) => {
+    if (!pushModalRequest) return;
+    setPushModalSubmitting(true);
+    try {
+      const nowIso = new Date().toISOString();
+
+      if (option === 'view_only') {
+        if (pushModalRequest.khatabookEntryId) {
+          const existing = standaloneKhatabookEntries.find(
+            (e) => e.id === pushModalRequest.khatabookEntryId
+          );
+          if (existing) {
+            const updatedEntry: StandaloneKhatabookEntry = {
+              ...existing,
+              pushedToMain: { option: 'view_only', pushedAt: nowIso },
+            };
+            const saved = await upsertKhatabookEntryToSupabase(updatedEntry).catch(() => updatedEntry);
+            setStandaloneKhatabookEntries((prev) => {
+              const next = prev.map((e) => (e.id === saved.id ? saved : e));
+              saveLocalKhatabookEntries(next);
+              return next;
+            });
+          }
+        }
+        showToast('Sirf standalone record me rakha gaya — Main Hisab me koi badlav nahi.');
+        setPushModalRequest(null);
+        return;
+      }
+
+      let targetAccount: ShopAccount | null =
+        targetAccountId && targetAccountId !== '__create_new__'
+          ? accounts.find((a) => a.id === targetAccountId) || null
+          : null;
+
+      if (!targetAccount) {
+        const cleanName = (createNewAccountName || pushModalRequest.partyName || 'Main Account').trim();
+        const targetBucket: BucketType =
+          option === 'loan'
+            ? 'bucket3'
+            : option === 'udhari'
+            ? 'bucket2'
+            : option === 'assets' || option === 'debit'
+            ? 'bucket1'
+            : option === 'replace' && replaceSide === 'Cr.'
+            ? 'bucket3'
+            : 'bucket2';
+        const baseCat =
+          option === 'loan'
+            ? 'Loan'
+            : option === 'udhari'
+            ? 'Udhari'
+            : option === 'assets'
+            ? 'Cash'
+            : 'Udhari';
+        const suffixedCategory = withBucketSuffix(baseCat, targetBucket);
+        const id = `acc_${Date.now()}`;
+        const { data: created, error: createErr } = await supabase
+          .from('shop_accounts')
+          .insert({
+            id,
+            shop_id: SHOP_ID,
+            name: cleanName,
+            category: suffixedCategory,
+            opening: 0,
+            balance: 0,
+          })
+          .select()
+          .single();
+
+        if (createErr || !created) {
+          throw new Error(createErr?.message || 'Failed to create main account');
+        }
+        targetAccount = created as ShopAccount;
+        setAccounts((prev) => [...prev, targetAccount!]);
+      }
+
+      const currentRaw = Number(targetAccount.balance || 0);
+      let rawDelta = 0;
+      if (option === 'credit' || option === 'loan') {
+        rawDelta = amount;
+      } else if (option === 'debit' || option === 'udhari' || option === 'assets') {
+        rawDelta = -amount;
+      } else if (option === 'replace') {
+        const targetRaw = replaceSide === 'Dr.' ? -amount : amount;
+        rawDelta = targetRaw - currentRaw;
+      }
+
+      const change = await applyAccountDelta(targetAccount.id, rawDelta);
+      const isDebitTx = rawDelta < 0;
+      const optionSourceLabel =
+        option === 'credit'
+          ? 'Direct Add (Push to Credit)'
+          : option === 'debit'
+          ? 'Direct Debit (Push to Debit)'
+          : option === 'udhari'
+          ? 'Direct Debit (Push to Udhari)'
+          : option === 'assets'
+          ? 'Direct Debit (Push to Assets)'
+          : option === 'loan'
+          ? 'Direct Add (Push to Loan/Dena)'
+          : isDebitTx
+          ? 'Direct Debit (Push Balance Replace)'
+          : 'Direct Add (Push Balance Replace)';
+
+      const txNote = `${isDebitTx ? '[Direct Debit]' : '[Direct Add]'} ${note || pushModalRequest.note}`;
+      const { data: txData, error: txErr } = await supabase
+        .from('shop_transactions')
+        .insert({
+          shop_id: SHOP_ID,
+          from_account_id: targetAccount.id,
+          to_account_id: targetAccount.id,
+          amount: Math.abs(Math.round(rawDelta)) || amount,
+          fee: 0,
+          note: txNote,
+          staff: pushModalRequest.staff || staff,
+          source: optionSourceLabel,
+        })
+        .select()
+        .single();
+
+      if (txErr) throw new Error(txErr.message);
+      if (txData) {
+        setTransactions((prev) =>
+          prev.some((t) => t.id === (txData as ShopTransaction).id)
+            ? prev
+            : [txData as ShopTransaction, ...prev]
+        );
+      }
+
+      if (isDebitTx && getAccountBucket(targetAccount) === 'bucket1') {
+        learnGreenDebitAccounts([targetAccount]);
+      }
+
+      if (pushModalRequest.khatabookEntryId) {
+        const existing = standaloneKhatabookEntries.find(
+          (e) => e.id === pushModalRequest.khatabookEntryId
+        );
+        if (existing) {
+          const updatedEntry: StandaloneKhatabookEntry = {
+            ...existing,
+            pushedToMain: {
+              option,
+              targetAccountId: targetAccount.id,
+              targetAccountName: targetAccount.name,
+              pushedAt: nowIso,
+              txId: (txData as ShopTransaction | null)?.id,
+            },
+          };
+          const saved = await upsertKhatabookEntryToSupabase(updatedEntry).catch(() => updatedEntry);
+          setStandaloneKhatabookEntries((prev) => {
+            const next = prev.map((e) => (e.id === saved.id ? saved : e));
+            saveLocalKhatabookEntries(next);
+            return next;
+          });
+        }
+      }
+
+      publishBalanceUpdate(`Main Hisab Push (${targetAccount.name})`, [change]);
+      setPushModalRequest(null);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to push entry to Main Hisab');
+    } finally {
+      setPushModalSubmitting(false);
+    }
+  };
+
+  const handleExecuteSwipeConvert = async (payload: SwipeConvertExecutionPayload) => {
+    setSwipeConvertSaving(true);
+    setDbError('');
+    try {
+      const targetTypeMeta = getUniversalTypeMeta(payload.targetType);
+
+      if (payload.mode === 'convert_type') {
+        const changes: BalanceChangeRecord[] = [];
+        const txPayloads: Array<{
+          shop_id: string;
+          from_account_id: string;
+          to_account_id: string;
+          amount: number;
+          fee: number;
+          note: string;
+          staff: string;
+          source: string;
+        }> = [];
+        const learnedAssets: ShopAccount[] = [];
+        const baseSub = payload.targetCategory.split('::')[0] || '';
+
+        for (const acc of payload.sourceAccounts) {
+          const nextCategory = buildTargetCategoryString(
+            payload.targetType,
+            baseSub,
+            acc.category
+          );
+          const outcome = computeFullTypeConversionOutcome(
+            acc,
+            payload.targetType,
+            nextCategory,
+            Boolean(payload.alignSignWithTarget)
+          );
+
+          const updateFields: { category: string; balance?: number } = {
+            category: nextCategory,
+          };
+          if (Math.abs(outcome.rawDelta) >= 0.01) {
+            updateFields.balance = outcome.afterRaw;
+          }
+
+          const { data: updatedAcc, error: updErr } = await supabase
+            .from('shop_accounts')
+            .update(updateFields)
+            .eq('id', acc.id)
+            .eq('shop_id', SHOP_ID)
+            .select()
+            .single();
+
+          if (updErr) throw new Error(updErr.message);
+
+          const normalized: ShopAccount = updatedAcc
+            ? {
+                ...(updatedAcc as ShopAccount),
+                balance: Number((updatedAcc as ShopAccount).balance ?? outcome.afterRaw),
+              }
+            : { ...acc, category: nextCategory, balance: outcome.afterRaw };
+
+          setAccounts((prev) => prev.map((a) => (a.id === acc.id ? normalized : a)));
+
+          if (payload.targetType === 'bucket1' && normalized.balance < -0.01) {
+            learnedAssets.push(normalized);
+          }
+
+          if (Math.abs(outcome.rawDelta) >= 0.01) {
+            const change: BalanceChangeRecord = {
+              accountId: acc.id,
+              accountName: normalized.name,
+              beforeRaw: outcome.beforeRaw,
+              afterRaw: outcome.afterRaw,
+              beforeLabel: formatRawBalance(outcome.beforeRaw),
+              afterLabel: formatRawBalance(outcome.afterRaw),
+            };
+            changes.push(change);
+
+            txPayloads.push({
+              shop_id: SHOP_ID,
+              from_account_id: acc.id,
+              to_account_id: acc.id,
+              amount: Math.abs(Math.round(outcome.rawDelta)),
+              fee: 0,
+              note: `[Swipe / Convert Type → ${targetTypeMeta.shortLabel}] ${
+                payload.note ? `${payload.note} · ` : ''
+              }${normalized.name}: ${change.beforeLabel} → ${change.afterLabel}`,
+              staff: payload.staff || staff,
+              source:
+                outcome.rawDelta < 0
+                  ? 'Direct Debit (Swipe / Convert Type)'
+                  : 'Direct Add (Swipe / Convert Type)',
+            });
+          }
+        }
+
+        if (txPayloads.length > 0) {
+          const { data: insertedTxs, error: txErr } = await supabase
+            .from('shop_transactions')
+            .insert(txPayloads)
+            .select();
+          if (txErr) throw new Error(txErr.message);
+          if (insertedTxs && insertedTxs.length > 0) {
+            setTransactions((prev) => {
+              const existingIds = new Set(prev.map((t) => t.id));
+              const fresh = (insertedTxs as ShopTransaction[])
+                .filter((t) => !existingIds.has(t.id))
+                .reverse();
+              return [...fresh, ...prev];
+            });
+          }
+        }
+
+        if (learnedAssets.length > 0) {
+          learnGreenDebitAccounts(learnedAssets);
+        }
+
+        if (changes.length > 0) {
+          publishBalanceUpdate(`Swipe / Convert → ${targetTypeMeta.shortLabel}`, changes);
+        } else {
+          showToast(
+            `Converted ${payload.sourceAccounts.length} account(s) to ${targetTypeMeta.label} in Supabase.`
+          );
+        }
+        setSwipeConvertRequest(null);
+        return;
+      }
+
+      // MODE: swipe_amount
+      const sourceAcc = payload.sourceAccounts[0];
+      const amt = Number(payload.amount || 0);
+      if (!sourceAcc || !amt || amt <= 0) {
+        throw new Error('Please enter a valid positive amount (₹).');
+      }
+
+      let targetAcc: ShopAccount | undefined = payload.targetAccountId
+        ? accounts.find((a) => a.id === payload.targetAccountId)
+        : undefined;
+
+      if (!targetAcc && payload.createNewTargetName) {
+        const cleanName = payload.createNewTargetName.trim();
+        const existingMatch = findMatchingAccount(cleanName, accounts);
+        if (existingMatch && existingMatch.name.trim().toLowerCase() === cleanName.toLowerCase()) {
+          targetAcc = existingMatch;
+        } else {
+          const newId = `acc_${Date.now()}`;
+          const { data: created, error: createErr } = await supabase
+            .from('shop_accounts')
+            .insert({
+              id: newId,
+              shop_id: SHOP_ID,
+              name: cleanName,
+              category: payload.targetCategory,
+              opening: 0,
+              balance: 0,
+            })
+            .select()
+            .single();
+          if (createErr || !created) {
+            throw new Error(createErr?.message || 'Failed to create target account');
+          }
+          targetAcc = { ...(created as ShopAccount), balance: 0 };
+          setAccounts((prev) => [...prev, targetAcc!]);
+        }
+      }
+
+      if (!targetAcc) {
+        throw new Error('Please select or create a target account.');
+      }
+      if (targetAcc.id === sourceAcc.id) {
+        throw new Error('Source and Target accounts must be different.');
+      }
+
+      const outcome = computeSwipeAmountOutcome(
+        sourceAcc,
+        targetAcc,
+        amt,
+        payload.swipeBehavior || 'move_balance'
+      );
+
+      const sourceChange = await applyAccountDelta(sourceAcc.id, outcome.sourceRawDelta);
+      const targetChange = await applyAccountDelta(targetAcc.id, outcome.targetRawDelta);
+
+      const cleanNote = payload.note ? `${payload.note} · ` : '';
+      const txPayloads: Array<{
+        shop_id: string;
+        from_account_id: string;
+        to_account_id: string;
+        amount: number;
+        fee: number;
+        note: string;
+        staff: string;
+        source: string;
+      }> = [];
+
+      if (outcome.sourceRawDelta > 0 && outcome.targetRawDelta < 0) {
+        txPayloads.push({
+          shop_id: SHOP_ID,
+          from_account_id: sourceAcc.id,
+          to_account_id: targetAcc.id,
+          amount: amt,
+          fee: 0,
+          note: `[Swipe Amount] ${cleanNote}${sourceAcc.name} → ${targetAcc.name} (${targetTypeMeta.shortLabel})`,
+          staff: payload.staff || staff,
+          source: `Swipe / Convert (${sourceAcc.name} → ${targetAcc.name})`,
+        });
+      } else if (outcome.sourceRawDelta < 0 && outcome.targetRawDelta > 0) {
+        txPayloads.push({
+          shop_id: SHOP_ID,
+          from_account_id: targetAcc.id,
+          to_account_id: sourceAcc.id,
+          amount: amt,
+          fee: 0,
+          note: `[Swipe Amount] ${cleanNote}${sourceAcc.name} → ${targetAcc.name} (${targetTypeMeta.shortLabel})`,
+          staff: payload.staff || staff,
+          source: `Swipe / Convert (${sourceAcc.name} → ${targetAcc.name})`,
+        });
+      } else {
+        txPayloads.push(
+          {
+            shop_id: SHOP_ID,
+            from_account_id: sourceAcc.id,
+            to_account_id: sourceAcc.id,
+            amount: amt,
+            fee: 0,
+            note: `[Swipe Out → ${targetAcc.name}] ${cleanNote}${sourceChange.beforeLabel} → ${sourceChange.afterLabel}`,
+            staff: payload.staff || staff,
+            source:
+              outcome.sourceRawDelta < 0
+                ? 'Direct Debit (Swipe Out)'
+                : 'Direct Add (Swipe Out)',
+          },
+          {
+            shop_id: SHOP_ID,
+            from_account_id: targetAcc.id,
+            to_account_id: targetAcc.id,
+            amount: amt,
+            fee: 0,
+            note: `[Swipe In ← ${sourceAcc.name}] ${cleanNote}${targetChange.beforeLabel} → ${targetChange.afterLabel}`,
+            staff: payload.staff || staff,
+            source:
+              outcome.targetRawDelta < 0
+                ? 'Direct Debit (Swipe In)'
+                : 'Direct Add (Swipe In)',
+          }
+        );
+      }
+
+      const { data: insertedTxs, error: txErr } = await supabase
+        .from('shop_transactions')
+        .insert(txPayloads)
+        .select();
+      if (txErr) throw new Error(txErr.message);
+      if (insertedTxs && insertedTxs.length > 0) {
+        setTransactions((prev) => {
+          const existingIds = new Set(prev.map((t) => t.id));
+          const fresh = (insertedTxs as ShopTransaction[])
+            .filter((t) => !existingIds.has(t.id))
+            .reverse();
+          return [...fresh, ...prev];
+        });
+      }
+
+      if (payload.targetType === 'bucket1' && outcome.targetRawDelta < 0) {
+        learnGreenDebitAccounts([targetAcc]);
+      }
+
+      publishBalanceUpdate(`Swipe ${formatINR(amt)} (${sourceAcc.name} → ${targetAcc.name})`, [
+        sourceChange,
+        targetChange,
+      ]);
+      setSwipeConvertRequest(null);
+    } finally {
+      setSwipeConvertSaving(false);
+    }
+  };
+
+  const sendWhatsAppOverviewReport = () => {
+    const msg = `*DHANLAXMI SMART HISAB AI — LIVE REPORT*
+Period: ${dateRange.label} | Staff: ${staff}
+
+• 🔵 24×7 Apne Assets: ${formatINR(totals.bucket1Assets)} (Cash Galla: ${formatINR(cashGallaDisplay)} Dr.)
+• 🔴 Udhari (Market): ${formatINR(totals.bucket2Udhari)}
+• 🟢 Finance & Loans (Dena): ${formatINR(totals.bucket3Liabilities)}
+• ⚖️ *Net Shuddh Hisab:* ${formatINR(totals.netShuddhHisab)}
+• 📈 Commission / Profit (${dateRange.label}): ${formatINR(periodItrSummary.totalCommissionEarned)} / ${formatINR(
+      periodItrSummary.netShopProfit
+    )}`;
+
+    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+  };
+
+  const navItems: { id: Exclude<WorkspaceTab, 'scanner' | 'upi_hub'>; label: string; icon: React.ReactNode }[] = [
+    { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { id: 'accounts', label: 'Accounts', icon: <Wallet className="h-4 w-4" /> },
+    { id: 'khatabook', label: 'Khatabook', icon: <BookOpenCheck className="h-4 w-4" /> },
+    {
+      id: 'alerts',
+      label: pendingAlertsCount > 0 ? `Auto-Alerts (${pendingAlertsCount})` : 'Auto-Alerts',
+      icon: <Bell className="h-4 w-4" />,
+    },
+    { id: 'ledger', label: 'Ledger', icon: <BookOpen className="h-4 w-4" /> },
+    { id: 'closing', label: 'Closing Hisab', icon: <Moon className="h-4 w-4" /> },
+  ];
+
+  const periodOptions: { id: DatePeriod; label: string }[] = [
+    { id: 'today', label: 'Today' },
+    { id: 'yesterday', label: 'Yesterday' },
+    { id: '7days', label: '7 Days' },
+    { id: '1month', label: '1 Month' },
+    { id: '1year', label: '1 Year (FY)' },
+    { id: 'custom', label: '📅 Custom' },
+  ];
+
+  const shopModuleTiles = [
+    {
+      title: 'Separate Khatabook Section',
+      badge: `📒 ${standaloneKhatabookEntries.length} Entries`,
+      desc: 'Standalone Khatabook ledger with ZERO auto impact on main totals — push any entry via popup',
+      icon: <BookOpenCheck className="h-5 w-5 text-indigo-700" />,
+      onClick: () => navigateToTab('khatabook'),
+    },
+    {
+      title: 'Customer Len-Den & KYC',
+      badge: `🔍 ${walkInCustomers.length} KYC Vault`,
+      desc: 'Instant Hindi/English KYC search (Name, Mobile, Aadhaar, Village), photos & printable A4 KYC slips',
+      icon: <Users className="h-5 w-5 text-blue-700" />,
+      onClick: () => navigateToTab('accounts', { accountsSub: 'kyc' }),
+    },
+    {
+      title: 'Accounts & 3-Buckets',
+      badge: `${accounts.length} A/c`,
+      desc: 'Manage Apne Assets, Udhari, Finance/Loans (Green) & Vyapar/Kharcha/Mal Khatas',
+      icon: <Layers className="h-5 w-5 text-blue-700" />,
+      onClick: () => navigateToTab('accounts', { accountsSub: 'buckets' }),
+    },
+    {
+      title: 'Daybook & Rojmel Scanner',
+      badge: 'AI Scanner',
+      desc: 'Multi-page visual PDF, register photo & Excel AI scanner with math proof',
+      icon: <ScanLine className="h-5 w-5 text-indigo-700" />,
+      onClick: () => navigateToTab('scanner', { scannerMode: 'universal' }),
+    },
+    {
+      title: 'Live Mobile Auto-Alerts',
+      badge: 'Live Sync',
+      desc: 'MacroDroid SMS/UPI webhook sync, Duplicate Shield & 1-Click Udhaar Settle',
+      icon: <Bell className="h-5 w-5 text-rose-700" />,
+      onClick: () => navigateToTab('alerts'),
+    },
+    {
+      title: 'CA & ITR Accounting Suite',
+      badge: 'ITR Ready',
+      desc: 'Dukan Kharch, Loan Interest vs Principal & Ghar Kharch P&L statements',
+      icon: <FileSpreadsheet className="h-5 w-5 text-emerald-700" />,
+      onClick: () => navigateToTab('closing', { closingSub: 'ca_itr' }),
+    },
+    {
+      title: 'Khatabook PDF / Photo Importer',
+      badge: '1-Click Bulk',
+      desc: '1-Click Khatabook PDF / Excel import directly into Bucket 2 Udhari accounts',
+      icon: <BookOpenCheck className="h-5 w-5 text-rose-700" />,
+      onClick: () => navigateToTab('scanner', { scannerMode: 'khatabook' }),
+    },
+    {
+      title: 'Universal Reports Center',
+      badge: 'PDF + XLSX',
+      desc: 'Download CA/ITR Audit Excel & PDF packs or share WhatsApp Hisab summary',
+      icon: <BarChart2 className="h-5 w-5 text-blue-700" />,
+      onClick: () => setReportsModalOpen(true),
+    },
+    {
+      title: 'Night Closing Hisab',
+      badge: 'Note Tally',
+      desc: '₹500-₹10 & Coins counter, 0-impact Dr. closing check & WhatsApp closing',
+      icon: <Calculator className="h-5 w-5 text-rose-700" />,
+      onClick: () => navigateToTab('closing', { closingSub: 'daily' }),
+    },
+    {
+      title: 'UPI & Scanner App Hub',
+      badge: 'QR + UPI Pay',
+      desc: 'Upload Digikhata/PhonePe/GPay QR images, auto-credit alerts & UPI Transfer Pay',
+      icon: <QrCode className="h-5 w-5 text-emerald-700" />,
+      onClick: () => navigateToTab('upi_hub', { upiSub: 'scanners' }),
+    },
+  ];
+
+  const displayedTodayEntries = showAllToday ? todayTransactions : last5TodayEntries;
+  const selectedTodayTxs = displayedTodayEntries.filter((tx) => todaySelectedIds[tx.id]);
+  const allTodaySelected =
+    displayedTodayEntries.length > 0 &&
+    selectedTodayTxs.length === displayedTodayEntries.length;
+
+  const toggleAllToday = () => {
+    if (allTodaySelected) {
+      setTodaySelectedIds({});
+    } else {
+      const next: Record<number, boolean> = {};
+      for (const tx of displayedTodayEntries) next[tx.id] = true;
+      setTodaySelectedIds(next);
+    }
+  };
+
+  return (
+    <div className="min-h-screen overflow-x-hidden bg-slate-50 pb-20 md:pb-8">
+      {/* 1. Top Header: Brand, 5 Nav Items, PWA Install & Primary "Voice AI" Button */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm no-print">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 sm:gap-4 lg:gap-8 px-3 sm:px-6 py-3">
+          <button
+            type="button"
+            onClick={() => navigateToTab('overview')}
+            className="font-display text-base sm:text-lg font-extrabold tracking-tight text-slate-900 truncate min-w-0 text-left"
+          >
+            Dhanlaxmi Smart Hisab AI
+          </button>
+
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateToTab(item.id)}
+                className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  activeTab === item.id
+                    ? 'border-blue-700 text-blue-700 font-semibold'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceModalMode('live');
+                setVoiceModalOpen(true);
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-blue-700 px-3 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+            >
+              🎙️ Voice AI
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* 2. Workspace Toolbar: Active Staff + Exact Action Controls */}
+      <div className="border-b border-slate-200 bg-white no-print">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-4 sm:px-6 py-2.5">
+          {/* Active Staff Switcher */}
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-slate-500 whitespace-nowrap">Active Staff:</span>
+            <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+              {(['Suraj', 'Sanjay', 'Bhai'] as StaffMember[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setStaff(s)}
+                  className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    staff === s ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Exact Toolbar Action Buttons */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => navigateToTab('khatabook')}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                activeTab === 'khatabook'
+                  ? 'border-indigo-700 bg-indigo-700 text-white'
+                  : 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+              }`}
+            >
+              <BookOpenCheck className="h-3.5 w-3.5" />
+              📒 Khatabook ({standaloneKhatabookEntries.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToTab('accounts', { accountsSub: 'kyc' })}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                activeTab === 'accounts' && accountsSubTab === 'kyc'
+                  ? 'border-indigo-700 bg-indigo-700 text-white'
+                  : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+              }`}
+            >
+              <Search className="h-3.5 w-3.5" />
+              🔍 Customer KYC Search ({walkInCustomers.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToTab('scanner', { scannerMode: 'universal' })}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                activeTab === 'scanner' && scannerInitialMode === 'universal'
+                  ? 'border-blue-700 bg-blue-700 text-white'
+                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              📸 AI Scanner &amp; Importer
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setApiKeyModalOpen(true)}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                hasApiKey
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+              }`}
+            >
+              🔑 Set API Key
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToTab('upi_hub', { upiSub: 'scanners' })}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                activeTab === 'upi_hub' && upiHubSubTab === 'scanners'
+                  ? 'border-emerald-700 bg-emerald-700 text-white'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+              }`}
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              UPI &amp; Scanner Hub ({scanners.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToTab('upi_hub', { upiSub: 'pay' })}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                activeTab === 'upi_hub' && upiHubSubTab === 'pay'
+                  ? 'border-rose-700 bg-rose-700 text-white'
+                  : 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
+              }`}
+            >
+              💸 UPI Transfer / Pay
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToTab('scanner', { scannerMode: 'khatabook' })}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                activeTab === 'scanner' && scannerInitialMode === 'khatabook'
+                  ? 'border-amber-700 bg-amber-700 text-white'
+                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              📒 Import Khatabook Data
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setReportsModalOpen(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <FileText className="h-3.5 w-3.5 text-blue-700" />
+              CA &amp; ITR Report
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAssistantOpen(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              AI Chat
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceModalMode('live');
+                setVoiceModalOpen(true);
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <Mic className="h-3.5 w-3.5 text-blue-700" />
+              Live Voice
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceModalMode('transcribe');
+                setVoiceModalOpen(true);
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <AudioLines className="h-3.5 w-3.5 text-indigo-700" />
+              Transcribe
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fetchAllData(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+
+            <button
+              type="button"
+              onClick={sendWhatsAppOverviewReport}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
+            >
+              📤 WhatsApp Report
+            </button>
+
+            <button
+              type="button"
+              disabled={downloadingZip}
+              onClick={async () => {
+                if (downloadingZip) return;
+                setDownloadingZip(true);
+                try {
+                  await downloadVerifiedZip();
+                  showToast('Full App Source ZIP downloaded cleanly!');
+                } catch (err) {
+                  setDbError(
+                    err instanceof Error
+                      ? `ZIP download failed: ${err.message}`
+                      : 'ZIP download failed.'
+                  );
+                } finally {
+                  setDownloadingZip(false);
+                }
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+              title="Download verified full app source code & master prompt as ZIP"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {downloadingZip ? 'Preparing ZIP...' : '📦 Download App ZIP'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-5 space-y-5">
+        {toastMsg && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
+            <span className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+              {toastMsg}
+            </span>
+            <button
+              type="button"
+              onClick={() => setToastMsg('')}
+              className="text-emerald-700 hover:text-emerald-900"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+        {dbError && (
+          <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Supabase sync error: {dbError}</span>
+          </div>
+        )}
+
+        {/* 3. Date-Period Filter Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold tracking-wide text-slate-500 mr-1">PERIOD:</span>
+            {periodOptions.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setPeriod(p.id)}
+                className={`min-h-[36px] rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  period === p.id
+                    ? 'bg-blue-700 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+
+            {period === 'custom' && (
+              <div className="flex items-center gap-1.5 pl-1 text-xs">
+                <input
+                  type="date"
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                  className="h-9 rounded-lg border border-slate-300 px-2 font-mono text-xs"
+                />
+                <span className="text-slate-400">to</span>
+                <input
+                  type="date"
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                  className="h-9 rounded-lg border border-slate-300 px-2 font-mono text-xs"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-xs font-semibold text-slate-600">
+              {periodTransactions.length} entries {dateRange.label}
+            </span>
+            <button
+              type="button"
+              onClick={() => setReportsModalOpen(true)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
+            >
+              📥 Export Report
+            </button>
+          </div>
+        </div>
+
+        {lastBalanceUpdate && (
+          <div className="rounded-2xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-blue-900">
+                  Live Supabase Sync ({lastBalanceUpdate.actionLabel}):
+                </span>
+                {lastBalanceUpdate.changes.map((c) => {
+                  const accObj = accMap[c.accountId];
+                  const afterMeta = accObj
+                    ? getAccountVisualMeta({ ...accObj, balance: c.afterRaw })
+                    : null;
+                  return (
+                    <span
+                      key={c.accountId}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 font-mono font-semibold text-slate-800"
+                    >
+                      <span className="font-sans font-bold text-slate-900">{c.accountName}:</span>
+                      <span className="text-slate-500">{c.beforeLabel}</span>
+                      <ArrowRight className="h-3 w-3 text-slate-400" />
+                      <span className={afterMeta ? afterMeta.textClass : 'text-blue-800 font-bold'}>
+                        {c.afterLabel}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-2 font-mono text-[11px] font-bold text-slate-700 tabular-nums">
+                <span>Live 24×7 Assets: {formatINR(totals.bucket1Assets)}</span>
+                {parsedTargetRegister !== null && (
+                  <span>
+                    · Target Diff: {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLastBalanceUpdate(null)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-white hover:text-slate-800"
+                  aria-label="Dismiss live update status"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 3b. Top 5 Live KPI Cards (Blue Assets · Red Udhari · Green Finance/Loans · Net · Profit) */}
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+          <div className="rounded-2xl border border-blue-200 bg-blue-50/20 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-blue-800">🔵 24×7 Apne Assets</p>
+              <span className="font-mono text-[11px] font-bold text-blue-700">Dr.</span>
+            </div>
+            <div className="mt-2 font-mono text-2xl font-bold text-blue-700 tabular-nums">
+              {loading ? '...' : `+${formatINR(totals.bucket1Assets)}`}
+            </div>
+            <p className="mt-1 text-xs text-slate-600">
+              {totals.b1Count} a/c · Cash {formatINR(totals.cashTotal)} · Banks {formatINR(totals.bankTotal)} · Portals {formatINR(totals.portalTotal)}
+            </p>
+            {totals.bucket1CrCount > 0 && (
+              <p className="mt-0.5 font-mono text-[11px] font-semibold text-rose-700 tabular-nums">
+                {totals.bucket1CrCount} Cr. a/c: −{formatINR(totals.bucket1CrTotal)} · Net {formatINR(totals.netBucket1Assets)}
+              </p>
+            )}
+            <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-blue-100 pt-2 text-[11px]">
+              <label className="text-slate-500 font-medium whitespace-nowrap">
+                Register Target ₹
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={targetRegisterTotalInput}
+                onChange={(e) => handleTargetRegisterChange(e.target.value)}
+                placeholder="850974"
+                className="h-6 w-24 rounded border border-blue-200 bg-white px-1.5 text-right font-mono text-[11px] font-bold text-slate-800"
+              />
+              {parsedTargetRegister !== null && (
+                <span
+                  className={`font-mono font-bold tabular-nums whitespace-nowrap ${
+                    parsedTargetRegister - totals.bucket1Assets === 0
+                      ? 'text-blue-700'
+                      : 'text-amber-700'
+                  }`}
+                >
+                  Diff {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket2' })
+            }
+            className="rounded-2xl border border-rose-300 bg-rose-50/40 p-4 text-left transition-colors hover:border-rose-400 hover:bg-rose-50/75"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-rose-800">🔴 Udhari (Market)</p>
+              <span className="font-mono text-[11px] font-bold text-rose-700">
+                {totals.bucket2Udhari >= 0 ? 'Dr.' : 'Cr.'}
+              </span>
+            </div>
+            <div className="mt-2 font-mono text-2xl font-bold text-rose-700 tabular-nums">
+              {loading ? '...' : formatINR(totals.bucket2Udhari)}
+            </div>
+            <p className="mt-1 text-xs text-rose-800/80">
+              {totals.b2Count} a/c · Customer Len-Den (Red)
+            </p>
+            <p className="mt-1.5 text-[11px] font-semibold text-rose-700">
+              Click to view Udhari →
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket3' })
+            }
+            className="rounded-2xl border border-emerald-300 bg-emerald-50/40 p-4 text-left transition-colors hover:border-emerald-400 hover:bg-emerald-50/75"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-emerald-800">🟢 Finance &amp; Loans (Dena)</p>
+              <span className="font-mono text-[11px] font-bold text-emerald-700">Cr.</span>
+            </div>
+            <div className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+              {loading ? '...' : formatINR(totals.bucket3Liabilities)}
+            </div>
+            <p className="mt-1 text-xs text-emerald-800/80">
+              {totals.b3Count} a/c · Cards {formatINR(totals.cardsTotal)} · Loans {formatINR(totals.loansTotal)}
+            </p>
+            <p className="mt-1.5 text-[11px] font-semibold text-emerald-700">
+              Click to view Loans / Dena →
+            </p>
+          </button>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4">
+            <p className="text-xs font-semibold text-blue-800">⚖️ Net Shuddh Hisab</p>
+            <div
+              className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
+                totals.netShuddhHisab >= 0 ? 'text-blue-700' : 'text-rose-700'
+              }`}
+            >
+              {loading ? '...' : formatINR(totals.netShuddhHisab)}
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Assets + Udhari ({formatINR(totals.bucket2Udhari)}) − Dena
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4">
+            <p className="text-xs font-semibold text-emerald-800">
+              📈 {dateRange.label} Commission / Profit
+            </p>
+            <div className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+              {loading ? '...' : formatINR(periodItrSummary.netShopProfit)}
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Comm +{formatINR(periodItrSummary.totalCommissionEarned)} ·{' '}
+              {periodTransactions.filter((t) => !isZeroImpactVerification(t)).length} tx
+            </p>
+          </div>
+        </section>
+
+        {/* 3c. Full-Width Bucket 2 + Assets Flow + Financer Flow + Standalone Non-Intrusive Strips */}
+        <section className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs">
+            <div className="font-bold text-rose-900">
+              🔴 Bucket 2 · Grahak Udhari (Market)
+            </div>
+            <div className="flex items-center gap-3 font-mono font-semibold text-rose-900 tabular-nums">
+              <span>
+                {totals.b2Count} accounts · Udhari {formatINR(totals.bucket2Udhari)}
+              </span>
+              <span className="font-bold">
+                {Math.abs(totals.bucket2Udhari) < 0.01
+                  ? '₹0 Settled'
+                  : `${formatINR(Math.abs(totals.bucket2Udhari))} ${
+                      totals.bucket2Udhari > 0 ? 'Dr.' : 'Cr.'
+                    }`}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs">
+            <div className="font-bold text-blue-900">
+              🔵 Assets Flow ({dateRange.label})
+            </div>
+            <div className="flex items-center gap-3 font-mono font-bold tabular-nums">
+              <span className="text-blue-700">+{formatINR(periodFlows.assetsIn)}</span>
+              <span className="text-slate-300">|</span>
+              <span className="text-rose-700">-{formatINR(periodFlows.assetsOut)}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs">
+            <div className="font-bold text-emerald-900">
+              🟢 Finance &amp; Loan Flow ({dateRange.label})
+            </div>
+            <div className="flex items-center gap-3 font-mono font-bold tabular-nums">
+              <span className="text-emerald-700">Liya +{formatINR(periodFlows.financerLiya)}</span>
+              <span className="text-slate-300">|</span>
+              <span className="text-emerald-800">Chuka -{formatINR(periodFlows.financerChuka)}</span>
+            </div>
+          </div>
+
+          {/* Non-Intrusive Khatas + Separate Khatabook Quick Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() =>
+                navigateToTab('accounts', { accountsSub: 'buckets', accountsCategory: 'Vyapar Khata' })
+              }
+              className="flex items-center justify-between rounded-xl border border-emerald-300 bg-emerald-50/70 px-3 py-2 font-bold text-emerald-800 hover:bg-emerald-100"
+            >
+              <span>🟢 Vyapar Khata ({totals.vyaparCount})</span>
+              <span className="font-mono">{formatINR(Math.abs(totals.vyaparKhataTotal))}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                navigateToTab('accounts', { accountsSub: 'buckets', accountsCategory: 'Kharcha Khata' })
+              }
+              className="flex items-center justify-between rounded-xl border border-rose-300 bg-rose-50/70 px-3 py-2 font-bold text-rose-800 hover:bg-rose-100"
+            >
+              <span>🔴 Kharcha Khata ({totals.kharchaCount})</span>
+              <span className="font-mono">{formatINR(totals.kharchaKhataTotal)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                navigateToTab('accounts', { accountsSub: 'buckets', accountsCategory: 'Mal Khata' })
+              }
+              className="flex items-center justify-between rounded-xl border border-amber-300 bg-amber-50/80 px-3 py-2 font-bold text-amber-900 hover:bg-amber-100"
+            >
+              <span>🟡 Mal Khata ({totals.malCount})</span>
+              <span className="font-mono">{formatINR(totals.malKhataTotal)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateToTab('khatabook')}
+              className="flex items-center justify-between rounded-xl border border-indigo-300 bg-indigo-50/80 px-3 py-2 font-bold text-indigo-900 hover:bg-indigo-100"
+            >
+              <span>📒 Khatabook Vault</span>
+              <span className="font-mono">{standaloneKhatabookEntries.length}</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Active Tab Viewport Anchor (Smooth Auto-Scroll Target) */}
+        <div ref={workspaceAnchorRef} className="scroll-mt-20" />
+        {activeTab === 'overview' && (
+          <div className="space-y-6">
+            {/* Compact Pending Alert Strip when alerts exist */}
+            {pendingAlertsCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Bell className="h-4 w-4 text-amber-800 shrink-0" />
+                  <div className="text-xs sm:text-sm text-amber-950 truncate">
+                    <span className="font-bold">{pendingAlertsCount} Pending Bank/UPI Alert(s):</span>{' '}
+                    <span className="font-mono font-semibold">
+                      {formatINR(alerts.find((a) => a.status === 'pending')?.detected_amount || 0)}
+                    </span>{' '}
+                    — {alerts.find((a) => a.status === 'pending')?.source_app}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateToTab('alerts')}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-amber-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap shrink-0"
+                >
+                  Review &amp; Post Alerts →
+                </button>
+              </div>
+            )}
+
+            {/* 4. Quick Auto Debit & Credit Entry Panel */}
+            <QuickEntryPanel
+              accounts={accounts}
+              scanners={scanners}
+              walkInCustomers={walkInCustomers}
+              staff={staff}
+              activePresetRequest={kioskPresetReq}
+              prefilledKyc={prefilledKyc}
+              onOpenVoiceAi={() => {
+                setVoiceModalMode('live');
+                setVoiceModalOpen(true);
+              }}
+              onOpenScannersModal={() => navigateToTab('upi_hub', { upiSub: 'scanners' })}
+              onOpenKycVault={() => navigateToTab('accounts', { accountsSub: 'kyc' })}
+              onTriggerScannerConfirm={enqueueConfirmPopup}
+              onPostEntry={handlePostEntry}
+            />
+
+            {/* 5a. Today's Entries with Single & Select All Bulk Undo/Delete */}
+            <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+                <div className="flex items-center gap-3">
+                  {displayedTodayEntries.length > 0 && (
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allTodaySelected}
+                        onChange={toggleAllToday}
+                        aria-label="Select all today entries"
+                      />
+                      <span>All</span>
+                    </label>
+                  )}
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      {showAllToday ? "All Today's Entries" : "Last 5 Today's Entries"} ({todayTransactions.length})
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Live Supabase feed for today · Select entries for Undo or Delete
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {todayTransactions.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllToday((v) => !v)}
+                      className="inline-flex min-h-[34px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                    >
+                      {showAllToday ? 'Show Last 5' : `Show All (${todayTransactions.length})`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('scanner', { scannerMode: 'universal' })}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    📸 AI Scanner &amp; Importer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportsModalOpen(true)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                  >
+                    📥 Export Report
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('ledger')}
+                    className="text-xs font-semibold text-blue-700 hover:underline whitespace-nowrap shrink-0 pl-1"
+                  >
+                    Open Full Ledger →
+                  </button>
+                </div>
+              </div>
+
+              {/* Bulk Undo / Delete Bar for Today's Entries */}
+              {selectedTodayTxs.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-5 py-2.5 text-xs">
+                  <span className="font-bold text-amber-950">
+                    {selectedTodayTxs.length} entries selected
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        requestTxAction('undo', selectedTodayTxs, () => setTodaySelectedIds({}))
+                      }
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-1 text-xs font-bold text-white hover:bg-amber-800"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                      ↩️ Undo Selected (Revert Balances)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        requestTxAction('delete', selectedTodayTxs, () => setTodaySelectedIds({}))
+                      }
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1 text-xs font-bold text-white hover:bg-rose-800"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      🗑️ Delete Selected
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTodaySelectedIds({})}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {displayedTodayEntries.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  No entries recorded today yet. Use Quick Auto Debit &amp; Credit above or Voice AI to post.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {displayedTodayEntries.map((tx) => {
+                    const fromName = accMap[tx.from_account_id]?.name || tx.from_account_id;
+                    const toName = accMap[tx.to_account_id]?.name || tx.to_account_id;
+                    const txVisual = getTransactionVisualMeta(tx, accMap);
+                    const isChecked = Boolean(todaySelectedIds[tx.id]);
+                    return (
+                      <div
+                        key={tx.id}
+                        className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3 hover:bg-slate-50/70 ${
+                          isChecked ? 'bg-amber-50/60' : ''
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) =>
+                            setTodaySelectedIds((prev) => ({
+                              ...prev,
+                              [tx.id]: e.target.checked,
+                            }))
+                          }
+                          aria-label={`Select today entry ${tx.id}`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-semibold text-slate-900 truncate">
+                            {tx.from_account_id === tx.to_account_id ? (
+                              <span className={txVisual.toClass}>{fromName}</span>
+                            ) : (
+                              <>
+                                <span className={txVisual.fromClass}>{fromName}</span> →{' '}
+                                <span className={txVisual.toClass}>{toName}</span>
+                              </>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-500 truncate">
+                            {tx.note || tx.source} · {tx.staff} ·{' '}
+                            {new Date(tx.created_at).toLocaleTimeString('en-IN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <div className="text-right font-mono">
+                            <div className={`text-sm font-bold tabular-nums ${txVisual.amountClass}`}>
+                              {formatINR(tx.amount)}
+                            </div>
+                            <div
+                              className={`mt-0.5 inline-block rounded border px-1.5 py-0.5 font-sans text-[10px] font-semibold ${txVisual.badgeClass}`}
+                            >
+                              {txVisual.badgeText}
+                            </div>
+                            {tx.fee > 0 && (
+                              <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                                +{formatINR(tx.fee)} Fee
+                              </div>
+                            )}
+                          </div>
+                          <div className="inline-flex items-center gap-1">
+                            {accMap[tx.to_account_id || tx.from_account_id] && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetAcc =
+                                    accMap[tx.to_account_id] || accMap[tx.from_account_id];
+                                  if (!targetAcc) return;
+                                  setSwipeConvertRequest({
+                                    accounts: [targetAcc],
+                                    initialMode:
+                                      Number(tx.amount || 0) > 0 ? 'swipe_amount' : 'convert_type',
+                                    prefillAmount: Number(tx.amount || 0),
+                                    prefillNote: `Swipe from Entry #${tx.id} (${tx.note || tx.source})`,
+                                  });
+                                }}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-indigo-100 hover:text-indigo-700"
+                                title="Swipe / Convert Type or Move Amount"
+                              >
+                                <ArrowLeftRight className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setEditingTx(tx)}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-blue-100 hover:text-blue-700"
+                              title="Edit Entry & Recalculate Balance"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestTxAction('undo', [tx])}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-amber-100 hover:text-amber-800"
+                              title="Undo & Revert Balance"
+                            >
+                              <Undo2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestTxAction('delete', [tx])}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-100 hover:text-rose-700"
+                              title="Delete Entry"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* 5b. Shop Modules & Dedicated Pages (2-Column Grid of all 8 Tiles with Badges) */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900">
+                  Shop Modules &amp; Dedicated Pages
+                </h2>
+                <span className="text-xs text-slate-500">Click any module to open</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {shopModuleTiles.map((tile) => (
+                  <button
+                    key={tile.title}
+                    type="button"
+                    onClick={tile.onClick}
+                    className="flex items-start gap-3.5 text-left rounded-2xl border border-slate-200 bg-white p-4 transition-colors hover:border-blue-300 hover:bg-blue-50/20"
+                  >
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-100">
+                      {tile.icon}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-slate-900 truncate">{tile.title}</h3>
+                        <span className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 shrink-0">
+                          {tile.badge}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500 leading-relaxed">{tile.desc}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'accounts' && (
+          <AccountsDirectory
+            accounts={accounts}
+            walkInCustomers={walkInCustomers}
+            staff={staff}
+            initialSubTab={accountsSubTab}
+            categoryFilterReq={accountsCategoryReq}
+            bucketFilterReq={accountsBucketReq}
+            kycFocusTrigger={kycFocusTrigger}
+            prefillNewAccount={prefillNewAccount}
+            onQuickAdjust={handleQuickAdjust}
+            onBulkUpdateAccounts={handleBulkUpdateAccounts}
+            onSwitchBucket={handleSwitchBucket}
+            onCreateAccount={handleCreateAccount}
+            onEditAccount={handleEditAccount}
+            onDeleteAccount={handleDeleteAccount}
+            onOpenPassbook={setPassbookAccount}
+            onOpenSwipeConvert={setSwipeConvertRequest}
+            onRequestMainPush={setPushModalRequest}
+            onSaveKycCustomer={handleSaveKycCustomer}
+            onDeleteKycCustomer={handleDeleteKycCustomer}
+            onUseKycInCurrentEntry={handleUseKycInEntry}
+          />
+        )}
+
+        {activeTab === 'khatabook' && (
+          <StandaloneKhatabookSection
+            entries={standaloneKhatabookEntries}
+            activeStaff={staff}
+            onAddEntry={handleAddStandaloneKhatabookEntry}
+            onDeleteEntry={handleDeleteStandaloneKhatabookEntry}
+            onRequestMainPush={setPushModalRequest}
+            onOpenKhatabookImporter={() =>
+              navigateToTab('scanner', { scannerMode: 'khatabook' })
+            }
+          />
+        )}
+
+        {activeTab === 'alerts' && (
+          <AlertsPanel
+            alerts={alerts}
+            accounts={accounts}
+            scanners={scanners}
+            staff={staff}
+            autoPostEnabled={autoPostEnabled}
+            onToggleAutoPost={toggleAutoPost}
+            trustedApps={trustedApps}
+            onToggleTrustedApp={toggleTrustedApp}
+            soundAlertEnabled={soundAlertEnabled}
+            onToggleSoundAlert={toggleSoundAlert}
+            voiceAlertEnabled={voiceAlertEnabled}
+            onToggleVoiceAlert={toggleVoiceAlert}
+            browserNotifEnabled={browserNotifEnabled}
+            onToggleBrowserNotif={toggleBrowserNotif}
+            onOpenScannersModal={() => setScannersModalOpen(true)}
+            onReviewConfirmAlert={enqueueConfirmPopup}
+            onApproveAlert={handleApproveAlert}
+            onDismissAlert={handleDismissAlert}
+            onSettleUdhaar={handleSettleUdhaar}
+          />
+        )}
+
+        {activeTab === 'ledger' && (
+          <LedgerFeed
+            transactions={periodTransactions}
+            accounts={accounts}
+            periodLabel={dateRange.label}
+            onRequestTxAction={requestTxAction}
+            onEditTx={setEditingTx}
+            onOpenPassbook={setPassbookAccount}
+            onOpenSwipeConvert={setSwipeConvertRequest}
+            onOpenScanner={() => navigateToTab('scanner', { scannerMode: 'universal' })}
+            onOpenExport={() => setReportsModalOpen(true)}
+            onQuickKioskChip={(preset) =>
+              navigateToTab('overview', { kioskPreset: preset })
+            }
+          />
+        )}
+
+        {activeTab === 'closing' && (
+          <NightClosing
+            accounts={accounts}
+            periodTransactions={periodTransactions}
+            allTransactions={transactions}
+            periodLabel={dateRange.label}
+            staff={staff}
+            initialSubTab={closingSubTab}
+            targetRegisterTotal={parsedTargetRegister}
+            onOpenExport={() => setReportsModalOpen(true)}
+            onLogZeroImpactVerify={handleLogZeroImpactVerify}
+            onAdjustCashGallaClosing={handleAdjustCashGallaClosing}
+          />
+        )}
+
+        {activeTab === 'scanner' && (
+          <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => navigateToTab('overview')}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Overview
+            </button>
+            <UniversalScanner
+              accounts={accounts}
+              transactions={transactions}
+              staff={staff}
+              initialMode={scannerInitialMode}
+              hasApiKey={hasApiKey}
+              onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
+              onImportOption1SetBalance={handleImportOption1}
+              onImportOption2AppendRows={handleImportOption2}
+              onKhatabookMigrate={handleKhatabookMigrate}
+              onBatchImportAccounts={handleBatchImportAccounts}
+              onOpenPrefilledNewAccount={(draft) => {
+                setPrefillNewAccount({ ...draft, nonce: Date.now() });
+                navigateToTab('accounts', { accountsSub: 'buckets' });
+              }}
+            />
+          </div>
+        )}
+
+        {activeTab === 'upi_hub' && (
+          <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => navigateToTab('overview')}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Overview
+            </button>
+            <UpiScannerHub
+              accounts={accounts}
+              scanners={scanners}
+              initialSubTab={upiHubSubTab}
+              onSaveScanners={handleSaveScanners}
+              onTriggerConfirm={enqueueConfirmPopup}
+              onOpenBulkPortals={() =>
+                navigateToTab('accounts', { accountsSub: 'buckets', accountsCategory: 'Portal' })
+              }
+            />
+          </div>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-6 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden h-14 no-print">
+        {navItems.map((item) => {
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigateToTab(item.id)}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${
+                active ? 'text-blue-700' : 'text-slate-500'
+              }`}
+            >
+              {item.icon}
+              <span className="truncate max-w-[60px]">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Modals & Drawers */}
+      <ApiKeyModal
+        open={apiKeyModalOpen}
+        onClose={() => setApiKeyModalOpen(false)}
+        onKeyChanged={(has) => setHasApiKey(has)}
+      />
+
+      <VoiceAiModal
+        open={voiceModalOpen}
+        initialMode={voiceModalMode}
+        onClose={() => setVoiceModalOpen(false)}
+        accounts={accounts}
+        staff={staff}
+        onPostEntry={handlePostEntry}
+      />
+
+      <HisabAssistantDrawer
+        open={assistantOpen}
+        onClose={() => setAssistantOpen(false)}
+        accounts={accounts}
+        transactions={transactions}
+      />
+
+      <ReportsCenterModal
+        open={reportsModalOpen}
+        onClose={() => setReportsModalOpen(false)}
+        accounts={accounts}
+        periodTransactions={periodTransactions}
+        periodLabel={dateRange.label}
+        staff={staff}
+        onOpenClosingTab={() => navigateToTab('closing', { closingSub: 'daily' })}
+      />
+
+      <PassbookModal
+        account={livePassbookAccount}
+        transactions={transactions}
+        accounts={accounts}
+        onClose={() => setPassbookAccount(null)}
+        onRequestTxAction={requestTxAction}
+        onEditTx={setEditingTx}
+        onRequestMainPush={setPushModalRequest}
+        onOpenSwipeConvert={setSwipeConvertRequest}
+      />
+
+      <SwipeConvertModal
+        request={swipeConvertRequest}
+        allAccounts={accounts}
+        staff={staff}
+        saving={swipeConvertSaving}
+        onClose={() => {
+          if (!swipeConvertSaving) setSwipeConvertRequest(null);
+        }}
+        onExecute={handleExecuteSwipeConvert}
+      />
+
+      <MainHisabPushModal
+        request={pushModalRequest}
+        accounts={accounts}
+        isSubmitting={pushModalSubmitting}
+        onClose={() => {
+          if (!pushModalSubmitting) setPushModalRequest(null);
+        }}
+        onConfirmPush={handleConfirmMainHisabPush}
+      />
+
+      <QrScannersModal
+        open={scannersModalOpen}
+        scanners={scanners}
+        accounts={accounts}
+        onClose={() => setScannersModalOpen(false)}
+        onSaveScanners={handleSaveScanners}
+        onTestScannerPayment={(scanner, amount, note) => {
+          setScannersModalOpen(false);
+          enqueueConfirmPopup({
+            id: `scanner_test_${Date.now()}`,
+            flow: 'scanner_credit',
+            scannerId: scanner.id,
+            scannerName: scanner.label,
+            linkedAccountId: scanner.linkedAccountId,
+            amount,
+            note,
+            timestamp: new Date().toISOString(),
+          });
+        }}
+      />
+
+      <UpiPaymentModal
+        open={upiPaymentModalOpen}
+        accounts={accounts}
+        onClose={() => setUpiPaymentModalOpen(false)}
+        onTriggerConfirm={enqueueConfirmPopup}
+      />
+
+      <EntryConfirmModal
+        pending={pendingConfirmQueue[0] || null}
+        accounts={accounts}
+        scanners={scanners}
+        staff={staff}
+        onConfirm={handleConfirmScannerOrUpiEntry}
+        onCancel={() => setPendingConfirmQueue((prev) => prev.slice(1))}
+      />
+
+      <TxActionConfirmModal
+        request={pendingTxAction}
+        accounts={accounts}
+        loading={txActionLoading}
+        onConfirm={executePendingTxAction}
+        onCancel={() => setPendingTxAction(null)}
+      />
+
+      <EditTransactionModal
+        transaction={editingTx}
+        accounts={accounts}
+        loading={editTxLoading}
+        onSave={handleEditTransaction}
+        onCancel={() => {
+          if (!editTxLoading) setEditingTx(null);
+        }}
+      />
+
+      <OfflineIndicator />
+    </div>
+  );
+}

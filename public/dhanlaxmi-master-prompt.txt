@@ -1,0 +1,153 @@
+================================================================================
+DHANLAXMI SMART HISAB AI — COMPLETE MASTER PROMPT & PRODUCTION SPECIFICATION
+================================================================================
+
+Build a complete, production-ready, Hindi + English bilingual CSC / E-Mitra /
+SBI Sewa Kendra shop accounting & fintech ledger PWA named "Dhanlaxmi Smart
+Hisab AI" using React 19, TypeScript, Vite, Tailwind CSS v4, Express (server.ts
+with /api/* routes), Supabase (`@supabase/supabase-js`), and `@google/genai`.
+
+--------------------------------------------------------------------------------
+1. SUPABASE PERSISTENCE & TALLY SINGLE-SIGN ACCOUNTING
+--------------------------------------------------------------------------------
+- Connect directly to Supabase:
+  - SUPABASE_URL: https://mwixxkbszlzrqjvwhdri.supabase.co
+  - SHOP_ID: "DHANLAXMI-SHOP"
+- Tables:
+  - `shop_accounts` (id, shop_id, name, category, balance, created_at)
+  - `shop_transactions` (id, shop_id, from_account_id, to_account_id, amount,
+    fee, note, staff, source, created_at)
+  - `pending_alerts` (id, shop_id, source_app, raw_text, detected_type,
+    detected_amount, suggested_from_account, suggested_to_account, status,
+    created_at) — also stores KYC Vault records (`status: "kyc_vault"`,
+    `source_app: "KYC_VAULT"`) and Isolated Khatabook Reference records
+    (`status: "khatabook_vault"`, `source_app: "KHATABOOK_VAULT"`).
+- Tally Single-Sign Storage Rule:
+  - `raw < 0` => Debit (`Dr.`)
+  - `raw > 0` => Credit (`Cr.`)
+  - `raw === 0` => Settled
+- 3-Bucket Accounting Architecture (`src/lib/buckets.ts`):
+  - Bucket 1 (`bucket1`, `::asset`): 24×7 Apne Assets — Cash Galla, Cash Ghar
+    Pe, Banks, Portals (Mobisafar, Rapipay, PayPoint, E-Mitra, Airtel, DigiPay,
+    Digikhata, Use To Pay, Axis BC CSC, etc.). Debit-normal (`effective = -raw`).
+  - Bucket 2 (`bucket2`, `::udhari`): Udhari / Market / Customer Receivables.
+    Debit-normal (`effective = -raw`).
+  - Bucket 3 (`bucket3`, `::liability`): Financer, Loans & Credit Cards (Dena).
+    Credit-normal (`effective = +raw`).
+  - Formula: `Net Shuddh Hisab = Bucket 1 Assets + Bucket 2 Udhari - Bucket 3 Financer/Dena`.
+- Live Recalculation Guarantee:
+  - Every manual entry, edit, delete, undo, bulk update, scanner commit, or
+    swipe/convert immediately updates both React state and `shop_accounts` /
+    `shop_transactions` in Supabase, recalculating all KPI cards, Night Closing,
+    Passbook running balances, and displaying a live status banner (`Updated
+    [Account]: ₹X -> ₹Y` + register difference).
+
+--------------------------------------------------------------------------------
+2. STRICT VISUAL COLOR SYSTEM & NON-INTRUSIVE SPECIAL KHATAS
+--------------------------------------------------------------------------------
+- Apply forced colors at final card/row/export render level (`getAccountVisualMeta`
+  & `getTransactionVisualMeta`):
+  - Every Finance, Loan, and Dena (Credit / `bucket3`) account => GREEN (`emerald-700`).
+  - Vyapar Khata (`::vyapar`) => GREEN (`emerald-700`).
+  - Udhari (`bucket2`) and Kharcha Khata (`::kharcha`) => RED (`rose-700`).
+  - Mal Khata (`::mal`) => YELLOW (`amber-700`).
+  - Shop Assets (`bucket1`: Portals, Cash, Bank, FD, Dr. Assets) => BLUE (`blue-700`).
+  - Positive inflows / Commission / Profit => GREEN; Expenses / Debits => RED.
+- Non-Intrusive Balance Mode for Special Khatas (`::vyapar`, `::kharcha`, `::mal`):
+  - Entries inside Vyapar Khata, Kharcha Khata, and Mal Khata ONLY update their
+    own standalone khata balance/card and NEVER alter Bucket 1 Assets, Bucket 2
+    Udhari, Bucket 3 Financer/Loan, or Net Shuddh Hisab unless explicitly pushed
+    via the Main Hisab Push confirmation popup.
+- Learned Auto "Green Debit" Rule (`src/lib/greenDebitRules.ts`):
+  - Remembers accounts/portals marked as "Make Green Debit / Asset Dr." and
+    pre-selects Debit/Asset on future entries and scans, with a quick flip
+    `Dr. <-> Cr.` button on account cards.
+
+--------------------------------------------------------------------------------
+3. DEDICATED KHATABOOK VIEW-ONLY / REFERENCE VAULT
+--------------------------------------------------------------------------------
+- Dedicated top toolbar tab `📒 Khatabook` (`StandaloneKhatabookSection.tsx`):
+  - Imported Khatabook customers/entries stay completely isolated from main
+    balances with zero automatic impact on Assets, Udhari, or Loan totals.
+  - Khatabook customer import auto-fills the exact Khatabook name and checks for
+    existing duplicate accounts before creating new ones.
+  - Each Khatabook customer/entry has an explicit "Push to Main Hisab" button
+    opening `MainHisabPushModal` with target options (`Credit`, `Debit`, `Udhari`,
+    `Update/Replace`, `Assets`, `Loan`) and a `"क्या यह सही है? (Kya ye sahi hai?)"`
+    before/after preview confirmation before updating main Supabase accounts.
+
+--------------------------------------------------------------------------------
+4. UNIVERSAL "↔ SWIPE / CONVERT TYPE" ACROSS ALL ACCOUNTS & LEDGER
+--------------------------------------------------------------------------------
+- `"↔ Swipe Type / Move Amount"` button on every Account card, Multi-Account
+  Selection Bar, Today's Ledger rows, Full Ledger rows, and Passbook modal
+  (`SwipeConvertModal.tsx`, `src/lib/swipeConvert.ts`).
+- Two modes:
+  - Mode A (Convert Full Account Type / Bucket): Move 1 or N accounts between
+    Shop Assets (`bucket1`), Udhari (`bucket2`), Financer/Loan (`bucket3`),
+    Vyapar Khata, Kharcha Khata, and Mal Khata with optional Dr./Cr. sign alignment.
+  - Mode B (Swipe / Transfer Specific Amount ₹): Move any exact ₹ amount from a
+    Source account into an existing or newly created Target account/type.
+- Both modes show a `"क्या यह सही है?"` preview (Source, Target, Amount,
+  Resulting Balances, Resulting Colors) before committing to Supabase.
+
+--------------------------------------------------------------------------------
+5. UPI & SCANNER APP HUB + LIVE SMS ALERTS
+--------------------------------------------------------------------------------
+- `UpiScannerHub.tsx`, `QrScannersModal.tsx`, `UpiPaymentModal.tsx`, `EntryConfirmModal.tsx`:
+  - Upload & manage QR scanners mapped to specific Portals/Banks/Accounts.
+  - Receive on Scanner: deducts Cash Galla and lets operator select `Credit To`
+    destination (Portal like Mobisafar/Rapipay/Use To Pay/Axis BC CSC, linked
+    scanner account, or Main UPI Bank Account), confirming via `"क्या यह सही है?"`.
+  - PhonePe/GPay-style UPI Transfer / Pay: includes `"Money Transfer"` in
+    Purpose/Category (debits selected source UPI/Bank and credits Cash Galla),
+    plus regular expense/party debit with auto-debit confirmation.
+  - MacroDroid / Android SMS Webhook (`POST /api/sms-webhook`) with 12-digit UTR
+    & 3-minute duplicate shield, sound/voice alerts, and pending alert review.
+
+--------------------------------------------------------------------------------
+6. AI HANDWRITTEN REGISTER, PHOTO & MULTI-PAGE PDF SCANNER
+--------------------------------------------------------------------------------
+- `UniversalScanner.tsx` + `POST /api/gemini/extract` (`server.ts`):
+  - Client-side canvas image compression (`compressImageDataUrl`, max 1440px,
+    JPEG 0.75) + multi-page `pdfjs-dist` PDF text/image extraction + Excel/CSV.
+  - Fast server-side Gemini fallback chain:
+    `gemini-3.5-flash-lite` -> `gemini-3.5-flash` -> `gemini-flash-latest` ->
+    auto-discovered models (`discoverModels`).
+  - Bilingual Hindi (Devanagari) + English/Hinglish/short-name matching
+    (`findAccountMatchCandidates`) asking `"क्या यह [Account] खाता है?"` before
+    saving.
+  - Splits individual lines (Cash Galla, Banks, Portals, Credit Cards, Udhari)
+    and supports explicit `Add (+)` / `Minus (-)` / `Update-Replace (=)` actions.
+  - Supports single & Select-All Undo / Delete / Edit (`TxActionConfirmModal`,
+    `EditTransactionModal`).
+  - Multi-Portal & Multi-Account Selection Bar (`MultiPortalBulkModal.tsx`) for
+    bulk `+`, `-`, or exact balance replacement with `"क्या यह सही है?"` preview.
+
+--------------------------------------------------------------------------------
+7. CUSTOMER KYC SEARCH & VAULT + NIGHT CLOSING + AI VOICE/CHAT
+--------------------------------------------------------------------------------
+- `CustomerKycVault.tsx` (accessible from top toolbar `🔍 Customer KYC Search`,
+  inside Accounts/Customer module, and Quick Entry):
+  - Instant live bilingual Hindi/English search across ANY detail (Name, Mobile,
+    Aadhaar, PAN, Village/Address, Father/Spouse Name, Bank/Notes).
+  - Auto-fill into Quick Entry & printable Customer KYC slip.
+- `NightClosing.tsx` & `ReportsCenterModal.tsx`:
+  - Daily Night Closing reconciliation, physical Note Denomination Counter
+    (₹500, ₹200, ₹100, ₹50, ₹20, ₹10, coins), Cash Galla adjustment, Monthly
+    & CA/ITR Audit Excel/PDF export, WhatsApp Hisab summary.
+- Live Voice AI (`VoiceAiModal.tsx`) & Hisab Assistant (`HisabAssistantDrawer.tsx`).
+
+--------------------------------------------------------------------------------
+8. PWA / STANDALONE APP CONFIGURATION
+--------------------------------------------------------------------------------
+- Configured with `vite-plugin-pwa` (`registerType: 'autoUpdate'`, `devOptions.enabled: true`):
+  - Web App Manifest (`id: '/'`, `name: 'Dhanlaxmi Smart Hisab AI'`,
+    `short_name: 'SmartHisab'`, `display: 'standalone'`, `start_url: '/'`,
+    `scope: '/'`, `theme_color: '#1d4ed8'`, `background_color: '#f8fafc'`).
+  - Icons in `/public/`: `icon.svg`, `pwa-192x192.png` (`any`), `pwa-512x512.png`
+    (`any`), `pwa-maskable-512x512.png` (`maskable` with safe-zone padding), and
+    `apple-touch-icon.png` (180x180 PNG).
+  - In-app `PWAInstallButton` (Android/Windows Chrome/Edge + iOS guide, hidden
+    when installed in standalone mode) and `OfflineIndicator` banner.
+================================================================================

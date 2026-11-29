@@ -1,0 +1,489 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import type {
+  MainHisabPushOption,
+  MainHisabPushRequest,
+  ShopAccount,
+} from '../types/hisab';
+import {
+  formatINR,
+  formatRawBalance,
+  getAccountBucket,
+  getAccountVisualMeta,
+  getBaseCategory,
+  getSpecialKhataKind,
+} from '../lib/accounting';
+
+interface MainHisabPushModalProps {
+  request: MainHisabPushRequest | null;
+  accounts: ShopAccount[];
+  isSubmitting: boolean;
+  onClose: () => void;
+  onConfirmPush: (params: {
+    option: MainHisabPushOption;
+    targetAccountId: string;
+    createNewAccountName?: string;
+    replaceSide?: 'Dr.' | 'Cr.';
+    amount: number;
+    note: string;
+  }) => Promise<void> | void;
+}
+
+const PUSH_OPTIONS: {
+  id: MainHisabPushOption;
+  label: string;
+  hint: string;
+  badgeClass: string;
+  activeClass: string;
+}[] = [
+  {
+    id: 'view_only',
+    label: 'Sirf Record / View Only (Main Hisab Me Koi Badlav Nahi)',
+    hint: 'Sirf standalone record me rahega — Credit, Debit, Udhari, Assets, Loan par 0 asar.',
+    badgeClass: 'border-slate-200 bg-slate-50 text-slate-700',
+    activeClass: 'border-slate-800 bg-slate-900 text-white',
+  },
+  {
+    id: 'credit',
+    label: 'Credit Me Add Karein',
+    hint: 'Selected main account me Credit (+Cr.) entry post hogi.',
+    badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+    activeClass: 'border-emerald-700 bg-emerald-600 text-white',
+  },
+  {
+    id: 'debit',
+    label: 'Debit Me Add Karein',
+    hint: 'Selected main account me Debit (Dr.) entry post hogi.',
+    badgeClass: 'border-blue-200 bg-blue-50 text-blue-800',
+    activeClass: 'border-blue-700 bg-blue-600 text-white',
+  },
+  {
+    id: 'udhari',
+    label: 'Udhari Me Add Karein',
+    hint: 'Main Udhari (Red) khate me entry add hogi.',
+    badgeClass: 'border-rose-300 bg-rose-50 text-rose-800',
+    activeClass: 'border-rose-700 bg-rose-600 text-white',
+  },
+  {
+    id: 'assets',
+    label: 'Assets Me Add Karein',
+    hint: 'Cash / Bank / Portal (Blue Assets) me Dr. asset add hoga.',
+    badgeClass: 'border-blue-300 bg-blue-50 text-blue-800',
+    activeClass: 'border-blue-700 bg-blue-600 text-white',
+  },
+  {
+    id: 'loan',
+    label: 'Loan / Dena Me Add Karein',
+    hint: 'Finance / Loan / Dena (Green) khate me Cr. dena add hoga.',
+    badgeClass: 'border-emerald-300 bg-emerald-50 text-emerald-800',
+    activeClass: 'border-emerald-700 bg-emerald-600 text-white',
+  },
+  {
+    id: 'replace',
+    label: 'Balance Update / Replace Karein',
+    hint: 'Selected main account ka exact balance set/replace karein.',
+    badgeClass: 'border-amber-300 bg-amber-50 text-amber-900',
+    activeClass: 'border-amber-700 bg-amber-600 text-white',
+  },
+];
+
+export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
+  request,
+  accounts,
+  isSubmitting,
+  onClose,
+  onConfirmPush,
+}) => {
+  const [selectedOption, setSelectedOption] = useState<MainHisabPushOption>('view_only');
+  const [targetAccountId, setTargetAccountId] = useState<string>('__create_new__');
+  const [newAccountName, setNewAccountName] = useState<string>('');
+  const [amountInput, setAmountInput] = useState<string>('0');
+  const [replaceSide, setReplaceSide] = useState<'Dr.' | 'Cr.'>('Dr.');
+  const [noteInput, setNoteInput] = useState<string>('');
+  const [step, setStep] = useState<'choose' | 'confirm'>('choose');
+
+  const mainAccounts = useMemo(
+    () => accounts.filter((a) => getSpecialKhataKind(a) === null),
+    [accounts]
+  );
+
+  const filteredAccounts = useMemo(() => {
+    const scoreAcc = (acc: ShopAccount) => {
+      const b = getAccountBucket(acc);
+      const partyLower = (request?.partyName || '').trim().toLowerCase();
+      const nameMatch = partyLower && acc.name.toLowerCase().includes(partyLower) ? 100 : 0;
+      if (selectedOption === 'assets') return (b === 'bucket1' ? 50 : 0) + nameMatch;
+      if (selectedOption === 'udhari') return (b === 'bucket2' ? 50 : 0) + nameMatch;
+      if (selectedOption === 'loan') return (b === 'bucket3' ? 50 : 0) + nameMatch;
+      return nameMatch;
+    };
+    return [...mainAccounts].sort((a, b) => scoreAcc(b) - scoreAcc(a) || a.name.localeCompare(b.name));
+  }, [mainAccounts, request?.partyName, selectedOption]);
+
+  useEffect(() => {
+    if (!request) return;
+    setSelectedOption('view_only');
+    setStep('choose');
+    setAmountInput(String(Math.max(0, Math.round(Number(request.amount || 0)))));
+    setNewAccountName(request.partyName || '');
+    setNoteInput(
+      request.note ||
+        `[${request.sourceKind === 'khatabook' ? 'Khatabook' : request.sourceKind.toUpperCase()} Push] ${request.partyName}`
+    );
+
+    const partyLower = (request.partyName || '').trim().toLowerCase();
+    const matched = mainAccounts.find((a) => a.name.toLowerCase() === partyLower) ||
+      mainAccounts.find((a) => partyLower && a.name.toLowerCase().includes(partyLower));
+
+    if (matched) {
+      setTargetAccountId(matched.id);
+    } else if (mainAccounts.length > 0) {
+      setTargetAccountId(mainAccounts[0].id);
+    } else {
+      setTargetAccountId('__create_new__');
+    }
+  }, [request, mainAccounts]);
+
+  // Auto-select sensible default account when category option changes
+  useEffect(() => {
+    if (!request) return;
+    if (selectedOption === 'loan') {
+      setReplaceSide('Cr.');
+      const b3 = mainAccounts.find((a) => getAccountBucket(a) === 'bucket3');
+      if (b3 && !mainAccounts.find((a) => a.id === targetAccountId && getAccountBucket(a) === 'bucket3')) {
+        setTargetAccountId(b3.id);
+      }
+    } else if (selectedOption === 'udhari') {
+      setReplaceSide('Dr.');
+      const partyLower = (request.partyName || '').trim().toLowerCase();
+      const b2Match =
+        mainAccounts.find((a) => getAccountBucket(a) === 'bucket2' && partyLower && a.name.toLowerCase().includes(partyLower)) ||
+        mainAccounts.find((a) => getAccountBucket(a) === 'bucket2');
+      if (b2Match) setTargetAccountId(b2Match.id);
+    } else if (selectedOption === 'assets') {
+      setReplaceSide('Dr.');
+      const b1 = mainAccounts.find((a) => getAccountBucket(a) === 'bucket1');
+      if (b1 && !mainAccounts.find((a) => a.id === targetAccountId && getAccountBucket(a) === 'bucket1')) {
+        setTargetAccountId(b1.id);
+      }
+    }
+  }, [selectedOption, mainAccounts, request]);
+
+  if (!request) return null;
+
+  const amount = Math.max(0, Number(amountInput || 0));
+  const selectedAccount =
+    targetAccountId !== '__create_new__'
+      ? mainAccounts.find((a) => a.id === targetAccountId) || null
+      : null;
+
+  const previewTarget = (() => {
+    if (selectedOption === 'view_only') {
+      return { beforeRaw: 0, afterRaw: 0 };
+    }
+    const beforeRaw = selectedAccount ? Number(selectedAccount.balance || 0) : 0;
+    let afterRaw = beforeRaw;
+    if (selectedOption === 'credit' || selectedOption === 'loan') {
+      afterRaw = beforeRaw + amount;
+    } else if (selectedOption === 'debit' || selectedOption === 'udhari' || selectedOption === 'assets') {
+      afterRaw = beforeRaw - amount;
+    } else if (selectedOption === 'replace') {
+      afterRaw = replaceSide === 'Dr.' ? -amount : amount;
+    }
+    return { beforeRaw, afterRaw };
+  })();
+
+  const selectedOptionMeta = PUSH_OPTIONS.find((o) => o.id === selectedOption)!;
+  const targetDisplayName = selectedAccount
+    ? selectedAccount.name
+    : `${newAccountName.trim() || request.partyName} (New Account)`;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+      <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
+              Main Hisab Integration Check
+            </p>
+            <h3 className="text-base font-bold text-slate-900">
+              {request.title}
+            </h3>
+            {request.subtitle && (
+              <p className="mt-0.5 text-xs text-slate-500">{request.subtitle}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4 p-5">
+          {/* Mandatory Hindi Question Prompt */}
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
+            <p className="text-sm font-bold text-indigo-950">
+              क्या इस entry को अपने main hisab में Credit, Debit, Udhari, Update, Assets, या Loan में add करना है?
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-indigo-800">
+              <span className="rounded-lg bg-white px-2.5 py-1 font-semibold border border-indigo-200">
+                Party: {request.partyName}
+              </span>
+              <span className="rounded-lg bg-white px-2.5 py-1 font-semibold border border-indigo-200">
+                Amount: {formatINR(amount)}
+              </span>
+              <span className="rounded-lg bg-white px-2.5 py-1 font-semibold border border-indigo-200">
+                Date: {request.date}
+              </span>
+            </div>
+          </div>
+
+          {step === 'choose' ? (
+            <>
+              <div className="grid gap-2">
+                {PUSH_OPTIONS.map((opt) => {
+                  const isActive = selectedOption === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSelectedOption(opt.id)}
+                      className={`flex items-start justify-between gap-3 rounded-xl border p-3 text-left transition ${
+                        isActive ? opt.activeClass : `${opt.badgeClass} hover:opacity-90`
+                      }`}
+                    >
+                      <div>
+                        <p className="text-xs font-bold sm:text-sm">{opt.label}</p>
+                        <p className={`mt-0.5 text-[11px] ${isActive ? 'text-white/90' : 'opacity-80'}`}>
+                          {opt.hint}
+                        </p>
+                      </div>
+                      {isActive && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedOption !== 'view_only' && (
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        Main Hisab Account Select Karein
+                      </label>
+                      <select
+                        value={targetAccountId}
+                        onChange={(e) => setTargetAccountId(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
+                      >
+                        <option value="__create_new__">+ Create New Main Account</option>
+                        {filteredAccounts.map((acc) => {
+                          const vis = getAccountVisualMeta(acc);
+                          return (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name} ({getBaseCategory(acc.category)}) · {formatRawBalance(acc.balance)} · {vis.badgeText}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        Amount (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={amountInput}
+                        onChange={(e) => setAmountInput(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  {targetAccountId === '__create_new__' && (
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        New Account Name
+                      </label>
+                      <input
+                        type="text"
+                        value={newAccountName}
+                        onChange={(e) => setNewAccountName(e.target.value)}
+                        placeholder="Enter exact account name"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
+                      />
+                    </div>
+                  )}
+
+                  {selectedOption === 'replace' && (
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        Exact Balance Side
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setReplaceSide('Dr.')}
+                          className={`rounded-lg border px-3 py-2 text-xs font-bold ${
+                            replaceSide === 'Dr.'
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-slate-200 bg-white text-slate-700'
+                          }`}
+                        >
+                          Debit (Dr. / Asset / Udhari)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReplaceSide('Cr.')}
+                          className={`rounded-lg border px-3 py-2 text-xs font-bold ${
+                            replaceSide === 'Cr.'
+                              ? 'border-emerald-600 bg-emerald-600 text-white'
+                              : 'border-slate-200 bg-white text-slate-700'
+                          }`}
+                        >
+                          Credit (Cr. / Loan / Jama)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      Main Ledger Note
+                    </label>
+                    <input
+                      type="text"
+                      value={noteInput}
+                      onChange={(e) => setNoteInput(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                {selectedOption === 'view_only' ? (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() =>
+                      onConfirmPush({
+                        option: 'view_only',
+                        targetAccountId: '',
+                        amount,
+                        note: noteInput,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Sirf Record Me Rakhein (Main Hisab No Change)
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={amount <= 0 && selectedOption !== 'replace'}
+                    onClick={() => setStep('confirm')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    Next: Verify ("क्या यह सही है?")
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
+                <div className="flex items-center gap-2 text-amber-900">
+                  <ShieldCheck className="h-5 w-5" />
+                  <h4 className="text-sm font-bold">क्या यह सही है? (Kya ye sahi hai?)</h4>
+                </div>
+                <p className="mt-1 text-xs text-amber-800">
+                  Confirm karne par ye entry aapke Main Hisab ({selectedOptionMeta.label}) me live save hogi.
+                </p>
+
+                <div className="mt-3 space-y-2 rounded-lg border border-amber-200 bg-white p-3 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Action:</span>
+                    <span className="font-bold text-slate-900">{selectedOptionMeta.label}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Target Account:</span>
+                    <span className="font-bold text-slate-900">{targetDisplayName}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Amount:</span>
+                    <span className="font-bold text-indigo-700">{formatINR(amount)}</span>
+                  </div>
+                  <div className="flex justify-between gap-2 border-t border-slate-100 pt-2">
+                    <span className="text-slate-500">Balance Before → After:</span>
+                    <span className="font-bold text-slate-900">
+                      {formatRawBalance(previewTarget.beforeRaw)} → {formatRawBalance(previewTarget.afterRaw)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStep('choose')}
+                  disabled={isSubmitting}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Back / Edit
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() =>
+                    onConfirmPush({
+                      option: selectedOption,
+                      targetAccountId,
+                      createNewAccountName:
+                        targetAccountId === '__create_new__'
+                          ? newAccountName.trim() || request.partyName
+                          : undefined,
+                      replaceSide,
+                      amount,
+                      note: noteInput,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {isSubmitting ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  Haan, Main Hisab Me Add Karein
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

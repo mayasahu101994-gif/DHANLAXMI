@@ -1,0 +1,242 @@
+import type { BucketType, ShopAccount, SpecialKhataKind } from '../types/hisab';
+
+export function getBaseCategory(category: string): string {
+  return (category || 'Cash').split('::')[0].trim();
+}
+
+export function getSpecialKhataKind(
+  account: Pick<ShopAccount, 'category'> & { name?: string }
+): SpecialKhataKind | null {
+  const cat = (account.category || '').trim();
+  const lower = cat.toLowerCase();
+  const baseLower = getBaseCategory(cat).toLowerCase();
+  const nameLower = (account.name || '').trim().toLowerCase();
+
+  if (lower.endsWith('::vyapar')) return 'vyapar';
+  if (lower.endsWith('::kharcha') || lower.endsWith('::kharch')) return 'kharcha';
+  if (lower.endsWith('::mal') || lower.endsWith('::maal')) return 'mal';
+
+  // Explicit category / account name checks without breaking portals like "Dighikhata vyapar"
+  if (
+    baseLower === 'vyapar' ||
+    baseLower.includes('vyapar khata') ||
+    (nameLower.includes('vyapar') &&
+      !baseLower.includes('portal') &&
+      !baseLower.includes('digikhata') &&
+      !baseLower.includes('dighikhata') &&
+      !nameLower.includes('dighikhata') &&
+      !nameLower.includes('digikhata'))
+  ) {
+    return 'vyapar';
+  }
+
+  if (
+    baseLower.includes('kharcha') ||
+    nameLower.includes('kharcha khata') ||
+    (baseLower === 'kharch' || (nameLower.includes('kharch') && !baseLower.includes('udhari')))
+  ) {
+    return 'kharcha';
+  }
+
+  if (
+    baseLower === 'mal' ||
+    baseLower === 'maal' ||
+    baseLower.includes('mal khata') ||
+    baseLower.includes('maal khata') ||
+    baseLower.includes('stock') ||
+    /\b(mal|maal)\s+khata\b/i.test(nameLower)
+  ) {
+    return 'mal';
+  }
+
+  return null;
+}
+
+export function getAccountBucket(account: Pick<ShopAccount, 'category'> & { name?: string }): BucketType {
+  const cat = (account.category || '').trim();
+  const lower = cat.toLowerCase();
+  const nameLower = (account.name || '').toLowerCase();
+
+  if (lower.endsWith('::liability')) return 'bucket3';
+  if (lower.endsWith('::udhari') || lower.endsWith('::working')) return 'bucket2';
+  if (lower.endsWith('::asset')) return 'bucket1';
+
+  const specialKind = getSpecialKhataKind(account);
+  if (specialKind === 'vyapar') return 'bucket1';
+  if (specialKind === 'kharcha' || specialKind === 'mal') return 'bucket2';
+
+  if (
+    lower.includes('credit card') ||
+    lower.includes('loan') ||
+    lower.includes('financer') ||
+    lower.includes('liability') ||
+    lower.includes('emi') ||
+    nameLower.includes('loan') ||
+    nameLower.includes('credit card') ||
+    nameLower.includes('financer')
+  ) {
+    return 'bucket3';
+  }
+
+  if (
+    lower.includes('udhari') ||
+    lower.includes('kharch') ||
+    lower.includes('maal') ||
+    lower.includes('expense') ||
+    lower.includes('stock')
+  ) {
+    return 'bucket2';
+  }
+
+  return 'bucket1';
+}
+
+export function withBucketSuffix(category: string, targetBucket: BucketType): string {
+  const base = getBaseCategory(category) || 'Cash';
+  if (targetBucket === 'bucket1') return `${base}::asset`;
+  if (targetBucket === 'bucket2') return `${base}::udhari`;
+  return `${base}::liability`;
+}
+
+export function withSpecialKhataSuffix(category: string, kind: SpecialKhataKind): string {
+  const base = getBaseCategory(category) || (kind === 'vyapar' ? 'Vyapar Khata' : kind === 'kharcha' ? 'Kharcha Khata' : 'Mal Khata');
+  return `${base}::${kind}`;
+}
+
+/**
+ * Returns the effective signed balance within the account's assigned bucket:
+ * - Bucket 1 (Apne Assets) & Bucket 2 (Udhari): Debit-normal (-raw)
+ * - Bucket 3 (Financer, Loans & Credit Cards): Credit-normal (+raw)
+ * - Special Khatas (Vyapar, Kharcha, Mal): Non-intrusive standalone signed value (-raw)
+ */
+export function getEffectiveBucketBalance(
+  account: Pick<ShopAccount, 'balance' | 'category'> & { name?: string }
+): number {
+  const raw = Number(account.balance || 0);
+  const specialKind = getSpecialKhataKind(account);
+  if (specialKind) {
+    return -raw;
+  }
+  const bucket = getAccountBucket(account);
+  if (bucket === 'bucket3') {
+    return raw;
+  }
+  return -raw;
+}
+
+export function computeBucketTotals(accounts: ShopAccount[]) {
+  let totalAssets = 0;
+  let bucket1CrTotal = 0;
+  let bucket1CrCount = 0;
+  let workingReceivableAndStockTotal = 0;
+  let totalLiabilities = 0;
+
+  let b1Count = 0;
+  let b2Count = 0;
+  let b3Count = 0;
+
+  let cashTotal = 0;
+  let bankTotal = 0;
+  let portalTotal = 0;
+  let cashCrTotal = 0;
+  let bankCrTotal = 0;
+  let portalCrTotal = 0;
+  let cardsTotal = 0;
+  let loansTotal = 0;
+
+  let vyaparKhataTotal = 0;
+  let vyaparCount = 0;
+  let kharchaKhataTotal = 0;
+  let kharchaCount = 0;
+  let malKhataTotal = 0;
+  let malCount = 0;
+
+  for (const acc of accounts) {
+    const specialKind = getSpecialKhataKind(acc);
+    if (specialKind) {
+      const effectiveSpecial = getEffectiveBucketBalance(acc);
+      if (specialKind === 'vyapar') {
+        vyaparCount++;
+        vyaparKhataTotal += Math.abs(Number(acc.balance || 0)) > 0.005 ? effectiveSpecial : 0;
+      } else if (specialKind === 'kharcha') {
+        kharchaCount++;
+        kharchaKhataTotal += Math.abs(Number(acc.balance || 0));
+      } else if (specialKind === 'mal') {
+        malCount++;
+        malKhataTotal += Math.abs(Number(acc.balance || 0));
+      }
+      // NON-INTRUSIVE BALANCE MODE:
+      // Entries in Vyapar Khata, Kharcha Khata, and Mal Khata MUST NOT alter main Credit, Debit, Assets, Udhari, or Loan totals.
+      continue;
+    }
+
+    const bucket = getAccountBucket(acc);
+    const effective = getEffectiveBucketBalance(acc);
+    const baseLower = getBaseCategory(acc.category).toLowerCase();
+
+    if (bucket === 'bucket1') {
+      b1Count++;
+      const pos = Math.max(0, effective);
+      const negCr = effective < -0.005 ? Math.abs(effective) : 0;
+      totalAssets += pos;
+      if (negCr > 0) {
+        bucket1CrCount++;
+        bucket1CrTotal += negCr;
+      }
+      if (baseLower.includes('bank')) {
+        bankTotal += pos;
+        bankCrTotal += negCr;
+      } else if (baseLower.includes('portal')) {
+        portalTotal += pos;
+        portalCrTotal += negCr;
+      } else {
+        cashTotal += pos;
+        cashCrTotal += negCr;
+      }
+    } else if (bucket === 'bucket2') {
+      b2Count++;
+      workingReceivableAndStockTotal += effective;
+    } else {
+      b3Count++;
+      totalLiabilities += effective;
+      if (baseLower.includes('credit card') || acc.name.toLowerCase().includes('card') || acc.name.toLowerCase().includes('bharat pay')) {
+        cardsTotal += effective;
+      } else {
+        loansTotal += effective;
+      }
+    }
+  }
+
+  const netShuddhHisab = totalAssets + workingReceivableAndStockTotal - totalLiabilities;
+  const netBucket1Assets = totalAssets - bucket1CrTotal;
+
+  return {
+    totalAssets,
+    bucket1CrTotal,
+    bucket1CrCount,
+    netBucket1Assets,
+    workingReceivableAndStockTotal,
+    totalLiabilities,
+    bucket1Assets: totalAssets,
+    bucket2Udhari: workingReceivableAndStockTotal,
+    bucket3Liabilities: totalLiabilities,
+    netShuddhHisab,
+    b1Count,
+    b2Count,
+    b3Count,
+    cashTotal,
+    bankTotal,
+    portalTotal,
+    cashCrTotal,
+    bankCrTotal,
+    portalCrTotal,
+    cardsTotal,
+    loansTotal,
+    vyaparKhataTotal,
+    vyaparCount,
+    kharchaKhataTotal,
+    kharchaCount,
+    malKhataTotal,
+    malCount,
+  };
+}

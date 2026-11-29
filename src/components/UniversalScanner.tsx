@@ -1,0 +1,3033 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import {
+  FileUp,
+  ScanLine,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  BookOpenCheck,
+  FileSpreadsheet,
+  Camera,
+  Trash2,
+  Image as ImageIcon,
+  StopCircle,
+  ChevronLeft,
+  ChevronRight,
+  X,
+  Check,
+  Sparkles,
+  Plus,
+  Minus,
+  RefreshCw,
+  UserCheck,
+  UserPlus,
+  KeyRound,
+  PenLine,
+} from 'lucide-react';
+import type {
+  AccountImportBatch,
+  BalanceActionMode,
+  BucketType,
+  ParsedScannerRow,
+  ScanPartyMode,
+  ShopAccount,
+  ShopTransaction,
+  StaffMember,
+  StatementPerspective,
+} from '../types/hisab';
+import { callGeminiExtract, getStoredGeminiApiKey } from '../lib/geminiClient';
+import { formatINR, getDisplayBalance } from '../lib/accounting';
+import { learnGreenDebitAccounts } from '../lib/greenDebitRules';
+import {
+  buildScannerAccountGroups,
+  cleanPartyName,
+  computeBalanceActionOutcome,
+  extractDigitalKhatabookPageFromTextContent,
+  extractPartyHintFromFileName,
+  findAccountMatchCandidates,
+  formatSignedDr,
+  isNoiseSummaryRow,
+  normalizeDateStr,
+  normalizePartyKey,
+  parseBalanceSide,
+  parseNumericAmount,
+  toSignedDr,
+  verifyMathRunningBalances,
+  type GroupManualOverride,
+  type PageExtractPayload,
+  type PartySummaryEntry,
+  type PdfTextItemLike,
+} from '../lib/khatabookReconcile';
+
+try {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+} catch {
+  // Fallback handled dynamically when opening PDFs
+}
+
+async function compressImageDataUrl(
+  dataUrl: string,
+  maxDim = 1440,
+  quality = 0.75
+): Promise<{ dataUrl: string; base64: string; mimeType: string }> {
+  if (typeof window === 'undefined' || !dataUrl.startsWith('data:image/')) {
+    return {
+      dataUrl,
+      base64: dataUrl.split(',')[1] || '',
+      mimeType: 'image/jpeg',
+    };
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || 1280;
+        const h = img.naturalHeight || img.height || 960;
+        const scale = Math.min(1, maxDim / Math.max(1, w, h));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({
+            dataUrl,
+            base64: dataUrl.split(',')[1] || '',
+            mimeType: 'image/jpeg',
+          });
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const compressedUrl = canvas.toDataURL('image/jpeg', quality);
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve({
+          dataUrl: compressedUrl,
+          base64: compressedUrl.split(',')[1] || '',
+          mimeType: 'image/jpeg',
+        });
+      } catch {
+        resolve({
+          dataUrl,
+          base64: dataUrl.split(',')[1] || '',
+          mimeType: 'image/jpeg',
+        });
+      }
+    };
+    img.onerror = () => {
+      resolve({
+        dataUrl,
+        base64: dataUrl.split(',')[1] || '',
+        mimeType: 'image/jpeg',
+      });
+    };
+    img.src = dataUrl;
+  });
+}
+
+async function openPdfSafely(arrayBuffer: ArrayBuffer) {
+  try {
+    const task = pdfjsLib.getDocument({ data: arrayBuffer.slice(0) });
+    return await task.promise;
+  } catch {
+    // Fallback without web worker if iframe / WebView restricts worker spawning
+    const fallbackTask = pdfjsLib.getDocument({
+      data: arrayBuffer.slice(0),
+      disableWorker: true,
+    } as Parameters<typeof pdfjsLib.getDocument>[0]);
+    return await fallbackTask.promise;
+  }
+}
+
+class ScannerErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; errorMsg: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, errorMsg: error?.message || 'Unexpected scanner error' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 space-y-3 text-rose-900">
+          <div className="flex items-center gap-2 font-bold text-sm">
+            <AlertTriangle className="h-5 w-5 text-rose-700" />
+            Khatabook &amp; Rojmel Scanner Error (Recovery Mode)
+          </div>
+          <p className="text-xs text-rose-800">{this.state.errorMsg}</p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, errorMsg: '' })}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Reload Scanner
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+interface UniversalScannerProps {
+  accounts: ShopAccount[];
+  transactions?: ShopTransaction[];
+  staff: StaffMember;
+  initialMode?: 'universal' | 'khatabook';
+  hasApiKey?: boolean;
+  onOpenApiKeyModal?: () => void;
+  onImportOption1SetBalance: (
+    account: ShopAccount,
+    targetClosingBalanceRaw: number,
+    note: string
+  ) => Promise<void>;
+  onImportOption2AppendRows: (
+    account: ShopAccount,
+    rows: ParsedScannerRow[],
+    sourceLabel: string,
+    perspective?: StatementPerspective
+  ) => Promise<void>;
+  onKhatabookMigrate: (
+    entries: Array<{ name: string; netBalance: number; note: string }>
+  ) => Promise<number>;
+  onBatchImportAccounts: (
+    batches: AccountImportBatch[]
+  ) => Promise<{ accountsCreated: number; accountsUpdated: number; transactionsSaved: number }>;
+  onOpenPrefilledNewAccount?: (draft: {
+    name: string;
+    category: string;
+    bucket: BucketType;
+    opening: number;
+  }) => void;
+}
+
+interface ThumbnailPreview {
+  pageNumber: number;
+  dataUrl: string;
+}
+
+interface CapturedCameraImage {
+  id: string;
+  dataUrl: string;
+  base64: string;
+}
+
+type GroupOverrideMap = Record<string, GroupManualOverride>;
+
+const PDF_BATCH_SIZE = 3;
+const MAX_THUMBNAILS_IN_MEMORY = 24;
+const TABLE_PAGE_SIZE = 50;
+
+const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
+  accounts,
+  transactions = [],
+  staff,
+  initialMode = 'universal',
+  hasApiKey = false,
+  onOpenApiKeyModal,
+  onImportOption1SetBalance,
+  onBatchImportAccounts,
+  onOpenPrefilledNewAccount,
+}) => {
+  const [scannerMode, setScannerMode] = useState<'universal' | 'khatabook'>(initialMode);
+  const [scanPartyMode, setScanPartyMode] = useState<ScanPartyMode>('auto');
+
+  useEffect(() => {
+    setScannerMode(initialMode);
+    setFeedback(null);
+  }, [initialMode]);
+
+  const [targetAccountId, setTargetAccountId] = useState(
+    accounts.find((a) => a.name.toLowerCase().includes('sbi'))?.id || accounts[0]?.id || ''
+  );
+
+  useEffect(() => {
+    if (!targetAccountId && accounts.length > 0) {
+      setTargetAccountId(
+        accounts.find((a) => a.name.toLowerCase().includes('sbi'))?.id || accounts[0].id
+      );
+    }
+  }, [accounts, targetAccountId]);
+
+  // Extracted state & metadata
+  const [thumbnails, setThumbnails] = useState<ThumbnailPreview[]>([]);
+  const [rows, setRows] = useState<ParsedScannerRow[]>([]);
+  const [pageAccountHints, setPageAccountHints] = useState<string[]>([]);
+  const [pageReportTypes, setPageReportTypes] = useState<string[]>([]);
+  const [firstPageOpeningSignedDr, setFirstPageOpeningSignedDr] = useState<number | null>(null);
+  const [lastReportedClosingSignedDr, setLastReportedClosingSignedDr] = useState<number | null>(null);
+  const [firstPageOpeningRawSide, setFirstPageOpeningRawSide] = useState<'Dr' | 'Cr' | null>(null);
+  const [lastReportedClosingRawSide, setLastReportedClosingRawSide] = useState<'Dr' | 'Cr' | null>(null);
+  const [partySummaryMap, setPartySummaryMap] = useState<Record<string, PartySummaryEntry>>({});
+  const [groupOverrides, setGroupOverrides] = useState<GroupOverrideMap>({});
+  const [choosingAccountForGroup, setChoosingAccountForGroup] = useState<Record<string, boolean>>({});
+
+  // Progress & controls
+  const [detectedClosingInput, setDetectedClosingInput] = useState<string>('');
+  const [scanProgress, setScanProgress] = useState('');
+  const [progressStats, setProgressStats] = useState<{
+    done: number;
+    total: number;
+    rowsFound: number;
+  } | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+
+  // Page range & cancel control for huge 50-100+ page PDFs (default 1–20 pages + 1-click All Pages toggle)
+  const [pdfStartPage, setPdfStartPage] = useState<string>('1');
+  const [pdfEndPage, setPdfEndPage] = useState<string>('20');
+  const [pdfAllPages, setPdfAllPages] = useState<boolean>(false);
+  const cancelScanRef = useRef(false);
+
+  // Live Camera Capture modal
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [cameraPhotos, setCameraPhotos] = useState<CapturedCameraImage[]>([]);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  // Table filtering & pagination
+  const [tablePage, setTablePage] = useState(1);
+  const [tableSearch, setTableSearch] = useState('');
+  const [partyFilter, setPartyFilter] = useState<string>('all');
+
+  // Final Confirmation modal ("क्या यह सही है? (Kya ye sahi hai?)")
+  const [confirmSaveModalOpen, setConfirmSaveModalOpen] = useState(false);
+
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement>(null);
+  const excelInputRef = useRef<HTMLInputElement>(null);
+
+  const targetAccount =
+    accounts.find((a) => a.id === targetAccountId) || accounts[0] || null;
+
+  const recentAccountIds = useMemo(() => {
+    const set = new Set<string>();
+    const slice = transactions.slice(0, 120);
+    for (const tx of slice) {
+      if (tx.from_account_id) set.add(tx.from_account_id);
+      if (tx.to_account_id) set.add(tx.to_account_id);
+    }
+    return set;
+  }, [transactions]);
+
+  const stopCameraStream = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => stopCameraStream();
+  }, []);
+
+  const openLiveCamera = async () => {
+    setCameraError('');
+    setCameraOpen(true);
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError('Live webcam API not supported in this browser. Use "Device Camera / Photo" button below.');
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1600 }, height: { ideal: 1200 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+    } catch (err) {
+      setCameraError(
+        err instanceof Error
+          ? `${err.message}. You can use "Device Camera / Photo" button below instead.`
+          : 'Camera permission denied. Use "Device Camera / Photo" button below.'
+      );
+    }
+  };
+
+  const closeLiveCamera = () => {
+    stopCameraStream();
+    setCameraOpen(false);
+  };
+
+  const captureCameraFrame = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth) return;
+    const canvas = document.createElement('canvas');
+    const maxDim = 1440;
+    const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+    canvas.width = 0;
+    canvas.height = 0;
+    setCameraPhotos((prev) => [
+      ...prev,
+      {
+        id: `cam_${Date.now()}_${prev.length}`,
+        dataUrl,
+        base64: dataUrl.split(',')[1] || '',
+      },
+    ]);
+  };
+
+  const resetExtractionState = () => {
+    setThumbnails([]);
+    setRows([]);
+    setPageAccountHints([]);
+    setPageReportTypes([]);
+    setFirstPageOpeningSignedDr(null);
+    setLastReportedClosingSignedDr(null);
+    setFirstPageOpeningRawSide(null);
+    setLastReportedClosingRawSide(null);
+    setPartySummaryMap({});
+    setGroupOverrides({});
+    setChoosingAccountForGroup({});
+    setTablePage(1);
+    setPartyFilter('all');
+    setTableSearch('');
+  };
+
+  const extractPageWithRetry = async (params: {
+    pageNumber: number;
+    base64: string;
+    mimeType: string;
+    contextHint: string;
+  }): Promise<PageExtractPayload> => {
+    let lastErr: unknown = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await callGeminiExtract<PageExtractPayload>({
+          task: scannerMode === 'khatabook' ? 'khatabook' : 'scanner_page',
+          imageBase64: params.base64,
+          mimeType: params.mimeType,
+          accountsContext: accounts.map((a) => ({ id: a.id, name: a.name, category: a.category })),
+          text: `Scan Page ${params.pageNumber} row-by-row (Hindi Devanagari & English). ${params.contextHint} Preserve exact Debit, Credit, Running Balance, and Party Name with zero column shift. Skip Opening/Closing/Total/B/F/C/F summary lines from rows[].`,
+        });
+        return res.data || {};
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(`Page ${params.pageNumber} extraction failed`);
+  };
+
+  const ingestExtractedPage = (
+    pageNumber: number,
+    payload: PageExtractPayload,
+    accHints: string[],
+    repTypes: string[],
+    collectedRows: ParsedScannerRow[],
+    summaryAcc: Record<string, PartySummaryEntry>,
+    stateMeta: {
+      openingSigned: number | null;
+      closingSigned: number | null;
+      openingRawSide?: 'Dr' | 'Cr' | null;
+      closingRawSide?: 'Dr' | 'Cr' | null;
+    }
+  ) => {
+    const cleanHint = cleanPartyName(payload.accountHint);
+    if (cleanHint) accHints.push(cleanHint);
+    if (payload.reportType) repTypes.push(String(payload.reportType));
+
+    if (
+      stateMeta.openingSigned === null &&
+      payload.openingBalance !== null &&
+      payload.openingBalance !== undefined
+    ) {
+      const opAmt = parseNumericAmount(payload.openingBalance);
+      stateMeta.openingSigned = toSignedDr(opAmt, payload.openingBalanceSide, 'Dr');
+      stateMeta.openingRawSide = parseBalanceSide(payload.openingBalanceSide);
+    }
+
+    if (payload.closingBalance !== null && payload.closingBalance !== undefined) {
+      const clAmt = parseNumericAmount(payload.closingBalance);
+      stateMeta.closingSigned = toSignedDr(clAmt, payload.closingBalanceSide, 'Dr');
+      stateMeta.closingRawSide = parseBalanceSide(payload.closingBalanceSide);
+    }
+
+    if (Array.isArray(payload.partySummaries)) {
+      for (const ps of payload.partySummaries) {
+        const pName = cleanPartyName(ps.partyName);
+        const key = normalizePartyKey(pName);
+        if (!key) continue;
+        const prev = summaryAcc[key] || {
+          openingSignedDr: null,
+          closingSignedDr: null,
+          openingRawSide: null,
+          closingRawSide: null,
+        };
+        if (ps.openingBalance !== null && ps.openingBalance !== undefined && prev.openingSignedDr === null) {
+          prev.openingSignedDr = toSignedDr(parseNumericAmount(ps.openingBalance), ps.openingSide, 'Dr');
+          prev.openingRawSide = parseBalanceSide(ps.openingSide);
+        }
+        if (ps.closingBalance !== null && ps.closingBalance !== undefined) {
+          prev.closingSignedDr = toSignedDr(parseNumericAmount(ps.closingBalance), ps.closingSide, 'Dr');
+          prev.closingRawSide = parseBalanceSide(ps.closingSide);
+        }
+        summaryAcc[key] = prev;
+      }
+    }
+
+    const fallbackParty = cleanHint || (accHints.length > 0 ? accHints[0] : '');
+    const rawRows = Array.isArray(payload.rows) ? payload.rows : [];
+
+    for (let rIdx = 0; rIdx < rawRows.length; rIdx++) {
+      const r = rawRows[rIdx];
+      const debit = Math.abs(parseNumericAmount(r.debit));
+      const credit = Math.abs(parseNumericAmount(r.credit));
+      const particulars = String(r.particulars || '').trim() || 'Entry';
+
+      if (isNoiseSummaryRow(particulars, debit, credit)) continue;
+
+      const balRaw =
+        r.balance !== null && r.balance !== undefined && String(r.balance).trim() !== ''
+          ? parseNumericAmount(r.balance)
+          : null;
+      const balSide = parseBalanceSide(r.balanceSide);
+
+      const rowParty =
+        payload.reportType === 'single_customer'
+          ? fallbackParty || cleanPartyName(r.partyName)
+          : cleanPartyName(r.partyName) || fallbackParty;
+
+      collectedRows.push({
+        id: `pg${pageNumber}_r${rIdx}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        date: normalizeDateStr(r.date),
+        partyName: rowParty,
+        particulars,
+        debit,
+        credit,
+        balance: balRaw,
+        balanceSide: balSide,
+        utr: String(r.utr || '').trim(),
+        selected: true,
+        pageNumber,
+      });
+    }
+  };
+
+  const handleMultiPagePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setScanning(true);
+    setFeedback(null);
+    cancelScanRef.current = false;
+    resetExtractionState();
+
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const pdf = await openPdfSafely(arrayBuffer);
+      const totalPdfPages = pdf.numPages;
+
+      const requestedStart = Math.max(1, Math.min(totalPdfPages, Number(pdfStartPage || 1) || 1));
+      const requestedEnd =
+        pdfAllPages || !pdfEndPage.trim()
+          ? totalPdfPages
+          : Math.max(requestedStart, Math.min(totalPdfPages, Number(pdfEndPage) || 20));
+      const pagesToScanCount = requestedEnd - requestedStart + 1;
+
+      setProgressStats({ done: 0, total: pagesToScanCount, rowsFound: 0 });
+
+      const fileNamePartyHint = extractPartyHintFromFileName(file.name);
+      const allExtracted: ParsedScannerRow[] = [];
+      const hints: string[] = fileNamePartyHint ? [fileNamePartyHint] : [];
+      const repTypes: string[] = [];
+      const summaryAcc: Record<string, PartySummaryEntry> = {};
+      const stateMeta: {
+        openingSigned: number | null;
+        closingSigned: number | null;
+        openingRawSide?: 'Dr' | 'Cr' | null;
+        closingRawSide?: 'Dr' | 'Cr' | null;
+      } = {
+        openingSigned: null,
+        closingSigned: null,
+        openingRawSide: null,
+        closingRawSide: null,
+      };
+      const thumbAcc: ThumbnailPreview[] = [];
+      const failedPages: number[] = [];
+      let localFallbackPages = 0;
+      let firstErrorMessage = '';
+
+      let doneCount = 0;
+
+      for (let batchStart = requestedStart; batchStart <= requestedEnd; batchStart += PDF_BATCH_SIZE) {
+        if (cancelScanRef.current) break;
+
+        const batchEnd = Math.min(requestedEnd, batchStart + PDF_BATCH_SIZE - 1);
+        setScanProgress(
+          `Scanning page ${batchStart}–${batchEnd} of ${requestedEnd} (Total ${totalPdfPages}p) — स्कैन हो रहा है...`
+        );
+
+        const batchPages: Array<{
+          pageNumber: number;
+          base64: string;
+          thumbUrl: string;
+          localPayload: PageExtractPayload;
+        }> = [];
+
+        for (let p = batchStart; p <= batchEnd; p++) {
+          if (cancelScanRef.current) break;
+          const page = await pdf.getPage(p);
+
+          // 1. Read selectable text layer (works for Digital Khatabook PDFs without any API key)
+          let localPayload: PageExtractPayload = { rows: [] };
+          try {
+            const textContent = await page.getTextContent();
+            localPayload = extractDigitalKhatabookPageFromTextContent(
+              textContent.items as PdfTextItemLike[],
+              p
+            );
+          } catch {
+            localPayload = { rows: [] };
+          }
+
+          // 2. Render & compress visual canvas (cap max dimension ~1440px, JPEG 0.75 for fast upload)
+          const baseVp = page.getViewport({ scale: 1 });
+          const renderScale = Math.min(
+            1.6,
+            Math.max(1.0, 1440 / Math.max(1, baseVp.width, baseVp.height))
+          );
+          const viewport = page.getViewport({ scale: renderScale });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d');
+          let base64 = '';
+          let thumbUrl = '';
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+            const fullDataUrl = canvas.toDataURL('image/jpeg', 0.75);
+            base64 = fullDataUrl.split(',')[1] || '';
+
+            if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
+              const thumbCanvas = document.createElement('canvas');
+              const thumbScale = 120 / Math.max(1, canvas.width);
+              thumbCanvas.width = 120;
+              thumbCanvas.height = Math.round(canvas.height * thumbScale);
+              const tCtx = thumbCanvas.getContext('2d');
+              if (tCtx) {
+                tCtx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+                thumbUrl = thumbCanvas.toDataURL('image/jpeg', 0.6);
+              }
+            }
+          }
+
+          canvas.width = 0;
+          canvas.height = 0;
+
+          batchPages.push({ pageNumber: p, base64, thumbUrl, localPayload });
+        }
+
+        if (cancelScanRef.current) break;
+
+        const activeHint = hints[0] || '';
+        const activeRepType = repTypes[0] || '';
+        const contextHint = activeHint
+          ? `Previous pages context: reportType="${activeRepType || 'single_customer'}", primaryParty="${activeHint}". If this page continues the same customer ledger, keep partyName="${activeHint}". If it switches to new customer(s), extract the new partyName.`
+          : '';
+
+        const hasLocalKey = Boolean(getStoredGeminiApiKey() || hasApiKey);
+
+        const batchResults = await Promise.allSettled(
+          batchPages.map(async (pg) => {
+            // If user hasn't set an API key yet and PDF has clear digital Khatabook text rows, use fast local parser directly
+            if (!hasLocalKey && (pg.localPayload.rows?.length || 0) > 0) {
+              return { pg, payload: pg.localPayload, usedLocalFallback: true };
+            }
+
+            try {
+              if (!pg.base64) {
+                throw new Error('Could not render PDF page image');
+              }
+              const payload = await extractPageWithRetry({
+                pageNumber: pg.pageNumber,
+                base64: pg.base64,
+                mimeType: 'image/jpeg',
+                contextHint,
+              });
+              // If Gemini returned 0 rows on a digital PDF, merge local text rows if present
+              if ((!payload.rows || payload.rows.length === 0) && (pg.localPayload.rows?.length || 0) > 0) {
+                return { pg, payload: pg.localPayload, usedLocalFallback: true };
+              }
+              return { pg, payload, usedLocalFallback: false };
+            } catch (visionErr) {
+              // Fallback to Digital Khatabook PDF text extraction if Gemini fails (missing key / 429 / network)
+              if ((pg.localPayload.rows?.length || 0) > 0) {
+                return { pg, payload: pg.localPayload, usedLocalFallback: true };
+              }
+              throw visionErr;
+            }
+          })
+        );
+
+        for (let idx = 0; idx < batchResults.length; idx++) {
+          const result = batchResults[idx];
+          const pg = batchPages[idx];
+          doneCount++;
+          if (pg.thumbUrl) {
+            thumbAcc.push({ pageNumber: pg.pageNumber, dataUrl: pg.thumbUrl });
+          }
+          if (result.status === 'fulfilled') {
+            if (result.value.usedLocalFallback) localFallbackPages++;
+            ingestExtractedPage(
+              pg.pageNumber,
+              result.value.payload,
+              hints,
+              repTypes,
+              allExtracted,
+              summaryAcc,
+              stateMeta
+            );
+          } else {
+            failedPages.push(pg.pageNumber);
+            if (!firstErrorMessage) {
+              firstErrorMessage =
+                result.reason instanceof Error ? result.reason.message : String(result.reason || 'Scan failed');
+            }
+          }
+        }
+
+        setThumbnails([...thumbAcc]);
+        setRows(verifyMathRunningBalances([...allExtracted]));
+        setPageAccountHints([...hints]);
+        setPageReportTypes([...repTypes]);
+        setPartySummaryMap({ ...summaryAcc });
+        setFirstPageOpeningSignedDr(stateMeta.openingSigned);
+        setLastReportedClosingSignedDr(stateMeta.closingSigned);
+        setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
+        setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
+        setProgressStats({
+          done: doneCount,
+          total: pagesToScanCount,
+          rowsFound: allExtracted.length,
+        });
+
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      if (stateMeta.closingSigned !== null) {
+        setDetectedClosingInput(String(Math.abs(stateMeta.closingSigned)));
+      } else if (allExtracted.length > 0 && allExtracted[allExtracted.length - 1].balance !== null) {
+        setDetectedClosingInput(String(Math.abs(Number(allExtracted[allExtracted.length - 1].balance))));
+      }
+
+      const stoppedMsg = cancelScanRef.current ? ' (Stopped / Paused early by user)' : '';
+      const rangeNote =
+        requestedEnd < totalPdfPages && !cancelScanRef.current
+          ? ` (Range ${requestedStart}–${requestedEnd} of ${totalPdfPages}p — click "All Pages" or adjust range for remaining pages)`
+          : '';
+      const localNote =
+        localFallbackPages > 0 ? ` · ${localFallbackPages}p parsed via Digital PDF Text Extractor` : '';
+      const failMsg = failedPages.length > 0 ? ` · Skipped pages: ${failedPages.join(', ')}` : '';
+
+      if (failedPages.length > 0 && allExtracted.length === 0) {
+        setFeedback({
+          type: 'err',
+          msg:
+            firstErrorMessage ||
+            `PDF के ${failedPages.length} पेज स्कैन नहीं हो पाए। यदि यह फोटो/स्कैन PDF है तो ऊपर '🔑 Set API Key' दबाकर Gemini Key सेव करें या Excel/CSV/Manual Entry उपयोग करें।`,
+        });
+      } else {
+        setFeedback({
+          type: 'ok',
+          msg: `Scanned ${doneCount}/${pagesToScanCount} PDF pages -> ${allExtracted.length} transactions extracted${rangeNote}${stoppedMsg}${localNote}${failMsg}. Confirm account match & Add/Minus/Replace below.`,
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg:
+          err instanceof Error
+            ? `PDF Error: ${err.message}`
+            : 'PDF पढ़ने में समस्या आई। कृपया दूसरी PDF, Excel/CSV या Manual Entry आज़माएँ।',
+      });
+    } finally {
+      setScanning(false);
+      setScanProgress('');
+      e.target.value = '';
+    }
+  };
+
+  const scanImagePayloads = async (
+    items: Array<{ label: string; dataUrl: string; base64: string; mimeType: string }>,
+    appendToExisting: boolean
+  ) => {
+    if (items.length === 0) return;
+    setScanning(true);
+    setFeedback(null);
+    cancelScanRef.current = false;
+
+    const existingRows = appendToExisting ? [...rows] : [];
+    const hints = appendToExisting ? [...pageAccountHints] : [];
+    const repTypes = appendToExisting ? [...pageReportTypes] : [];
+    const summaryAcc: Record<string, PartySummaryEntry> = appendToExisting ? { ...partySummaryMap } : {};
+    const stateMeta: {
+      openingSigned: number | null;
+      closingSigned: number | null;
+      openingRawSide?: 'Dr' | 'Cr' | null;
+      closingRawSide?: 'Dr' | 'Cr' | null;
+    } = {
+      openingSigned: appendToExisting ? firstPageOpeningSignedDr : null,
+      closingSigned: appendToExisting ? lastReportedClosingSignedDr : null,
+      openingRawSide: appendToExisting ? firstPageOpeningRawSide : null,
+      closingRawSide: appendToExisting ? lastReportedClosingRawSide : null,
+    };
+    const thumbAcc = appendToExisting ? [...thumbnails] : [];
+
+    if (!appendToExisting) {
+      resetExtractionState();
+    }
+
+    setProgressStats({ done: 0, total: items.length, rowsFound: existingRows.length });
+
+    try {
+      for (let i = 0; i < items.length; i++) {
+        if (cancelScanRef.current) break;
+        const img = items[i];
+        setScanProgress(
+          `Scanning page ${i + 1} of ${items.length}: ${img.label} — AI पढ़ रहा है...`
+        );
+
+        const activeHint = hints[0] || '';
+        const contextHint = activeHint
+          ? `Previous image context: primaryParty="${activeHint}". Keep partyName consistent unless a new customer appears.`
+          : '';
+
+        const payload = await extractPageWithRetry({
+          pageNumber: i + 1,
+          base64: img.base64,
+          mimeType: img.mimeType,
+          contextHint,
+        });
+
+        ingestExtractedPage(
+          thumbAcc.length + 1,
+          payload,
+          hints,
+          repTypes,
+          existingRows,
+          summaryAcc,
+          stateMeta
+        );
+
+        if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
+          thumbAcc.push({ pageNumber: thumbAcc.length + 1, dataUrl: img.dataUrl });
+        }
+
+        setThumbnails([...thumbAcc]);
+        setRows(verifyMathRunningBalances([...existingRows]));
+        setPageAccountHints([...hints]);
+        setPageReportTypes([...repTypes]);
+        setPartySummaryMap({ ...summaryAcc });
+        setFirstPageOpeningSignedDr(stateMeta.openingSigned);
+        setLastReportedClosingSignedDr(stateMeta.closingSigned);
+        setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
+        setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
+        setProgressStats({
+          done: i + 1,
+          total: items.length,
+          rowsFound: existingRows.length,
+        });
+      }
+
+      if (stateMeta.closingSigned !== null) {
+        setDetectedClosingInput(String(Math.abs(stateMeta.closingSigned)));
+      }
+
+      setFeedback({
+        type: 'ok',
+        msg: `Scanned ${items.length} photo(s) -> ${existingRows.length} transactions ready. Confirm account match & Add/Minus/Replace below before saving.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg:
+          err instanceof Error
+            ? err.message
+            : 'Photo scan failed. कृपया Gemini API Key चेक करें या Manual Entry / CSV उपयोग करें।',
+      });
+    } finally {
+      setScanning(false);
+      setScanProgress('');
+    }
+  };
+
+  const handleBatchPhotosUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    setScanning(true);
+    setScanProgress(`Compressing ${files.length} photo(s) for fast AI scan...`);
+    try {
+      const prepared: Array<{ label: string; dataUrl: string; base64: string; mimeType: string }> = [];
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const rawDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error(`Photo "${f.name}" पढ़ी नहीं जा सकी`));
+          reader.readAsDataURL(f);
+        });
+        const compressed = await compressImageDataUrl(rawDataUrl, 1440, 0.75);
+        prepared.push({
+          label: f.name || `Photo ${i + 1}`,
+          dataUrl: compressed.dataUrl,
+          base64: compressed.base64,
+          mimeType: compressed.mimeType,
+        });
+      }
+      await scanImagePayloads(prepared, rows.length > 0);
+    } catch (err) {
+      setScanning(false);
+      setScanProgress('');
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Photo upload failed',
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleScanCameraPhotos = async () => {
+    if (cameraPhotos.length === 0) return;
+    try {
+      const prepared = cameraPhotos.map((p, idx) => ({
+        label: `Camera Page ${idx + 1}`,
+        dataUrl: p.dataUrl,
+        base64: p.base64,
+        mimeType: 'image/jpeg',
+      }));
+      closeLiveCamera();
+      setCameraPhotos([]);
+      await scanImagePayloads(prepared, rows.length > 0);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Camera photo scan failed',
+      });
+    }
+  };
+
+  const handleAddManualRow = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const defaultParty = pageAccountHints[0] || '';
+    const newRow: ParsedScannerRow = {
+      id: `manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      date: today,
+      partyName: defaultParty,
+      particulars: 'Khatabook Entry',
+      debit: 0,
+      credit: 0,
+      balance: null,
+      balanceSide: 'Dr',
+      utr: '',
+      selected: true,
+    };
+    setRows((prev) => verifyMathRunningBalances([...prev, newRow]));
+    setFeedback({
+      type: 'ok',
+      msg: 'Manual Khatabook row added. Edit Party Name, Particulars, Debit (Diya) or Credit (Mila) below and confirm before saving.',
+    });
+  };
+
+  const handleExcelCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFeedback(null);
+    resetExtractionState();
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+
+      const filePartyHint = extractPartyHintFromFileName(file.name);
+      const hints: string[] = [];
+      const mapped: ParsedScannerRow[] = [];
+
+      jsonRows.forEach((r, idx) => {
+        const keys = Object.keys(r);
+        const findVal = (patterns: string[]) => {
+          const k = keys.find((key) => patterns.some((p) => key.toLowerCase().includes(p)));
+          return k ? r[k] : '';
+        };
+
+        const dateVal = normalizeDateStr(String(findVal(['date', 'txn date', 'value date', 'time']) || ''));
+        const partyRaw =
+          cleanPartyName(String(findVal(['party', 'customer', 'client', 'account name']) || '')) ||
+          filePartyHint ||
+          '';
+        const partVal = String(
+          findVal(['particular', 'narration', 'description', 'remark', 'note', 'detail']) ||
+            partyRaw ||
+            'Imported Row'
+        );
+        const debitRaw = Math.abs(
+          parseNumericAmount(findVal(['debit', 'withdrawal', 'dr', 'you gave', 'diya']))
+        );
+        const creditRaw = Math.abs(
+          parseNumericAmount(findVal(['credit', 'deposit', 'cr', 'you got', 'aaya', 'mila']))
+        );
+        const balRawStr = String(findVal(['balance', 'closing', 'net']) || '').trim();
+        const balSide = parseBalanceSide(balRawStr);
+        const balVal = balRawStr ? parseNumericAmount(balRawStr) : null;
+
+        if (partyRaw && !hints.includes(partyRaw)) hints.push(partyRaw);
+        if (isNoiseSummaryRow(partVal, debitRaw, creditRaw)) return;
+
+        mapped.push({
+          id: `xls_${idx}_${Date.now()}`,
+          date: dateVal,
+          partyName: partyRaw,
+          particulars: partVal,
+          debit: debitRaw,
+          credit: creditRaw,
+          balance: balVal,
+          balanceSide: balSide,
+          utr: String(findVal(['utr', 'ref', 'rrn']) || ''),
+          selected: true,
+        });
+      });
+
+      if (hints.length === 0 && filePartyHint) {
+        hints.push(filePartyHint);
+      }
+
+      const verified = verifyMathRunningBalances(mapped);
+      setRows(verified);
+      setPageAccountHints(hints);
+      setPageReportTypes(hints.length > 1 ? ['multi_customer'] : ['single_customer']);
+      const lastBal = verified[verified.length - 1]?.balance;
+      if (lastBal !== null && lastBal !== undefined) {
+        setLastReportedClosingSignedDr(
+          toSignedDr(lastBal, verified[verified.length - 1]?.balanceSide, 'Dr')
+        );
+        setDetectedClosingInput(String(Math.abs(lastBal)));
+      }
+      setFeedback({
+        type: 'ok',
+        msg: `Parsed ${verified.length} rows from ${file.name} with zero column shift.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Excel/CSV parse failed',
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  // Compute grouped account previews dynamically from rows + overrides + Hindi/English smart matching
+  const { detectedMode, groups } = useMemo(
+    () =>
+      buildScannerAccountGroups({
+        rows,
+        accounts,
+        recentAccountIds,
+        scanPartyMode,
+        targetShopAccount: targetAccount,
+        pageAccountHints,
+        pageReportTypes,
+        firstPageOpeningSignedDr,
+        lastReportedClosingSignedDr,
+        firstPageOpeningRawSide,
+        lastReportedClosingRawSide,
+        partySummaryMap,
+        manualOverrides: groupOverrides,
+      }),
+    [
+      rows,
+      accounts,
+      recentAccountIds,
+      scanPartyMode,
+      targetAccount,
+      pageAccountHints,
+      pageReportTypes,
+      firstPageOpeningSignedDr,
+      lastReportedClosingSignedDr,
+      firstPageOpeningRawSide,
+      lastReportedClosingRawSide,
+      partySummaryMap,
+      groupOverrides,
+    ]
+  );
+
+  // Check if all groups have confirmed account match AND explicit balance action
+  const unresolvedGroups = useMemo(
+    () =>
+      groups.filter(
+        (g) => !g.matchConfirmed || (Boolean(g.matchedAccountId) && g.balanceAction === null)
+      ),
+    [groups]
+  );
+
+  const filteredRows = useMemo(() => {
+    const q = tableSearch.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (partyFilter !== 'all') {
+        const key = normalizePartyKey(r.partyName) || 'general_party';
+        if (key !== partyFilter) return false;
+      }
+      if (q) {
+        const match =
+          r.particulars.toLowerCase().includes(q) ||
+          (r.partyName || '').toLowerCase().includes(q) ||
+          r.date.includes(q) ||
+          String(r.debit).includes(q) ||
+          String(r.credit).includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [rows, partyFilter, tableSearch]);
+
+  const totalTablePages = Math.max(1, Math.ceil(filteredRows.length / TABLE_PAGE_SIZE));
+  const safeTablePage = Math.min(tablePage, totalTablePages);
+  const paginatedRows = useMemo(() => {
+    const start = (safeTablePage - 1) * TABLE_PAGE_SIZE;
+    return filteredRows.slice(start, start + TABLE_PAGE_SIZE);
+  }, [filteredRows, safeTablePage]);
+
+  const handleOption1Apply = async () => {
+    if (!targetAccount) return;
+    const val = Number(detectedClosingInput);
+    if (isNaN(val) || val < 0) {
+      setFeedback({ type: 'err', msg: 'Enter a valid Closing Balance amount (₹).' });
+      return;
+    }
+    setImporting(true);
+    setFeedback(null);
+    try {
+      const disp = getDisplayBalance(targetAccount);
+      const targetRaw = disp.isAssetNormal ? -Math.abs(val) : Math.abs(val);
+      await onImportOption1SetBalance(
+        targetAccount,
+        targetRaw,
+        `Universal Scanner Exact Closing Set (${staff})`
+      );
+      setFeedback({
+        type: 'ok',
+        msg: `Exact Closing Applied: ${targetAccount.name} balance set to ${formatINR(val)} ${disp.isAssetNormal ? 'Dr.' : 'Cr.'}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Exact Closing update failed',
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleConfirmSaveBatches = async () => {
+    if (groups.length === 0 || unresolvedGroups.length > 0) return;
+    setImporting(true);
+    setFeedback(null);
+    try {
+      const batches: AccountImportBatch[] = groups.map((g) => ({
+        partyName: g.partyName.trim() || 'Customer Ledger',
+        matchedAccountId: g.matchedAccountId,
+        selectedAccountIds: g.selectedAccountIds,
+        multiAccountSplitMode: g.multiAccountSplitMode,
+        bucket: g.bucket,
+        category: g.category,
+        reconcileMode: g.reconcileMode,
+        balanceAction: (g.selectedAccountIds.length > 0 ? g.balanceAction : 'new_account') as BalanceActionMode,
+        perspective: g.perspective,
+        openingSignedDr: g.openingSignedDr,
+        calculatedSignedDr: g.calculatedSignedDr,
+        statementSignedDr: g.statementSignedDr,
+        rows: g.rows,
+        sourceLabel:
+          detectedMode === 'shop_account'
+            ? 'AI Rojmel / Statement Scanner'
+            : detectedMode === 'single_party'
+            ? 'Khatabook Single-Party Import'
+            : 'Khatabook Multi-Party Import',
+        forceCreateNew: g.selectedAccountIds.length === 0 && g.matchConfirmed,
+      }));
+
+      const res = await onBatchImportAccounts(batches);
+      const greenDebitTargets: Array<Pick<ShopAccount, 'id' | 'name' | 'category'>> = [];
+      for (const b of batches) {
+        if (b.bucket === 'bucket1') {
+          const finalSigned =
+            b.statementSignedDr !== null ? b.statementSignedDr : b.calculatedSignedDr;
+          if (finalSigned >= 0 || b.balanceAction === 'add') {
+            const ids = b.selectedAccountIds && b.selectedAccountIds.length > 0
+              ? b.selectedAccountIds
+              : b.matchedAccountId
+              ? [b.matchedAccountId]
+              : [];
+            for (const id of ids) {
+              const acc = accounts.find((a) => a.id === id);
+              if (acc) greenDebitTargets.push(acc);
+            }
+            if (ids.length === 0) {
+              greenDebitTargets.push({ id: '', name: b.partyName, category: b.category });
+            }
+          }
+        }
+      }
+      if (greenDebitTargets.length > 0) {
+        learnGreenDebitAccounts(greenDebitTargets);
+      }
+
+      setConfirmSaveModalOpen(false);
+      resetExtractionState();
+      setFeedback({
+        type: 'ok',
+        msg: `Saved to Supabase: ${res.accountsCreated} new account(s) created, ${res.accountsUpdated} existing account(s) updated, ${res.transactionsSaved} transaction(s) recorded cleanly!`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Supabase import failed',
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const mathValidCount = rows.filter((r) => r.mathValid === true).length;
+  const mathWarnCount = rows.filter((r) => r.mathValid === false).length;
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Universal AI Rojmel, Bank &amp; Khatabook Scanner
+            </h2>
+            <p className="text-xs text-slate-500">
+              Hindi + English smart matching · Duplicate prevention · Add / Minus / Replace choice · 1–100+ page batched PDFs
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setScannerMode('universal')}
+              className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                scannerMode === 'universal' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              Rojmel &amp; Bank Scanner
+            </button>
+            <button
+              type="button"
+              onClick={() => setScannerMode('khatabook')}
+              className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                scannerMode === 'khatabook' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              Khatabook Smart Importer
+            </button>
+          </div>
+        </div>
+
+        {/* Mode + Target Account + PDF Range Bar */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Party &amp; Account Grouping Mode
+            </label>
+            <select
+              value={scanPartyMode}
+              onChange={(e) => setScanPartyMode(e.target.value as ScanPartyMode)}
+              className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800"
+            >
+              <option value="auto">Auto Detect (Single Party / Multi-Party / Bank)</option>
+              <option value="single_party">Single Party Khatabook (All Pages → 1 Account)</option>
+              <option value="multi_party">Multi-Party Khatabook / Rojmel (Per Party)</option>
+              <option value="shop_account">Existing Shop Account / Bank Statement</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Default Shop Account (for Bank / Cash Galla Rojmel)
+            </label>
+            <select
+              value={targetAccountId}
+              onChange={(e) => setTargetAccountId(e.target.value)}
+              className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs"
+            >
+              {accounts.map((a) => {
+                const d = getDisplayBalance(a);
+                return (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({formatINR(d.absAmount)} {d.side})
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              PDF Page Range (Default 1–20p · Click All Pages for full PDF)
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min="1"
+                value={pdfStartPage}
+                onChange={(e) => setPdfStartPage(e.target.value)}
+                placeholder="1"
+                className="h-11 w-20 rounded-xl border border-slate-300 bg-white px-2.5 font-mono text-xs"
+              />
+              <span className="text-xs text-slate-400">to</span>
+              <input
+                type="number"
+                min="1"
+                disabled={pdfAllPages}
+                value={pdfAllPages ? '' : pdfEndPage}
+                onChange={(e) => {
+                  setPdfAllPages(false);
+                  setPdfEndPage(e.target.value);
+                }}
+                placeholder={pdfAllPages ? 'All Pages' : '20'}
+                className="h-11 w-24 rounded-xl border border-slate-300 bg-white px-2.5 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-500"
+              />
+              <button
+                type="button"
+                onClick={() => setPdfAllPages((v) => !v)}
+                className={`h-11 rounded-xl border px-3 text-xs font-bold whitespace-nowrap transition-colors ${
+                  pdfAllPages
+                    ? 'border-blue-700 bg-blue-700 text-white'
+                    : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {pdfAllPages ? '✓ All Pages' : 'All Pages'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* API Key Guidance Strip when Gemini key not saved in localStorage */}
+        {!hasApiKey && !getStoredGeminiApiKey() && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <KeyRound className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">
+                  Photo / Handwritten PDF स्कैन के लिए Gemini API Key सेट करें (1-Time Save)
+                </p>
+                <p className="text-[11px] text-amber-900 mt-0.5">
+                  Digital Khatabook PDF, Excel/CSV Import और Manual Khatabook Entry बिना API Key के भी सीधे काम करेंगे।
+                </p>
+              </div>
+            </div>
+            {onOpenApiKeyModal && (
+              <button
+                type="button"
+                onClick={onOpenApiKeyModal}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-amber-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-amber-800 shrink-0"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                🔑 Set API Key
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* 5 Capture / Upload / Manual Triggers */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div>
+            <button
+              type="button"
+              onClick={openLiveCamera}
+              disabled={scanning}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+            >
+              <Camera className="h-4 w-4" />
+              Live Camera Capture
+            </button>
+          </div>
+
+          <div>
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleBatchPhotosUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => galleryInputRef.current?.click()}
+              disabled={scanning}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-60"
+            >
+              <ImageIcon className="h-4 w-4" />
+              Upload Photos / Gallery
+            </button>
+          </div>
+
+          <div>
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept="application/pdf,.pdf"
+              onChange={handleMultiPagePdfUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => pdfInputRef.current?.click()}
+              disabled={scanning}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-60"
+            >
+              <ScanLine className="h-4 w-4" />
+              Multi-Page PDF (1–100+p)
+            </button>
+          </div>
+
+          <div>
+            <input
+              ref={excelInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleExcelCsvUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => excelInputRef.current?.click()}
+              disabled={scanning}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Excel / CSV Import
+            </button>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              onClick={handleAddManualRow}
+              disabled={scanning}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+            >
+              <PenLine className="h-4 w-4" />
+              Manual Khatabook Entry
+            </button>
+          </div>
+        </div>
+
+        {/* Live Batched Progress Banner */}
+        {scanning && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-blue-900">
+              <div className="flex items-center gap-2.5">
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                <span className="font-semibold">
+                  {scanProgress || 'Scanning document with Gemini Vision...'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  cancelScanRef.current = true;
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+              >
+                <StopCircle className="h-3.5 w-3.5" />
+                Stop / Pause (Keep Extracted)
+              </button>
+            </div>
+            {progressStats && progressStats.total > 0 && (
+              <div className="space-y-1">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-blue-200">
+                  <div
+                    className="h-full bg-blue-700 transition-all duration-300"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round((progressStats.done / progressStats.total) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+                <div className="flex justify-between font-mono text-[11px] text-blue-800">
+                  <span>
+                    Page {progressStats.done} / {progressStats.total} (
+                    {Math.round((progressStats.done / progressStats.total) * 100)}%)
+                  </span>
+                  <span>{progressStats.rowsFound} transactions extracted</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {feedback && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+              feedback.type === 'ok'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-800'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              {feedback.type === 'ok' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+              )}
+              <span>{feedback.msg}</span>
+            </div>
+            {feedback.type === 'err' && onOpenApiKeyModal && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenApiKeyModal}
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800"
+                >
+                  🔑 Set API Key
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddManualRow}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100"
+                >
+                  ✍️ Manual Row
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {thumbnails.length > 0 && (
+          <div className="space-y-2">
+            <p className="text-xs font-semibold text-slate-600">
+              Visual Preview Thumbnails ({thumbnails.length} shown)
+            </p>
+            <div className="flex gap-2.5 overflow-x-auto pb-2">
+              {thumbnails.map((pg) => (
+                <div
+                  key={pg.pageNumber}
+                  className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-1.5 text-center"
+                >
+                  <img
+                    src={pg.dataUrl}
+                    alt={`Page ${pg.pageNumber}`}
+                    className="h-24 w-16 rounded-lg object-cover border border-slate-200"
+                  />
+                  <span className="mt-1 block font-mono text-[10px] text-slate-600">
+                    Pg {pg.pageNumber}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Account Matching, Duplicate Prevention & Add/Minus/Replace Review Cards */}
+      {rows.length > 0 && groups.length > 0 && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-blue-700" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  {detectedMode === 'single_party'
+                    ? 'Single-Party Ledger Detected (Consolidated into 1 Account)'
+                    : detectedMode === 'multi_party'
+                    ? `Multi-Party Rojmel / Khatabook (${groups.length} Accounts)`
+                    : 'Shop Account / Bank Statement Summary'}
+                </h3>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Confirm each Hindi/English account match (&quot;क्या यह ... खाता है?&quot;) and choose Add (+), Minus (−), or Update / Replace before saving.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setConfirmSaveModalOpen(true)}
+              disabled={importing || groups.every((g) => g.rows.length === 0)}
+              className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold text-white disabled:opacity-60 ${
+                unresolvedGroups.length > 0
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : 'bg-emerald-700 hover:bg-emerald-800'
+              }`}
+            >
+              <BookOpenCheck className="h-4 w-4" />
+              {unresolvedGroups.length > 0
+                ? `Review ${unresolvedGroups.length} Pending Choice(s) & Save`
+                : `Review & Save ${groups.length} Account(s) to Supabase`}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4">
+            {groups.map((g) => {
+              const matchedAcc = g.matchedAccountId
+                ? accounts.find((a) => a.id === g.matchedAccountId) || null
+                : null;
+              const scannedSigned =
+                g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
+              const scannedAmountAbs = Math.abs(Math.round(scannedSigned));
+
+              const addOutcome = matchedAcc
+                ? computeBalanceActionOutcome({
+                    account: matchedAcc,
+                    scannedAmountAbs,
+                    scannedSignedDr: scannedSigned,
+                    action: 'add',
+                  })
+                : null;
+              const minusOutcome = matchedAcc
+                ? computeBalanceActionOutcome({
+                    account: matchedAcc,
+                    scannedAmountAbs,
+                    scannedSignedDr: scannedSigned,
+                    action: 'minus',
+                  })
+                : null;
+              const replaceOutcome = matchedAcc
+                ? computeBalanceActionOutcome({
+                    account: matchedAcc,
+                    scannedAmountAbs,
+                    scannedSignedDr: scannedSigned,
+                    action: 'replace',
+                  })
+                : null;
+
+              const showPicker = Boolean(choosingAccountForGroup[g.groupKey]);
+
+              return (
+                <div
+                  key={g.groupKey}
+                  className={`rounded-2xl border p-4 space-y-3.5 ${
+                    !g.matchConfirmed || (matchedAcc && !g.balanceAction)
+                      ? 'border-amber-300 bg-amber-50/40'
+                      : g.bucket === 'bucket1'
+                      ? 'border-blue-200 bg-blue-50/15'
+                      : 'border-rose-200 bg-rose-50/15'
+                  }`}
+                >
+                  {/* Card Header: Extracted Name + Bilingual Hint + Match Status */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Scanned Name:
+                      </span>
+                      <input
+                        type="text"
+                        value={g.partyName}
+                        onChange={(e) =>
+                          setGroupOverrides((prev) => ({
+                            ...prev,
+                            [g.groupKey]: { ...prev[g.groupKey], partyName: e.target.value },
+                          }))
+                        }
+                        className="h-9 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-bold text-slate-900"
+                      />
+                      {g.englishNameHint && g.englishNameHint.toLowerCase() !== g.partyName.toLowerCase() && (
+                        <span className="rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
+                          Roman: {g.englishNameHint}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {g.learnedGreenDebitReason && (
+                        <span
+                          title={g.learnedGreenDebitReason}
+                          className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-800"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          Auto Green Debit Rule
+                        </span>
+                      )}
+                      {g.matchConfirmed ? (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-blue-100 px-2.5 py-1 text-[11px] font-bold text-blue-900">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          {g.selectedAccountIds.length > 1
+                            ? `Linked: ${g.selectedAccountIds.length} Accounts Selected`
+                            : matchedAcc
+                            ? `Linked: ${matchedAcc.name}`
+                            : `New Account: ${g.partyName}`}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-amber-200 px-2.5 py-1 text-[11px] font-bold text-amber-950">
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          Confirm Account Match
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChoosingAccountForGroup((prev) => ({
+                            ...prev,
+                            [g.groupKey]: !prev[g.groupKey],
+                          }))
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        {showPicker ? 'Hide List' : 'Switch / Multi-Select A/c'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* STEP 1: "क्या यह [Existing Account Name] खाता है?" Match & Duplicate Prevention Prompt */}
+                  {g.candidates.length > 0 && (!g.matchConfirmed || showPicker) && (
+                    <div className="rounded-xl border border-amber-300 bg-white p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-900">
+                          🔍 Similar Existing Account Found: &quot;क्या यह{' '}
+                          <span className="text-blue-800 underline">{g.candidates[0].account.name}</span> खाता है?&quot;{' '}
+                          <span className="font-normal text-slate-500">
+                            (Kya ye {g.candidates[0].account.name} account hai?)
+                          </span>
+                        </p>
+                      </div>
+
+                      {/* Candidate quick-buttons showing Active vs Settled (₹0) */}
+                      <div className="flex flex-wrap gap-2">
+                        {g.candidates.map((cand) => {
+                          const cDisp = getDisplayBalance(cand.account);
+                          const isSelected = g.matchedAccountId === cand.account.id && g.matchConfirmed;
+                          return (
+                            <button
+                              key={cand.account.id}
+                              type="button"
+                              onClick={() => {
+                                setGroupOverrides((prev) => ({
+                                  ...prev,
+                                  [g.groupKey]: {
+                                    ...prev[g.groupKey],
+                                    matchedAccountId: cand.account.id,
+                                    selectedAccountIds: [cand.account.id],
+                                    matchConfirmed: true,
+                                    // Reset balanceAction so user explicitly chooses Add / Minus / Replace
+                                    balanceAction: null,
+                                  },
+                                }));
+                                setChoosingAccountForGroup((prev) => ({ ...prev, [g.groupKey]: false }));
+                              }}
+                              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                                isSelected
+                                  ? 'border-blue-700 bg-blue-50 text-blue-900 font-bold'
+                                  : cand.isActive
+                                  ? 'border-emerald-300 bg-emerald-50/60 text-slate-900 hover:bg-emerald-100'
+                                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              <UserCheck className="h-3.5 w-3.5 shrink-0 text-blue-700" />
+                              <div>
+                                <div className="font-bold">
+                                  हाँ, &quot;{cand.account.name}&quot; है{' '}
+                                  <span className="font-mono">
+                                    ({formatINR(cDisp.absAmount)} {cDisp.side})
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {cand.reason} · {cand.isActive ? '🟢 Active Account' : '⚪ Settled (₹0)'}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGroupOverrides((prev) => ({
+                              ...prev,
+                              [g.groupKey]: {
+                                ...prev[g.groupKey],
+                                matchedAccountId: null,
+                                selectedAccountIds: [],
+                                matchConfirmed: true,
+                                balanceAction: 'new_account',
+                              },
+                            }));
+                            setChoosingAccountForGroup((prev) => ({ ...prev, [g.groupKey]: false }));
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                            !g.matchedAccountId && g.matchConfirmed
+                              ? 'border-amber-700 bg-amber-100 text-amber-950'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <UserPlus className="h-3.5 w-3.5" />
+                          नहीं, Brand-New Account &quot;{g.partyName}&quot; बनाएँ
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Auto-Filled New Account Creation Form + Live Duplicate Check */}
+                  {!matchedAcc && g.selectedAccountIds.length === 0 && (() => {
+                    const liveDupes = findAccountMatchCandidates(
+                      g.partyName,
+                      accounts,
+                      recentAccountIds
+                    );
+                    return (
+                      <div className="rounded-xl border border-indigo-200 bg-white p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-slate-900">
+                              New Account Creation Form (नया खाता बनाएँ)
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Auto-filled with exact Khatabook customer name &quot;{g.partyName}&quot; · Duplicate check active
+                            </p>
+                          </div>
+                          {onOpenPrefilledNewAccount && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenPrefilledNewAccount({
+                                  name: g.partyName,
+                                  category: g.category || 'Udhari',
+                                  bucket: g.bucket,
+                                  opening: Math.abs(Math.round(scannedSigned)),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+                            >
+                              <UserPlus className="h-3.5 w-3.5" />
+                              Open in Accounts New-Khata Form
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                          <div>
+                            <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                              New Account Name *
+                            </label>
+                            <input
+                              type="text"
+                              value={g.partyName}
+                              onChange={(e) =>
+                                setGroupOverrides((prev) => ({
+                                  ...prev,
+                                  [g.groupKey]: {
+                                    ...prev[g.groupKey],
+                                    partyName: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder="Exact Khatabook customer name"
+                              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-900"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                              Category
+                            </label>
+                            <select
+                              value={g.category}
+                              onChange={(e) =>
+                                setGroupOverrides((prev) => ({
+                                  ...prev,
+                                  [g.groupKey]: {
+                                    ...prev[g.groupKey],
+                                    category: e.target.value,
+                                  },
+                                }))
+                              }
+                              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
+                            >
+                              <option value="Udhari">🔴 Udhari / Customer</option>
+                              <option value="Cash">Cash</option>
+                              <option value="Bank">Bank</option>
+                              <option value="Portal">Portal</option>
+                              <option value="Credit Card">🟢 Credit Card</option>
+                              <option value="Loan">🟢 Loan / Financer</option>
+                              <option value="Vyapar Khata">🟢 Vyapar Khata (Standalone)</option>
+                              <option value="Kharcha Khata">🔴 Kharcha Khata (Standalone)</option>
+                              <option value="Mal Khata">🟡 Mal Khata (Standalone)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                              3-Bucket Type
+                            </label>
+                            <select
+                              value={g.bucket}
+                              onChange={(e) =>
+                                setGroupOverrides((prev) => ({
+                                  ...prev,
+                                  [g.groupKey]: {
+                                    ...prev[g.groupKey],
+                                    bucket: e.target.value as BucketType,
+                                  },
+                                }))
+                              }
+                              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
+                            >
+                              <option value="bucket2">🔴 Udhari (Dr.)</option>
+                              <option value="bucket1">🔵 Apne Assets (Dr.)</option>
+                              <option value="bucket3">🟢 Finance / Loan / Dena (Cr.)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {liveDupes.length > 0 && (
+                          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950 space-y-1.5">
+                            <div className="font-bold">
+                              ⚠️ Duplicate Check Alert: Existing matching account found for &quot;{g.partyName}&quot;:
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {liveDupes.slice(0, 3).map((cand) => {
+                                const cDisp = getDisplayBalance(cand.account);
+                                return (
+                                  <button
+                                    key={cand.account.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setGroupOverrides((prev) => ({
+                                        ...prev,
+                                        [g.groupKey]: {
+                                          ...prev[g.groupKey],
+                                          matchedAccountId: cand.account.id,
+                                          selectedAccountIds: [cand.account.id],
+                                          matchConfirmed: true,
+                                          balanceAction: null,
+                                        },
+                                      }))
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 font-bold text-slate-900 hover:bg-amber-100"
+                                  >
+                                    <UserCheck className="h-3 w-3 text-blue-700" />
+                                    Link Existing &quot;{cand.account.name}&quot; (
+                                    {formatINR(cDisp.absAmount)} {cDisp.side})
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Full Existing Accounts Picker (Single Dropdown + Multi-Account Checkboxes) */}
+                  {showPicker && (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div>
+                          <label className="mb-0.5 block text-[10px] font-semibold text-slate-500">
+                            Quick Single Account / Create New
+                          </label>
+                          <select
+                            value={g.matchedAccountId || '__create_new__'}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setGroupOverrides((prev) => ({
+                                ...prev,
+                                [g.groupKey]: {
+                                  ...prev[g.groupKey],
+                                  matchedAccountId: val === '__create_new__' ? null : val,
+                                  selectedAccountIds: val === '__create_new__' ? [] : [val],
+                                  matchConfirmed: true,
+                                  balanceAction: val === '__create_new__' ? 'new_account' : null,
+                                },
+                              }));
+                            }}
+                            className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs"
+                          >
+                            <option value="__create_new__">+ Create Brand-New &quot;{g.partyName}&quot;</option>
+                            {accounts.map((a) => {
+                              const d = getDisplayBalance(a);
+                              const active = Math.abs(a.balance) > 0 || recentAccountIds.has(a.id);
+                              return (
+                                <option key={a.id} value={a.id}>
+                                  {a.name} ({d.isSettled ? '₹0 Settled' : `${formatINR(d.absAmount)} ${d.side} · ${active ? 'Active' : 'Inactive'}`})
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="mb-0.5 block text-[10px] font-semibold text-slate-500">
+                            3-Bucket Category
+                          </label>
+                          <select
+                            value={g.bucket}
+                            onChange={(e) =>
+                              setGroupOverrides((prev) => ({
+                                ...prev,
+                                [g.groupKey]: {
+                                  ...prev[g.groupKey],
+                                  bucket: e.target.value as BucketType,
+                                },
+                              }))
+                            }
+                            className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs"
+                          >
+                            <option value="bucket1">🔵 Apne Assets (Dr.)</option>
+                            <option value="bucket2">🔴 Udhari (Dr.)</option>
+                            <option value="bucket3">🟢 Finance / Loan / Dena (Cr.)</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="mb-0.5 block text-[10px] font-semibold text-slate-500">
+                            Statement Formula
+                          </label>
+                          <select
+                            value={g.perspective}
+                            onChange={(e) =>
+                              setGroupOverrides((prev) => ({
+                                ...prev,
+                                [g.groupKey]: {
+                                  ...prev[g.groupKey],
+                                  perspective: e.target.value as StatementPerspective,
+                                },
+                              }))
+                            }
+                            className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs"
+                          >
+                            <option value="our_books">Khatabook / Rojmel (Dr=Diya, Cr=Mila)</option>
+                            <option value="bank_statement">Bank Passbook (Cr=Deposit, Dr=Withdraw)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* Multi-Account Checkbox Picker */}
+                      <div className="border-t border-slate-100 pt-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-700">
+                            Or Tick 1 or Multiple Accounts ({g.selectedAccountIds.length} selected):
+                          </span>
+                          {g.selectedAccountIds.length > 1 && (
+                            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGroupOverrides((prev) => ({
+                                    ...prev,
+                                    [g.groupKey]: {
+                                      ...prev[g.groupKey],
+                                      multiAccountSplitMode: 'split',
+                                    },
+                                  }))
+                                }
+                                className={`rounded-md px-2 py-1 font-semibold ${
+                                  g.multiAccountSplitMode === 'split'
+                                    ? 'bg-white text-blue-800 shadow-xs'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                Split Equally ({formatINR(Math.round(scannedAmountAbs / g.selectedAccountIds.length))} each)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGroupOverrides((prev) => ({
+                                    ...prev,
+                                    [g.groupKey]: {
+                                      ...prev[g.groupKey],
+                                      multiAccountSplitMode: 'each',
+                                    },
+                                  }))
+                                }
+                                className={`rounded-md px-2 py-1 font-semibold ${
+                                  g.multiAccountSplitMode === 'each'
+                                    ? 'bg-white text-blue-800 shadow-xs'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                Apply Full Amt to Each
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                          {accounts.map((a) => {
+                            const checked = g.selectedAccountIds.includes(a.id);
+                            const d = getDisplayBalance(a);
+                            return (
+                              <label
+                                key={a.id}
+                                className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] cursor-pointer ${
+                                  checked
+                                    ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
+                                    : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const nextIds = e.target.checked
+                                      ? [...g.selectedAccountIds, a.id]
+                                      : g.selectedAccountIds.filter((id) => id !== a.id);
+                                    setGroupOverrides((prev) => ({
+                                      ...prev,
+                                      [g.groupKey]: {
+                                        ...prev[g.groupKey],
+                                        selectedAccountIds: nextIds,
+                                        matchedAccountId: nextIds[0] || null,
+                                        matchConfirmed: true,
+                                        balanceAction: nextIds.length === 0 ? 'new_account' : prev[g.groupKey]?.balanceAction ?? null,
+                                      },
+                                    }));
+                                  }}
+                                />
+                                <span className="truncate flex-1">{a.name}</span>
+                                <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                                  {formatINR(d.absAmount)} {d.side}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Extracted Numbers Breakdown */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+                    <div>
+                      <div className="text-[10px] text-slate-500">Opening Balance</div>
+                      <div className="mt-0.5 flex items-center gap-1">
+                        <input
+                          type="number"
+                          value={Math.abs(Math.round(g.openingSignedDr))}
+                          onChange={(e) => {
+                            const mag = Math.abs(Number(e.target.value || 0));
+                            const sign = g.openingSignedDr < 0 ? -1 : 1;
+                            setGroupOverrides((prev) => ({
+                              ...prev,
+                              [g.groupKey]: {
+                                ...prev[g.groupKey],
+                                openingSignedDr: mag * sign,
+                              },
+                            }));
+                          }}
+                          className="h-7 w-20 rounded border border-slate-200 px-1.5 font-mono text-xs font-bold"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGroupOverrides((prev) => ({
+                              ...prev,
+                              [g.groupKey]: {
+                                ...prev[g.groupKey],
+                                openingSignedDr: -g.openingSignedDr,
+                              },
+                            }))
+                          }
+                          className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold"
+                        >
+                          {g.openingSignedDr >= 0 ? 'Dr' : 'Cr'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-500">Debit / Credit Rows</div>
+                      <div className="mt-1 font-mono text-[11px] font-bold">
+                        <span className={g.bucket === 'bucket1' ? 'text-blue-700' : 'text-rose-700'}>
+                          {g.debitCount} Dr ({formatINR(g.totalDebit)})
+                        </span>
+                        <br />
+                        <span className="text-emerald-700">
+                          {g.creditCount} Cr ({formatINR(g.totalCredit)})
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-500">Calculated Balance</div>
+                      <div className="mt-1 font-mono text-xs font-bold text-slate-900">
+                        {formatSignedDr(g.calculatedSignedDr)}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] text-slate-500">New / Scanned Balance</div>
+                      <div className="mt-0.5 flex items-center gap-1">
+                        <input
+                          type="number"
+                          value={
+                            g.statementSignedDr !== null
+                              ? Math.abs(Math.round(g.statementSignedDr))
+                              : Math.abs(Math.round(g.calculatedSignedDr))
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === '') {
+                              setGroupOverrides((prev) => ({
+                                ...prev,
+                                [g.groupKey]: { ...prev[g.groupKey], statementSignedDr: null },
+                              }));
+                              return;
+                            }
+                            const mag = Math.abs(Number(raw));
+                            const sign = scannedSigned < 0 ? -1 : 1;
+                            setGroupOverrides((prev) => ({
+                              ...prev,
+                              [g.groupKey]: {
+                                ...prev[g.groupKey],
+                                statementSignedDr: mag * sign,
+                              },
+                            }));
+                          }}
+                          className="h-7 w-24 rounded border border-slate-200 px-1.5 font-mono text-xs font-bold text-blue-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGroupOverrides((prev) => ({
+                              ...prev,
+                              [g.groupKey]: {
+                                ...prev[g.groupKey],
+                                statementSignedDr: -scannedSigned,
+                              },
+                            }));
+                          }}
+                          title="Click to toggle Dr / Cr sign"
+                          className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                            scannedSigned >= 0
+                              ? g.bucket === 'bucket1'
+                                ? 'border-blue-300 bg-blue-50 text-blue-800'
+                                : 'border-rose-300 bg-rose-50 text-rose-800'
+                              : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                          }`}
+                        >
+                          {scannedSigned >= 0 ? 'Dr' : 'Cr'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* STEP 2: Explicit Balance Action Prompt (Add vs Minus vs Update/Replace) */}
+                  {matchedAcc && addOutcome && minusOutcome && replaceOutcome && (
+                    <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <span>
+                            Current Balance in App (<strong>{matchedAcc.name}</strong>):{' '}
+                            <strong className="font-mono text-slate-900">
+                              {addOutcome.currentDisplay}
+                            </strong>
+                          </span>
+                          <span className="text-slate-300">|</span>
+                          <span>
+                            New / Scanned Amount:{' '}
+                            <strong className="font-mono text-blue-800">
+                              {formatINR(scannedAmountAbs)}
+                            </strong>
+                          </span>
+                        </div>
+                        {g.balanceAction === null && (
+                          <span className="rounded-md bg-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-950">
+                            Action Required
+                          </span>
+                        )}
+                      </div>
+
+                      {g.bucket === 'bucket1' && replaceOutcome.resultingRaw > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] text-rose-900">
+                          <span>
+                            ⚠️ <strong>Asset Sign Guard:</strong> &quot;{matchedAcc.name}&quot; ek Portal/Wallet/Cash Asset hai, par Replace se ye{' '}
+                            <strong>{formatINR(scannedAmountAbs)} Cr. (Red)</strong> ho jayega. Agar ye dukan ka jama balance hai to Blue Asset Dr. (Make Green Debit) rakhein:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              learnGreenDebitAccounts([matchedAcc]);
+                              setGroupOverrides((prev) => ({
+                                ...prev,
+                                [g.groupKey]: {
+                                  ...prev[g.groupKey],
+                                  statementSignedDr: Math.abs(scannedSigned),
+                                },
+                              }));
+                            }}
+                            className="rounded-lg bg-blue-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-800 shrink-0"
+                          >
+                            🔵 Make Green Debit (Dr. +{formatINR(scannedAmountAbs)})
+                          </button>
+                        </div>
+                      )}
+
+                      <p className="text-xs font-bold text-slate-900">
+                        क्या {formatINR(scannedAmountAbs)} Add (+) करना है, Minus (−) करना है, या{' '}
+                        {addOutcome.currentDisplay} को {formatINR(scannedAmountAbs)} से Update / Replace करना है?
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGroupOverrides((prev) => ({
+                              ...prev,
+                              [g.groupKey]: {
+                                ...prev[g.groupKey],
+                                matchConfirmed: true,
+                                balanceAction: 'add',
+                              },
+                            }))
+                          }
+                          className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                            g.balanceAction === 'add'
+                              ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
+                              : 'border-blue-300 bg-white text-slate-900 hover:bg-blue-50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-bold">
+                            <Plus className="h-3.5 w-3.5" />
+                            DEBIT / Add (+{formatINR(scannedAmountAbs)})
+                          </div>
+                          <div
+                            className={`mt-1 font-mono text-[11px] ${
+                              g.balanceAction === 'add' ? 'text-blue-100' : 'text-slate-500'
+                            }`}
+                          >
+                            Result: {addOutcome.resultingDisplay}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGroupOverrides((prev) => ({
+                              ...prev,
+                              [g.groupKey]: {
+                                ...prev[g.groupKey],
+                                matchConfirmed: true,
+                                balanceAction: 'minus',
+                              },
+                            }))
+                          }
+                          className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                            g.balanceAction === 'minus'
+                              ? 'border-rose-700 bg-rose-700 text-white shadow-xs'
+                              : 'border-rose-300 bg-white text-slate-900 hover:bg-rose-50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-bold">
+                            <Minus className="h-3.5 w-3.5" />
+                            Minus (−{formatINR(scannedAmountAbs)})
+                          </div>
+                          <div
+                            className={`mt-1 font-mono text-[11px] ${
+                              g.balanceAction === 'minus' ? 'text-rose-100' : 'text-slate-500'
+                            }`}
+                          >
+                            Result: {minusOutcome.resultingDisplay}
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGroupOverrides((prev) => ({
+                              ...prev,
+                              [g.groupKey]: {
+                                ...prev[g.groupKey],
+                                matchConfirmed: true,
+                                balanceAction: 'replace',
+                              },
+                            }))
+                          }
+                          className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                            g.balanceAction === 'replace'
+                              ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
+                              : 'border-blue-300 bg-white text-slate-900 hover:bg-blue-50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-bold">
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            Update / Replace to {formatINR(scannedAmountAbs)}
+                          </div>
+                          <div
+                            className={`mt-1 font-mono text-[11px] ${
+                              g.balanceAction === 'replace' ? 'text-blue-100' : 'text-slate-500'
+                            }`}
+                          >
+                            Diff: {formatINR(replaceOutcome.diffDisplayAmount)} →{' '}
+                            {replaceOutcome.resultingDisplay}
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Paginated Editable Extracted Rows Table */}
+      {rows.length > 0 && (
+        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 bg-slate-50/70">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Extracted Transactions ({rows.filter((r) => r.selected).length} selected of {rows.length}) · Math Proof: {mathValidCount} Verified
+                {mathWarnCount > 0 ? `, ${mathWarnCount} Check Needed` : ''}
+              </h3>
+              <p className="text-xs text-slate-500">
+                Noise rows (Opening/Closing/Page Total/B/F/C/F) automatically filtered. Same-date real entries preserved.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {groups.length > 1 && (
+                <select
+                  value={partyFilter}
+                  onChange={(e) => {
+                    setPartyFilter(e.target.value);
+                    setTablePage(1);
+                  }}
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium"
+                >
+                  <option value="all">All Parties ({groups.length})</option>
+                  {groups.map((g) => (
+                    <option key={g.groupKey} value={g.groupKey}>
+                      {g.partyName} ({g.rows.length})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <input
+                type="text"
+                value={tableSearch}
+                onChange={(e) => {
+                  setTableSearch(e.target.value);
+                  setTablePage(1);
+                }}
+                placeholder="Search rows..."
+                className="h-9 w-40 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+              />
+
+              <button
+                type="button"
+                onClick={handleAddManualRow}
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Row
+              </button>
+
+              <button
+                type="button"
+                onClick={resetExtractionState}
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto max-h-[440px]">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 border-b border-slate-200 bg-slate-100 font-semibold text-slate-700 z-10">
+                <tr>
+                  <th className="px-3 py-2.5 w-8">Use</th>
+                  <th className="px-3 py-2.5">Pg</th>
+                  <th className="px-3 py-2.5">Date</th>
+                  <th className="px-3 py-2.5">Party / Account</th>
+                  <th className="px-3 py-2.5">Particulars</th>
+                  <th className="px-3 py-2.5 text-right">Debit (Diya)</th>
+                  <th className="px-3 py-2.5 text-right">Credit (Mila)</th>
+                  <th className="px-3 py-2.5 text-right">Stmt Bal</th>
+                  <th className="px-3 py-2.5">Math Proof</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {paginatedRows.map((r) => {
+                  const realIdx = rows.findIndex((x) => x.id === r.id);
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-50">
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          checked={r.selected}
+                          onChange={(e) => {
+                            if (realIdx < 0) return;
+                            const next = [...rows];
+                            next[realIdx] = { ...r, selected: e.target.checked };
+                            setRows(next);
+                          }}
+                        />
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-slate-400">
+                        {r.pageNumber || '-'}
+                      </td>
+                      <td className="px-3 py-2 font-mono whitespace-nowrap">
+                        <input
+                          type="text"
+                          value={r.date}
+                          onChange={(e) => {
+                            if (realIdx < 0) return;
+                            const next = [...rows];
+                            next[realIdx] = { ...r, date: e.target.value };
+                            setRows(next);
+                          }}
+                          className="w-24 rounded border border-slate-200 px-1.5 py-1"
+                        />
+                      </td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="text"
+                          value={r.partyName || ''}
+                          placeholder="Auto"
+                          onChange={(e) => {
+                            if (realIdx < 0) return;
+                            const next = [...rows];
+                            next[realIdx] = { ...r, partyName: e.target.value };
+                            setRows(next);
+                          }}
+                          className="w-28 rounded border border-slate-200 px-1.5 py-1 font-medium"
+                        />
+                      </td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="text"
+                          value={r.particulars}
+                          onChange={(e) => {
+                            if (realIdx < 0) return;
+                            const next = [...rows];
+                            next[realIdx] = { ...r, particulars: e.target.value };
+                            setRows(next);
+                          }}
+                          className="w-full min-w-[180px] rounded border border-slate-200 px-2 py-1"
+                        />
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono">
+                        <input
+                          type="number"
+                          value={r.debit}
+                          onChange={(e) => {
+                            if (realIdx < 0) return;
+                            const next = [...rows];
+                            next[realIdx] = { ...r, debit: Number(e.target.value || 0) };
+                            setRows(verifyMathRunningBalances(next));
+                          }}
+                          className="w-24 rounded border border-slate-200 px-1.5 py-1 text-right text-rose-700 font-semibold"
+                        />
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono">
+                        <input
+                          type="number"
+                          value={r.credit}
+                          onChange={(e) => {
+                            if (realIdx < 0) return;
+                            const next = [...rows];
+                            next[realIdx] = { ...r, credit: Number(e.target.value || 0) };
+                            setRows(verifyMathRunningBalances(next));
+                          }}
+                          className="w-24 rounded border border-slate-200 px-1.5 py-1 text-right text-emerald-700 font-semibold"
+                        />
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                        {r.balance !== null
+                          ? `${formatINR(Math.abs(r.balance))} ${r.balanceSide || ''}`
+                          : '-'}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {r.mathValid === true ? (
+                          <span className="text-emerald-700 font-medium">✓ Verified</span>
+                        ) : r.mathValid === false ? (
+                          <span className="text-amber-700 font-medium">{r.mathNote}</span>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination + Bottom Action Bar */}
+          <div className="border-t border-slate-200 bg-slate-50 p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                disabled={safeTablePage <= 1}
+                onClick={() => setTablePage((p) => Math.max(1, p - 1))}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 font-medium text-slate-700 disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Prev
+              </button>
+              <span className="font-mono text-slate-600">
+                Page {safeTablePage} / {totalTablePages} ({filteredRows.length} rows)
+              </span>
+              <button
+                type="button"
+                disabled={safeTablePage >= totalTablePages}
+                onClick={() => setTablePage((p) => Math.min(totalTablePages, p + 1))}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 font-medium text-slate-700 disabled:opacity-40"
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-medium text-slate-600">Quick Closing ₹:</span>
+                <input
+                  type="number"
+                  value={detectedClosingInput}
+                  onChange={(e) => setDetectedClosingInput(e.target.value)}
+                  placeholder="Closing ₹"
+                  className="h-9 w-28 rounded-lg border border-slate-300 bg-white px-2 font-mono text-xs font-bold"
+                />
+                <button
+                  type="button"
+                  onClick={handleOption1Apply}
+                  disabled={importing}
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                >
+                  Set Closing Only
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setConfirmSaveModalOpen(true)}
+                disabled={importing || groups.every((g) => g.rows.length === 0)}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+              >
+                <FileUp className="h-4 w-4" />
+                Review &amp; Save to Supabase ({rows.filter((r) => r.selected).length} Rows)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Live Camera Capture Modal */}
+      {cameraOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 backdrop-blur-xs p-3 sm:p-6">
+          <div className="flex max-h-[92vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Live Register &amp; Khatabook Camera Capture
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Capture 1 or multiple Hindi/English register pages, then scan with Gemini AI
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeLiveCamera}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-auto p-4 space-y-4">
+              {cameraError ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-3">
+                  <p className="font-semibold">{cameraError}</p>
+                  <input
+                    ref={nativeCameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    multiple
+                    onChange={async (e) => {
+                      closeLiveCamera();
+                      await handleBatchPhotosUpload(e);
+                    }}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => nativeCameraInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    <Camera className="h-4 w-4" />
+                    Open Device Camera / Photo Picker
+                  </button>
+                </div>
+              ) : (
+                <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-black">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full max-h-[340px] object-contain"
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {!cameraError && (
+                    <button
+                      type="button"
+                      onClick={captureCameraFrame}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-blue-700 px-5 py-2 text-xs font-bold text-white hover:bg-blue-800"
+                    >
+                      <Camera className="h-4 w-4" />
+                      Capture Page ({cameraPhotos.length})
+                    </button>
+                  )}
+
+                  <input
+                    ref={nativeCameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    multiple
+                    onChange={async (e) => {
+                      closeLiveCamera();
+                      await handleBatchPhotosUpload(e);
+                    }}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => nativeCameraInputRef.current?.click()}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Phone Camera File
+                  </button>
+                </div>
+
+                {cameraPhotos.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleScanCameraPhotos}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                  >
+                    <ScanLine className="h-4 w-4" />
+                    Scan {cameraPhotos.length} Captured Page(s)
+                  </button>
+                )}
+              </div>
+
+              {cameraPhotos.length > 0 && (
+                <div className="flex gap-2.5 overflow-x-auto pt-1">
+                  {cameraPhotos.map((p, idx) => (
+                    <div key={p.id} className="relative shrink-0">
+                      <img
+                        src={p.dataUrl}
+                        alt={`Capture ${idx + 1}`}
+                        className="h-24 w-20 rounded-lg border border-slate-200 object-cover"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCameraPhotos((prev) => prev.filter((x) => x.id !== p.id))
+                        }
+                        className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-white"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Final "क्या यह सही है? (Kya ye sahi hai?)" Pre-Save Confirmation Modal */}
+      {confirmSaveModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-6">
+          <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-amber-50/70 px-6 py-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  क्या यह सही है? (Kya ye sahi hai?) — Final Save Confirmation
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Review matched Hindi/English accounts, Add / Minus / Update-Replace choice, and resulting balances before saving to Supabase.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmSaveModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-auto p-5 space-y-4">
+              {unresolvedGroups.length > 0 && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
+                  <div>
+                    <p className="font-bold">
+                      {unresolvedGroups.length} account(s) still require your confirmation before saving:
+                    </p>
+                    <p className="mt-0.5">
+                      Please confirm &quot;क्या यह [Name] खाता है?&quot; and select Add (+), Minus (−), or Update / Replace below.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-100 font-semibold text-slate-700">
+                    <tr>
+                      <th className="px-3 py-2.5">Scanned → Account</th>
+                      <th className="px-3 py-2.5 text-center">Entries</th>
+                      <th className="px-3 py-2.5 text-right">Current in App</th>
+                      <th className="px-3 py-2.5 text-right">Scanned Amt</th>
+                      <th className="px-3 py-2.5">Chosen Action</th>
+                      <th className="px-3 py-2.5 text-right">Resulting New Bal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {groups.map((g) => {
+                      const selectedAccs = g.selectedAccountIds
+                        .map((id) => accounts.find((a) => a.id === id))
+                        .filter((a): a is ShopAccount => Boolean(a));
+                      const matchedAcc = selectedAccs[0] || null;
+                      const scannedSigned =
+                        g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
+                      const rawAbs = Math.abs(Math.round(scannedSigned));
+                      const perAccountAbs =
+                        selectedAccs.length > 1 && g.multiAccountSplitMode === 'split'
+                          ? Math.round(rawAbs / selectedAccs.length)
+                          : rawAbs;
+                      const perAccountSigned =
+                        scannedSigned < 0 ? -perAccountAbs : perAccountAbs;
+                      const outcome = matchedAcc
+                        ? computeBalanceActionOutcome({
+                            account: matchedAcc,
+                            scannedAmountAbs: perAccountAbs,
+                            scannedSignedDr: perAccountSigned,
+                            action: g.balanceAction,
+                          })
+                        : null;
+
+                      return (
+                        <tr key={g.groupKey}>
+                          <td className="px-3 py-2.5">
+                            <div className="font-bold text-slate-900">
+                              {g.partyName} →{' '}
+                              {selectedAccs.length > 1
+                                ? selectedAccs.map((a) => a.name).join(' + ')
+                                : matchedAcc
+                                ? matchedAcc.name
+                                : `${g.partyName} (New)`}
+                            </div>
+                            {g.learnedGreenDebitReason && (
+                              <div className="mt-0.5 inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                                <Sparkles className="h-2.5 w-2.5" />
+                                Auto Green Debit Rule
+                              </div>
+                            )}
+                            {selectedAccs.length > 1 && (
+                              <div className="text-[10px] font-semibold text-blue-700 mt-0.5">
+                                {selectedAccs.length} accounts ·{' '}
+                                {g.multiAccountSplitMode === 'split'
+                                  ? `Split (${formatINR(perAccountAbs)} each)`
+                                  : `Full ${formatINR(perAccountAbs)} each`}
+                              </div>
+                            )}
+                            {!g.matchConfirmed && g.candidates.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGroupOverrides((prev) => ({
+                                    ...prev,
+                                    [g.groupKey]: {
+                                      ...prev[g.groupKey],
+                                      matchConfirmed: true,
+                                    },
+                                  }))
+                                }
+                                className="mt-1 inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-200"
+                              >
+                                Click to confirm &quot;{matchedAcc?.name}&quot;
+                              </button>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-center font-mono text-[11px]">
+                            <span
+                              className={
+                                g.bucket === 'bucket1'
+                                  ? 'text-blue-700'
+                                  : g.bucket === 'bucket3'
+                                  ? 'text-emerald-700'
+                                  : 'text-rose-700'
+                              }
+                            >
+                              {g.debitCount} Dr
+                            </span>{' '}
+                            · <span className="text-emerald-700">{g.creditCount} Cr</span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-slate-600">
+                            {outcome ? outcome.currentDisplay : '₹0 (New)'}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-900">
+                            <div>{formatINR(rawAbs)}</div>
+                            {g.bucket !== 'bucket3' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGroupOverrides((prev) => ({
+                                    ...prev,
+                                    [g.groupKey]: {
+                                      ...prev[g.groupKey],
+                                      statementSignedDr: -scannedSigned,
+                                    },
+                                  }))
+                                }
+                                title="Switch between DEBIT (Dr.) and CREDIT (Cr.)"
+                                className={`mt-1 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                  scannedSigned >= 0
+                                    ? g.bucket === 'bucket1'
+                                      ? 'border-blue-200 bg-blue-50 text-blue-800'
+                                      : 'border-rose-200 bg-rose-50 text-rose-800'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                }`}
+                              >
+                                {scannedSigned >= 0 ? 'DEBIT (Dr.)' : 'CREDIT (Cr.)'} ⇄
+                              </button>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            {matchedAcc ? (
+                              <div className="flex flex-wrap gap-1">
+                                {(
+                                  [
+                                    { id: 'add' as const, label: 'DEBIT / Add (+)' },
+                                    { id: 'minus' as const, label: 'CREDIT / Minus (−)' },
+                                    { id: 'replace' as const, label: 'Replace' },
+                                  ] as const
+                                ).map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setGroupOverrides((prev) => ({
+                                        ...prev,
+                                        [g.groupKey]: {
+                                          ...prev[g.groupKey],
+                                          matchConfirmed: true,
+                                          balanceAction: opt.id,
+                                        },
+                                      }))
+                                    }
+                                    className={`rounded-md border px-2 py-1 text-[10px] font-bold ${
+                                      g.balanceAction === opt.id
+                                        ? opt.id === 'minus'
+                                          ? 'border-emerald-700 bg-emerald-700 text-white'
+                                          : 'border-blue-700 bg-blue-700 text-white'
+                                        : opt.id === 'add' && g.learnedGreenDebitReason && g.balanceAction === null
+                                        ? 'border-blue-500 bg-blue-50 text-blue-900 ring-1 ring-blue-300'
+                                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    {opt.id === 'add' && g.learnedGreenDebitReason && g.balanceAction === null
+                                      ? `${opt.label} ★`
+                                      : opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                New Account
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold text-blue-800">
+                            {matchedAcc && outcome
+                              ? g.balanceAction
+                                ? outcome.resultingDisplay
+                                : 'Choose Action'
+                              : formatSignedDr(scannedSigned)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-200 bg-slate-50 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setConfirmSaveModalOpen(false)}
+                disabled={importing}
+                className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                ✕ Cancel / Edit
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSaveBatches}
+                disabled={importing || unresolvedGroups.length > 0}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                {importing ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Saving to Supabase...
+                  </>
+                ) : (
+                  <>
+                    <Check className="h-4 w-4" />
+                    ✓ Haan, Sahi Hai (Save to Supabase)
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const UniversalScanner: React.FC<UniversalScannerProps> = (props) => (
+  <ScannerErrorBoundary>
+    <UniversalScannerInner {...props} />
+  </ScannerErrorBoundary>
+);
