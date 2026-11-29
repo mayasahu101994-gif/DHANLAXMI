@@ -36,6 +36,7 @@ import type {
   ShopAccount,
   ShopTransaction,
   StaffMember,
+  StandaloneKhatabookEntry,
   StatementPerspective,
 } from '../types/hisab';
 import { callGeminiExtract, getStoredGeminiApiKey } from '../lib/geminiClient';
@@ -46,6 +47,7 @@ import {
   cleanPartyName,
   computeBalanceActionOutcome,
   extractDigitalKhatabookPageFromTextContent,
+  extractPartyFromParticulars,
   extractPartyHintFromFileName,
   findAccountMatchCandidates,
   formatSignedDr,
@@ -213,6 +215,9 @@ interface UniversalScannerProps {
   onBatchImportAccounts: (
     batches: AccountImportBatch[]
   ) => Promise<{ accountsCreated: number; accountsUpdated: number; transactionsSaved: number }>;
+  onSaveToKhatabookVault?: (
+    entries: Array<Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>>
+  ) => Promise<number>;
   onOpenPrefilledNewAccount?: (draft: {
     name: string;
     category: string;
@@ -247,6 +252,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   onOpenApiKeyModal,
   onImportOption1SetBalance,
   onBatchImportAccounts,
+  onSaveToKhatabookVault,
   onOpenPrefilledNewAccount,
 }) => {
   const [scannerMode, setScannerMode] = useState<'universal' | 'khatabook'>(initialMode);
@@ -486,10 +492,16 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       closingSigned: number | null;
       openingRawSide?: 'Dr' | 'Cr' | null;
       closingRawSide?: 'Dr' | 'Cr' | null;
-    }
+    },
+    fileFallbackHint?: string | null
   ) => {
-    const cleanHint = cleanPartyName(payload.accountHint);
-    if (cleanHint) accHints.push(cleanHint);
+    let cleanHint = cleanPartyName(payload.accountHint);
+    if (!cleanHint && Array.isArray(payload.partySummaries) && payload.partySummaries.length === 1) {
+      cleanHint = cleanPartyName(payload.partySummaries[0]?.partyName);
+    }
+    if (cleanHint && !accHints.includes(cleanHint)) {
+      accHints.push(cleanHint);
+    }
     if (payload.reportType) repTypes.push(String(payload.reportType));
 
     if (
@@ -531,7 +543,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       }
     }
 
-    const fallbackParty = cleanHint || (accHints.length > 0 ? accHints[0] : '');
+    const fallbackParty = cleanHint || accHints[0] || cleanPartyName(fileFallbackHint || '') || '';
     const rawRows = Array.isArray(payload.rows) ? payload.rows : [];
 
     for (let rIdx = 0; rIdx < rawRows.length; rIdx++) {
@@ -548,10 +560,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           : null;
       const balSide = parseBalanceSide(r.balanceSide);
 
+      const extractedFromRow = cleanPartyName(r.partyName) || extractPartyFromParticulars(particulars);
       const rowParty =
         payload.reportType === 'single_customer'
-          ? fallbackParty || cleanPartyName(r.partyName)
-          : cleanPartyName(r.partyName) || fallbackParty;
+          ? fallbackParty || extractedFromRow
+          : extractedFromRow || fallbackParty;
 
       collectedRows.push({
         id: `pg${pageNumber}_r${rIdx}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -566,6 +579,29 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         selected: true,
         pageNumber,
       });
+    }
+  };
+
+  const backfillMissingPartyNames = (
+    collectedRows: ParsedScannerRow[],
+    docHints: string[],
+    fallbackFileHint?: string | null
+  ) => {
+    const firstValidRowParty =
+      collectedRows.map((r) => cleanPartyName(r.partyName)).find(Boolean) || '';
+    const bestFallback =
+      cleanPartyName(docHints[0]) ||
+      firstValidRowParty ||
+      cleanPartyName(fallbackFileHint || '') ||
+      '';
+    for (let i = 0; i < collectedRows.length; i++) {
+      if (!cleanPartyName(collectedRows[i].partyName)) {
+        const inferred =
+          extractPartyFromParticulars(collectedRows[i].particulars) || bestFallback;
+        if (inferred) {
+          collectedRows[i] = { ...collectedRows[i], partyName: inferred };
+        }
+      }
     }
   };
 
@@ -599,7 +635,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
       const fileNamePartyHint = extractPartyHintFromFileName(file.name);
       const allExtracted: ParsedScannerRow[] = [];
-      const hints: string[] = fileNamePartyHint ? [fileNamePartyHint] : [];
+      const hints: string[] = [];
       const repTypes: string[] = [];
       const summaryAcc: Record<string, PartySummaryEntry> = {};
       const stateMeta: {
@@ -761,7 +797,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                   repTypes,
                   allExtracted,
                   summaryAcc,
-                  stateMeta
+                  stateMeta,
+                  fileNamePartyHint
                 );
               }
             } catch (pageErr) {
@@ -772,10 +809,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               }
             } finally {
               doneCount++;
+              backfillMissingPartyNames(allExtracted, hints, fileNamePartyHint);
+              const finalHints =
+                hints.length > 0 ? [...hints] : fileNamePartyHint ? [fileNamePartyHint] : [];
               // Update UI immediately as EACH page finishes so progress never hangs at 0%
               setThumbnails([...thumbAcc]);
               setRows(verifyMathRunningBalances([...allExtracted]));
-              setPageAccountHints([...hints]);
+              setPageAccountHints(finalHints);
               setPageReportTypes([...repTypes]);
               setPartySummaryMap({ ...summaryAcc });
               setFirstPageOpeningSignedDr(stateMeta.openingSigned);
@@ -795,6 +835,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         );
 
         await new Promise((r) => setTimeout(r, 20));
+      }
+
+      if (hints.length === 0 && fileNamePartyHint) {
+        hints.push(fileNamePartyHint);
+        setPageAccountHints([...hints]);
       }
 
       if (stateMeta.closingSigned !== null) {
@@ -930,7 +975,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             repTypes,
             existingRows,
             summaryAcc,
-            stateMeta
+            stateMeta,
+            extractPartyHintFromFileName(img.label)
           );
         } catch (photoErr) {
           if (cancelScanRef.current || (photoErr instanceof Error && photoErr.name === 'AbortError')) {
@@ -942,6 +988,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           }
         } finally {
           doneCount++;
+          backfillMissingPartyNames(existingRows, hints, extractPartyHintFromFileName(img.label));
           if (thumbAcc.length > 0) {
             setThumbnails([...thumbAcc]);
           }
@@ -1101,15 +1148,15 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         };
 
         const dateVal = normalizeDateStr(String(findVal(['date', 'txn date', 'value date', 'time']) || ''));
-        const partyRaw =
-          cleanPartyName(String(findVal(['party', 'customer', 'client', 'account name']) || '')) ||
-          filePartyHint ||
-          '';
         const partVal = String(
           findVal(['particular', 'narration', 'description', 'remark', 'note', 'detail']) ||
-            partyRaw ||
             'Imported Row'
         );
+        const partyRaw =
+          cleanPartyName(String(findVal(['party', 'customer', 'client', 'account name', 'name']) || '')) ||
+          extractPartyFromParticulars(partVal) ||
+          filePartyHint ||
+          '';
         const debitRaw = Math.abs(
           parseNumericAmount(findVal(['debit', 'withdrawal', 'dr', 'you gave', 'diya']))
         );
@@ -1127,7 +1174,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           id: `xls_${idx}_${Date.now()}`,
           date: dateVal,
           partyName: partyRaw,
-          particulars: partVal,
+          particulars: partVal === 'Imported Row' && partyRaw ? partyRaw : partVal,
           debit: debitRaw,
           credit: creditRaw,
           balance: balVal,
@@ -1140,6 +1187,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       if (hints.length === 0 && filePartyHint) {
         hints.push(filePartyHint);
       }
+      backfillMissingPartyNames(mapped, hints, filePartyHint);
 
       const verified = verifyMathRunningBalances(mapped);
       setRows(verified);
@@ -1332,6 +1380,73 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       setFeedback({
         type: 'err',
         msg: err instanceof Error ? err.message : 'Supabase import failed',
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleSaveGroupsToKhatabookVault = async () => {
+    if (!onSaveToKhatabookVault || groups.length === 0) return;
+    setImporting(true);
+    setFeedback(null);
+    try {
+      const entriesToSave: Array<Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>> = [];
+      for (const g of groups) {
+        const resolvedGroupParty =
+          cleanPartyName(g.partyName) || cleanPartyName(pageAccountHints[0]) || 'Customer Ledger';
+        if (g.rows.length > 0) {
+          for (const r of g.rows) {
+            if (!r.selected) continue;
+            const amt = r.debit > 0 ? r.debit : r.credit;
+            if (!amt || amt <= 0) continue;
+            const rowParty =
+              cleanPartyName(r.partyName) ||
+              extractPartyFromParticulars(r.particulars) ||
+              resolvedGroupParty;
+            entriesToSave.push({
+              partyName: rowParty,
+              amount: Math.abs(Math.round(amt)),
+              direction: r.debit > 0 ? 'diya' : 'mila',
+              date: r.date || new Date().toISOString().slice(0, 10),
+              note: r.particulars || `[Scanned Khatabook] ${rowParty}`,
+              staff,
+              pushedToMain: null,
+            });
+          }
+        } else {
+          const signed = g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
+          const absAmt = Math.abs(Math.round(signed));
+          if (absAmt > 0) {
+            entriesToSave.push({
+              partyName: resolvedGroupParty,
+              amount: absAmt,
+              direction: signed >= 0 ? 'diya' : 'mila',
+              date: new Date().toISOString().slice(0, 10),
+              note: '[Scanned Khatabook Summary]',
+              staff,
+              pushedToMain: null,
+            });
+          }
+        }
+      }
+
+      if (entriesToSave.length === 0) {
+        setFeedback({ type: 'err', msg: 'Khatabook Vault में सेव करने के लिए कोई valid राशि नहीं मिली।' });
+        return;
+      }
+
+      const savedCount = await onSaveToKhatabookVault(entriesToSave);
+      setConfirmSaveModalOpen(false);
+      resetExtractionState(false);
+      setFeedback({
+        type: 'ok',
+        msg: `📒 ${savedCount} Khatabook entry(s) cleanly saved to Khatabook View-Only Section with extracted party names (0 automatic impact on main balances).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Failed to save to Khatabook View-Only Vault',
       });
     } finally {
       setImporting(false);
@@ -1716,21 +1831,34 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setConfirmSaveModalOpen(true)}
-              disabled={importing || groups.every((g) => g.rows.length === 0)}
-              className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold text-white disabled:opacity-60 ${
-                unresolvedGroups.length > 0
-                  ? 'bg-amber-600 hover:bg-amber-700'
-                  : 'bg-emerald-700 hover:bg-emerald-800'
-              }`}
-            >
-              <BookOpenCheck className="h-4 w-4" />
-              {unresolvedGroups.length > 0
-                ? `Review ${unresolvedGroups.length} Pending Choice(s) & Save`
-                : `Review & Save ${groups.length} Account(s) to Supabase`}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onSaveToKhatabookVault && (
+                <button
+                  type="button"
+                  onClick={handleSaveGroupsToKhatabookVault}
+                  disabled={importing || groups.every((g) => g.rows.length === 0)}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                >
+                  📒 Save to Khatabook (View-Only)
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setConfirmSaveModalOpen(true)}
+                disabled={importing || groups.every((g) => g.rows.length === 0)}
+                className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold text-white disabled:opacity-60 ${
+                  unresolvedGroups.length > 0
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-emerald-700 hover:bg-emerald-800'
+                }`}
+              >
+                <BookOpenCheck className="h-4 w-4" />
+                {unresolvedGroups.length > 0
+                  ? `Review ${unresolvedGroups.length} Pending Choice(s) & Save`
+                  : `Review & Save ${groups.length} Account(s) to Supabase`}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4">
@@ -1738,6 +1866,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               const matchedAcc = g.matchedAccountId
                 ? accounts.find((a) => a.id === g.matchedAccountId) || null
                 : null;
+              const isUnclearParty =
+                !g.partyName.trim() ||
+                /^(general party|customer ledger|shop account|unnamed|party|customer)$/i.test(
+                  g.partyName.trim()
+                );
               const scannedSigned =
                 g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
               const scannedAmountAbs = Math.abs(Math.round(scannedSigned));
@@ -1780,23 +1913,60 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                       : 'border-rose-200 bg-rose-50/15'
                   }`}
                 >
-                  {/* Card Header: Extracted Name + Bilingual Hint + Match Status */}
+                  {/* Card Header: Extracted Name + Quick Pick + Match Status */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
                       <span className="text-[11px] font-semibold text-slate-500">
-                        Scanned Name:
+                        Party / Customer Name:
                       </span>
                       <input
                         type="text"
                         value={g.partyName}
+                        placeholder="Type customer / party name..."
                         onChange={(e) =>
                           setGroupOverrides((prev) => ({
                             ...prev,
                             [g.groupKey]: { ...prev[g.groupKey], partyName: e.target.value },
                           }))
                         }
-                        className="h-9 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-bold text-slate-900"
+                        className={`h-9 min-w-[180px] rounded-lg border px-2.5 text-sm font-bold text-slate-900 ${
+                          isUnclearParty
+                            ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-200'
+                            : 'border-slate-300 bg-white'
+                        }`}
                       />
+                      <select
+                        value=""
+                        aria-label="Pick Existing Account"
+                        onChange={(e) => {
+                          const acc = accounts.find((a) => a.id === e.target.value);
+                          if (!acc) return;
+                          setGroupOverrides((prev) => ({
+                            ...prev,
+                            [g.groupKey]: {
+                              ...prev[g.groupKey],
+                              partyName: acc.name,
+                              matchedAccountId: acc.id,
+                              selectedAccountIds: [acc.id],
+                              matchConfirmed: true,
+                              balanceAction: null,
+                            },
+                          }));
+                        }}
+                        className="h-9 max-w-[190px] rounded-lg border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700"
+                      >
+                        <option value="">Pick Existing Account...</option>
+                        {accounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({a.category})
+                          </option>
+                        ))}
+                      </select>
+                      {isUnclearParty && (
+                        <span className="rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                          ⚠️ नाम स्पष्ट करें या Account चुनें
+                        </span>
+                      )}
                       {g.englishNameHint && g.englishNameHint.toLowerCase() !== g.partyName.toLowerCase() && (
                         <span className="rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
                           Roman: {g.englishNameHint}
@@ -2650,14 +2820,18 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                         <input
                           type="text"
                           value={r.partyName || ''}
-                          placeholder="Auto"
+                          placeholder="Type party..."
                           onChange={(e) => {
                             if (realIdx < 0) return;
                             const next = [...rows];
                             next[realIdx] = { ...r, partyName: e.target.value };
                             setRows(next);
                           }}
-                          className="w-28 rounded border border-slate-200 px-1.5 py-1 font-medium"
+                          className={`w-32 rounded border px-1.5 py-1 font-medium ${
+                            !r.partyName?.trim()
+                              ? 'border-amber-400 bg-amber-50'
+                              : 'border-slate-200 bg-white'
+                          }`}
                         />
                       </td>
                       <td className="px-3 py-2">
@@ -3141,6 +3315,16 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               >
                 ✕ Cancel / Edit
               </button>
+              {onSaveToKhatabookVault && (
+                <button
+                  type="button"
+                  onClick={handleSaveGroupsToKhatabookVault}
+                  disabled={importing}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-indigo-300 bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  📒 Save to Khatabook (View-Only)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleConfirmSaveBatches}

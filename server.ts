@@ -639,8 +639,9 @@ Existing Shop Accounts (for reference only — keep extracted party/account name
 ${accList || '(none)'}
 
 CRITICAL RULES:
-1. BILINGUAL HINDI + ENGLISH EXTRACTION:
+1. BILINGUAL HINDI + ENGLISH EXTRACTION + MANDATORY PARTY NAME:
    - Read handwritten or printed Hindi (Devanagari e.g. "माया विश्वकर्मा", "माया", "सूरज", "गल्ला", "नकद", "उधारी") AND English/Hinglish accurately.
+   - ALWAYS check the top/header/title/customer-phone block for the customer or account name and put it in "accountHint". Never leave "accountHint" or "partyName" empty if any party/customer/account name is visible anywhere on the page header or row text!
    - Keep each item/customer name faithful in "partyName" / "accountHint".
 2. HANDWRITTEN REGISTER / PORTAL / CARD / CASH LINE SPLITTING (CRITICAL):
    - Extract EVERY individual account, portal, bank, cash line, or credit card sub-item as its OWN separate row with its OWN "partyName":

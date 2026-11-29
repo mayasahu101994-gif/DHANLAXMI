@@ -2142,6 +2142,44 @@ export default function App() {
     }
   };
 
+  const handleBatchSaveToKhatabookVault = async (
+    drafts: Array<Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>>
+  ): Promise<number> => {
+    if (!drafts.length) return 0;
+    const nowIso = new Date().toISOString();
+    const createdBatch: StandaloneKhatabookEntry[] = drafts.map((draft, idx) => ({
+      ...draft,
+      partyName: draft.partyName.trim() || 'Khatabook Party',
+      id: `KB-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+      createdAt: nowIso,
+    }));
+
+    setStandaloneKhatabookEntries((prev) => {
+      const merged = [...createdBatch, ...prev];
+      saveLocalKhatabookEntries(merged);
+      return merged;
+    });
+
+    let synced = 0;
+    for (const item of createdBatch) {
+      try {
+        const saved = await upsertKhatabookEntryToSupabase(item);
+        synced++;
+        setStandaloneKhatabookEntries((prev) => {
+          const updated = prev.map((e) => (e.id === saved.id ? saved : e));
+          saveLocalKhatabookEntries(updated);
+          return updated;
+        });
+      } catch {
+        // Keep local entry even if offline
+      }
+    }
+    showToast(
+      `📒 ${createdBatch.length} Khatabook entry saved (${synced} synced) — Main Hisab me 0 auto impact.`
+    );
+    return createdBatch.length;
+  };
+
   const handleDeleteStandaloneKhatabookEntry = async (entry: StandaloneKhatabookEntry) => {
     setStandaloneKhatabookEntries((prev) => {
       const next = prev.filter((e) => e.id !== entry.id);
@@ -3717,6 +3755,7 @@ Period: ${dateRange.label} | Staff: ${staff}
               onImportOption2AppendRows={handleImportOption2}
               onKhatabookMigrate={handleKhatabookMigrate}
               onBatchImportAccounts={handleBatchImportAccounts}
+              onSaveToKhatabookVault={handleBatchSaveToKhatabookVault}
               onOpenPrefilledNewAccount={(draft) => {
                 setPrefillNewAccount({ ...draft, nonce: Date.now() });
                 navigateToTab('accounts', { accountsSub: 'buckets' });

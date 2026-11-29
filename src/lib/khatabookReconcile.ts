@@ -49,19 +49,49 @@ const GENERIC_HINT_WORDS = new Set([
   'na',
   'n/a',
   'none',
+  'nil',
   'statement',
   'customer',
   'party',
   'ledger',
   'account',
   'khatabook',
+  'okcredit',
+  'vyapar',
   'rojmel',
   'daybook',
   'entries',
   'entry',
   'report',
+  'summary',
+  'total',
+  'grand total',
+  'sub total',
+  'subtotal',
+  'page total',
+  'opening balance',
+  'closing balance',
+  'net balance',
   'customer statement',
   'account statement',
+  'transaction history',
+  'transaction report',
+  'transaction statement',
+  'ledger statement',
+  'ledger report',
+  'you gave',
+  'you got',
+  'you will get',
+  'you will give',
+  'particulars',
+  'details',
+  'date',
+  'debit',
+  'credit',
+  'balance',
+  'general party',
+  'customer ledger',
+  'unnamed',
 ]);
 
 // Devanagari -> Roman Transliteration Engine
@@ -302,11 +332,109 @@ export function cleanPartyName(raw?: string): string {
   if (!raw) return '';
   let name = String(raw)
     .replace(/\s+/g, ' ')
-    .replace(/^(party|customer|name|account|ledger|a\/c|नाम|खाता|ग्राहक)\s*[:\-]\s*/i, '')
+    .replace(
+      /^(?:statement\s+(?:for|of)|ledger\s+(?:of|for)|khata\s+(?:of|for)|customer\s*name|party\s*name|account\s*holder(?:\s*name)?|account\s*name|party|customer|client|name|account|ledger|a\/c|ग्राहक\s*का\s*नाम|पार्टी\s*का\s*नाम|खातेदार(?:\s*का\s*नाम)?|नाम|खाता|ग्राहक|पार्टी)\s*[:\-]?\s*/i,
+      ''
+    )
     .trim();
-  name = name.replace(/\s*\((?:\+?91[\s-]?)?\d{10}\)\s*$/g, '').trim();
+  name = name
+    .replace(/\s*(?:\(|\[)?(?:mob|mo|ph|phone|mobile)?\s*[:\-]?\s*(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?:\)|\])?\s*$/gi, '')
+    .replace(/\s*\((?:\+?91[\s-]?)?\d{10}\)\s*$/g, '')
+    .replace(/\s*[-|]\s*(?:₹|rs\.?|inr)\s*[0-9,]+(?:\.[0-9]+)?\s*(?:dr|cr)?\.?$/gi, '')
+    .replace(/^[:\-–—•|]+\s*/, '')
+    .replace(/\s*[:\-–—•|]+$/, '')
+    .trim();
   if (GENERIC_HINT_WORDS.has(name.toLowerCase())) return '';
+  if (/^\d+$/.test(name)) return '';
   return name.slice(0, 80);
+}
+
+const NON_PARTY_PARTICULAR_PREFIXES = new Set([
+  'cash',
+  'upi',
+  'neft',
+  'rtgs',
+  'imps',
+  'aeps',
+  'dmt',
+  'atm',
+  'pos',
+  'bill',
+  'payment',
+  'paid',
+  'received',
+  'got',
+  'gave',
+  'diya',
+  'mila',
+  'aaya',
+  'gaya',
+  'kharch',
+  'expense',
+  'deposit',
+  'withdrawal',
+  'transfer',
+  'opening',
+  'closing',
+  'total',
+  'balance',
+  'entry',
+  'khatabook',
+  'khatabook entry',
+  'imported row',
+  'opening balance',
+  'closing balance',
+  'bank',
+  'interest',
+  'charges',
+  'fee',
+  'commission',
+  'refund',
+  'recharge',
+  'online',
+]);
+
+export function extractPartyFromParticulars(particulars?: string): string {
+  const txt = String(particulars || '').replace(/\s+/g, ' ').trim();
+  if (!txt || txt.length < 3) return '';
+
+  // 1. Explicit embedded labels inside description/remark
+  const labeled = txt.match(
+    /(?:party|customer|name|client|ग्राहक|पार्टी|नाम)\s*[:\-]\s*([A-Za-z\u0900-\u097F][A-Za-z0-9\u0900-\u097F\s.&]{1,42}?)(?=\s*(?:\||\/|-|\(|₹|\b(?:rs\.?|inr)\b|\d{10}|$))/i
+  );
+  if (labeled?.[1]) {
+    const c = cleanPartyName(labeled[1]);
+    if (c && !NON_PARTY_PARTICULAR_PREFIXES.has(c.toLowerCase())) return c;
+  }
+
+  // 2. UPI / Transfer style narration: "UPI/RAMESH KUMAR/..." or "UPI-RAMESH-..."
+  const upiMatch = txt.match(/(?:^|\b)(?:UPI|IMPS|NEFT|RTGS)\s*[/-]\s*([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F\s.]{2,36}?)(?=\s*[/-]|$)/i);
+  if (upiMatch?.[1]) {
+    const c = cleanPartyName(upiMatch[1]);
+    if (c && !NON_PARTY_PARTICULAR_PREFIXES.has(c.toLowerCase()) && !/^(dr|cr|pay|ok|sbi|hdfc|icici|axis)$/i.test(c)) {
+      return c;
+    }
+  }
+
+  // 3. "To <Name>" / "By <Name>" / "From <Name>" / "Paid to <Name>" / "Received from <Name>"
+  const prepMatch = txt.match(
+    /^(?:paid\s+to|received\s+from|sent\s+to|got\s+from|to|by|from)\s+([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F\s.&]{1,36}?)(?=\s*(?:[-–—|(/₹]|\b(?:for|via|on|rs\.?|inr)\b|\d{2,}|$))/i
+  );
+  if (prepMatch?.[1]) {
+    const c = cleanPartyName(prepMatch[1]);
+    if (c && !NON_PARTY_PARTICULAR_PREFIXES.has(c.toLowerCase())) return c;
+  }
+
+  // 4. "<Name> - <remark>" or "<Name> : <remark>"
+  const sepMatch = txt.match(/^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F\s.&]{1,32}?)\s*(?:-|–|:|\|)\s+.+$/);
+  if (sepMatch?.[1]) {
+    const c = cleanPartyName(sepMatch[1]);
+    if (c && !NON_PARTY_PARTICULAR_PREFIXES.has(c.toLowerCase()) && c.split(' ').length <= 4) {
+      return c;
+    }
+  }
+
+  return '';
 }
 
 export function normalizePartyKey(raw?: string): string {
@@ -841,11 +969,18 @@ export function extractPartyHintFromFileName(fileName: string): string | null {
   const stem = fileName
     .replace(/\.[^.]+$/, '')
     .replace(/[_-]+/g, ' ')
-    .replace(/\b(khatabook|khata|statement|ledger|report|export|passbook|rojmel|daybook|account|customer|pdf|csv|xlsx|xls|\d{4,})\b/gi, ' ')
+    .replace(/\b\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*\d{0,4}\b/gi, ' ')
+    .replace(
+      /\b(khatabook|okcredit|vyapar|khata|statement|ledger|report|export|passbook|rojmel|daybook|account|customer|party|entries|entry|history|pdf|csv|xlsx|xls|img|scan|photo|page|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\b/gi,
+      ' '
+    )
+    .replace(/\d+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   const cleaned = cleanPartyName(stem);
-  return cleaned.length >= 2 ? cleaned : null;
+  if (cleaned.length < 2) return null;
+  if (!/[A-Za-z\u0900-\u097F]{2,}/.test(cleaned)) return null;
+  return cleaned;
 }
 
 export interface PartySummaryEntry {
@@ -1256,10 +1391,18 @@ export function buildScannerAccountGroups(params: {
 
   // Multi-party mode: group rows by Hindi+English normalized party name
   const groupedMap = new Map<string, { displayName: string; rows: ParsedScannerRow[] }>();
-  const fallbackPartyName = cleanPartyName(pageAccountHints[0]) || 'General Party';
+  const summaryNames = Object.keys(partySummaryMap || {});
+  const fallbackPartyName =
+    cleanPartyName(pageAccountHints.find((h) => Boolean(cleanPartyName(h)))) ||
+    (summaryNames.length === 1 ? cleanPartyName(summaryNames[0]) : '') ||
+    '';
 
   for (const r of activeRows) {
-    const rawName = cleanPartyName(r.partyName) || fallbackPartyName;
+    const rawName =
+      cleanPartyName(r.partyName) ||
+      extractPartyFromParticulars(r.particulars) ||
+      fallbackPartyName ||
+      'Customer Ledger';
     const key = normalizePartyKey(rawName) || 'general_party';
     const existing = groupedMap.get(key);
     if (existing) {
@@ -1492,22 +1635,32 @@ export function extractDigitalKhatabookPageFromTextContent(
   let creditColX: number | null = null;
   let balColX: number | null = null;
   let partyColX: number | null = null;
+  let headerRowY: number | null = null;
 
-  for (const ln of lines.slice(0, 20)) {
+  for (const ln of lines.slice(0, 28)) {
     const lower = ln.fullText.toLowerCase();
     if (
-      (lower.includes('gave') || lower.includes('debit') || lower.includes('diya') || lower.includes('withdraw')) &&
-      (lower.includes('got') || lower.includes('credit') || lower.includes('mila') || lower.includes('deposit'))
+      (lower.includes('gave') || lower.includes('debit') || lower.includes('diya') || lower.includes('withdraw') || lower.includes('दिया')) &&
+      (lower.includes('got') || lower.includes('credit') || lower.includes('mila') || lower.includes('deposit') || lower.includes('मिला') || lower.includes('जमा'))
     ) {
+      headerRowY = ln.y;
       for (const cell of ln.items) {
         const cl = cell.text.toLowerCase();
-        if (cl.includes('gave') || cl.includes('debit') || cl.includes('diya') || cl.includes('withdraw')) {
+        if (cl.includes('gave') || cl.includes('debit') || cl.includes('diya') || cl.includes('withdraw') || cl.includes('दिया')) {
           debitColX = cell.x;
-        } else if (cl.includes('got') || cl.includes('credit') || cl.includes('mila') || cl.includes('deposit')) {
+        } else if (cl.includes('got') || cl.includes('credit') || cl.includes('mila') || cl.includes('deposit') || cl.includes('मिला') || cl.includes('जमा')) {
           creditColX = cell.x;
-        } else if (cl.includes('bal')) {
+        } else if (cl.includes('bal') || cl.includes('शेष') || cl.includes('बाकी')) {
           balColX = cell.x;
-        } else if (cl.includes('party') || cl.includes('name') || cl.includes('customer')) {
+        } else if (
+          cl.includes('party') ||
+          cl.includes('name') ||
+          cl.includes('customer') ||
+          cl.includes('client') ||
+          cl.includes('पार्टी') ||
+          cl.includes('ग्राहक') ||
+          cl.includes('नाम')
+        ) {
           partyColX = cell.x;
         }
       }
@@ -1522,21 +1675,87 @@ export function extractDigitalKhatabookPageFromTextContent(
   let closingBalance: number | null = null;
   let closingBalanceSide: 'Dr' | 'Cr' | null = null;
 
-  for (const ln of lines) {
-    const txt = ln.fullText;
-    const lower = txt.toLowerCase();
+  const isHeaderCandidateNoise = (candidate: string): boolean => {
+    const low = candidate.toLowerCase().trim();
+    if (!low || low.length < 2) return true;
+    if (GENERIC_HINT_WORDS.has(low)) return true;
+    if (/^(khatabook|okcredit|vyapar|account statement|customer statement|ledger|transaction|statement|page\s*\d+|generated\s+on|powered\s+by)/i.test(low)) {
+      return true;
+    }
+    if (/@|https?:\/\/|www\.|gstin|ifsc|micr|₹|rs\.?\s*\d/i.test(low)) return true;
+    if (/^\d{1,2}\s+[a-z]{3,9}\s+\d{2,4}/i.test(low) || /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/.test(low)) {
+      return true;
+    }
+    if (!/[A-Za-z\u0900-\u097F]{2,}/.test(candidate)) return true;
+    return false;
+  };
 
-    if (!accountHint) {
-      const mParty =
-        txt.match(/(?:statement\s+for|ledger\s+of|customer\s*name\s*[:\-]|customer\s*[:\-]|party\s*name\s*[:\-]|party\s*[:\-]|account\s*holder\s*[:\-]|name\s*[:\-]|ग्राहक\s*[:\-]|खाता\s*[:\-])\s*(.+)$/i) ||
-        txt.match(/^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F\s.]{1,40})\s*(?:\+91[\s-]?)?\d{10}$/);
-      if (mParty && mParty[1]) {
-        const candidate = cleanPartyName(mParty[1]);
-        if (candidate && !/khatabook|statement|summary|report|page\s*\d+/i.test(candidate)) {
-          accountHint = candidate;
+  const headerLines =
+    headerRowY !== null
+      ? lines.filter((ln) => ln.y > headerRowY! + 2)
+      : lines.slice(0, 18);
+
+  // Pass 1 on top/header lines: explicit labels or Name + Mobile lines
+  for (let i = 0; i < headerLines.length; i++) {
+    const txt = headerLines[i].fullText;
+    const mLabeled = txt.match(
+      /(?:statement\s+(?:for|of)|ledger\s+(?:of|for)|khata\s+(?:of|for)|customer\s*name|party\s*name|account\s*holder(?:\s*name)?|account\s*name|customer|party|client|ग्राहक(?:\s*का\s*नाम)?|पार्टी(?:\s*का\s*नाम)?|खातेदार|खाता(?:\s*नाम)?|नाम)\s*[:\-]\s*(.+)$/i
+    ) ||
+      txt.match(/(?:statement\s+(?:for|of)|ledger\s+(?:of|for))\s+([A-Za-z\u0900-\u097F].+)$/i) ||
+      txt.match(/^(?:M\/s\.?|Shri|Smt\.?|Mr\.?|Mrs\.?|श्री|श्रीमती)\s+([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F\s.&]{1,45})$/i);
+
+    if (mLabeled?.[1]) {
+      const candidate = cleanPartyName(mLabeled[1]);
+      if (!isHeaderCandidateNoise(candidate)) {
+        accountHint = candidate;
+        break;
+      }
+    }
+
+    const mPhoneInline = txt.match(
+      /^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F\s.&]{1,42}?)\s*(?:\(|\[)?(?:mob|mo|ph|phone|mobile)?\s*[:\-]?\s*(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?:\)|\])?$/i
+    );
+    if (mPhoneInline?.[1]) {
+      const candidate = cleanPartyName(mPhoneInline[1]);
+      if (!isHeaderCandidateNoise(candidate)) {
+        accountHint = candidate;
+        break;
+      }
+    }
+
+    // Check if current header line is ONLY a phone number, and previous line is the customer's name
+    if (/^(?:mob|mo|ph|phone|mobile)?\s*[:\-]?\s*(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}$/i.test(txt) && i > 0) {
+      const candidate = cleanPartyName(headerLines[i - 1].fullText);
+      if (!isHeaderCandidateNoise(candidate)) {
+        accountHint = candidate;
+        break;
+      }
+    }
+  }
+
+  // Pass 2 on top/header lines: line immediately after "Customer Statement" / "Account Statement" / "Statement"
+  if (!accountHint) {
+    for (let i = 0; i < headerLines.length - 1; i++) {
+      const low = headerLines[i].fullText.toLowerCase();
+      if (
+        low.includes('account statement') ||
+        low.includes('customer statement') ||
+        low.includes('ledger statement') ||
+        low.includes('ledger report') ||
+        low === 'statement'
+      ) {
+        const nextCand = cleanPartyName(headerLines[i + 1].fullText);
+        if (!isHeaderCandidateNoise(nextCand)) {
+          accountHint = nextCand;
+          break;
         }
       }
     }
+  }
+
+  for (const ln of lines) {
+    const txt = ln.fullText;
+    const lower = txt.toLowerCase();
 
     if (openingBalance === null && (lower.includes('opening bal') || lower.includes('op. bal') || lower.includes('previous bal') || lower.includes('पिछला बाकी'))) {
       const parsed = parseInlineAmountWithSide(txt);
@@ -1636,16 +1855,6 @@ export function extractDigitalKhatabookPageFromTextContent(
       balanceSide = numCells[numCells.length - 1].side;
     }
 
-    // Build particulars & optional partyName
-    let rowParty = accountHint;
-    if (partyColX !== null) {
-      const partyItem = textCells.find((c) => Math.abs(c.x - partyColX!) < 90);
-      if (partyItem) {
-        const cleaned = cleanPartyName(partyItem.text);
-        if (cleaned) rowParty = cleaned;
-      }
-    }
-
     const particulars =
       textCells
         .map((c) => c.text)
@@ -1655,6 +1864,22 @@ export function extractDigitalKhatabookPageFromTextContent(
         .trim() || 'Khatabook Entry';
 
     if (isNoiseSummaryRow(particulars, debit, credit)) continue;
+
+    // Build partyName from column -> row remarks/description -> header accountHint
+    let rowParty = '';
+    if (partyColX !== null) {
+      const partyItem = textCells.find((c) => Math.abs(c.x - partyColX!) < 95);
+      if (partyItem) {
+        const cleaned = cleanPartyName(partyItem.text);
+        if (cleaned) rowParty = cleaned;
+      }
+    }
+    if (!rowParty) {
+      rowParty = extractPartyFromParticulars(particulars);
+    }
+    if (!rowParty && accountHint) {
+      rowParty = accountHint;
+    }
 
     rows.push({
       date: dateParsed.date,

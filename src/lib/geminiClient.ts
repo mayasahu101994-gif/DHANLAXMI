@@ -312,6 +312,10 @@ function buildDirectExtractSystemPrompt(
     return `You are a precision Indian Hindi (Devanagari) + English/Hinglish Khatabook, Bank Statement, and Handwritten Register OCR extractor.
 Existing Shop Accounts:
 ${accList || '(none)'}
+CRITICAL PARTY NAME RULES:
+1. ALWAYS read the top/header/title/customer-phone block of the page to set "accountHint" (the customer, party, or account name, e.g. "Ramesh Kirana", "माया विश्वकर्मा", "Suraj").
+2. If it is a single-customer statement/ledger and rows don't repeat the name, copy that header customer name into EVERY row's "partyName" as well!
+3. If multiple parties/accounts appear on a page, extract each row's exact customer/party/account name from its party column, heading, or remark/description into "partyName" AND into "partySummaries[]".
 Extract rows[] with { date: "YYYY-MM-DD", partyName, particulars, debit, credit, balance, balanceSide: "Dr"|"Cr"|null, utr } plus accountHint, reportType, openingBalance, openingBalanceSide, closingBalance, closingBalanceSide, partySummaries[]. Return valid JSON only.`;
   }
   return `You are Dhanlaxmi Smart Hisab AI for an Indian CSC / E-Mitra shop.
