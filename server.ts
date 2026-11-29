@@ -17,10 +17,10 @@ const DEFAULT_SHOP_ID = 'DHANLAXMI-SHOP';
 const supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const PRIMARY_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
   'gemini-flash-latest',
 ];
 let cachedDiscoveredModels: string[] | null = null;
@@ -107,7 +107,7 @@ async function callGeminiWithFallback(
     let lastErr: unknown = null;
     for (const model of models) {
       try {
-        const response = await ai.models.generateContent({
+        const generatePromise = ai.models.generateContent({
           model,
           contents: { parts: options.parts },
           config: {
@@ -115,12 +115,17 @@ async function callGeminiWithFallback(
             ...(options.jsonMode ? { responseMimeType: 'application/json' } : {}),
           },
         });
+        const response = await Promise.race([
+          generatePromise,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`504 Model ${model} timed out after 20s`)), 20000)
+          ),
+        ]);
         return { text: response.text || '', modelUsed: model };
       } catch (err: unknown) {
         lastErr = err;
         if (isFallbackWorthyError(err)) {
-          // Tiny 350ms yield before trying next model on 503/429 spikes
-          await new Promise((r) => setTimeout(r, 350));
+          await new Promise((r) => setTimeout(r, 250));
           continue;
         }
         throw err;
@@ -134,7 +139,7 @@ async function callGeminiWithFallback(
   } catch (err: unknown) {
     if (isFallbackWorthyError(err)) {
       const discovered = await discoverModels(apiKey);
-      const remaining = discovered.filter((m) => !PRIMARY_MODELS.includes(m));
+      const remaining = discovered.filter((m) => !PRIMARY_MODELS.includes(m)).slice(0, 2);
       if (remaining.length > 0) {
         return await tryList(remaining);
       }

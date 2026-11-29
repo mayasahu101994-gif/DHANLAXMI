@@ -207,12 +207,18 @@ async function directGeminiGenerate<T>(
   apiKey: string,
   systemInstruction: string,
   parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>,
-  jsonMode: boolean
+  jsonMode: boolean,
+  signal?: AbortSignal
 ): Promise<{ text: string; modelUsed: string; parsed?: T }> {
   let lastStatus = 500;
   let lastErrMsg = 'Gemini request failed';
 
   for (const model of DIRECT_FALLBACK_MODELS) {
+    if (signal?.aborted) {
+      const abortErr = new Error('Scan stopped by user');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     try {
       const resp = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
@@ -221,6 +227,7 @@ async function directGeminiGenerate<T>(
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal,
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemInstruction }] },
             contents: [{ role: 'user', parts }],
@@ -255,6 +262,7 @@ async function directGeminiGenerate<T>(
           : cleaned;
       return { text, modelUsed: model, parsed: JSON.parse(slice) as T };
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
       if (err instanceof Error && err.message.includes('अमान्य')) throw err;
       lastErrMsg = err instanceof Error ? err.message : 'Network error';
     }
@@ -272,14 +280,33 @@ export async function callGeminiExtract<T = unknown>(params: {
   audioMimeType?: string;
   accountsContext?: { id: string; name: string; category: string }[];
   systemPrompt?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<{ data: T; rawText: string; modelUsed: string }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 35000);
+  const timeoutMs = params.timeoutMs ?? 25000;
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (params.signal) {
+    if (params.signal.aborted) {
+      controller.abort();
+    } else {
+      params.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
   try {
+    const { signal: _s, timeoutMs: _t, ...payloadBody } = params;
     const res = await fetch('/api/gemini/extract', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify(params),
+      body: JSON.stringify(payloadBody),
       signal: controller.signal,
     });
 
@@ -307,7 +334,7 @@ export async function callGeminiExtract<T = unknown>(params: {
         params.accountsContext || [],
         params.systemPrompt
       );
-      const direct = await directGeminiGenerate<T>(key, sys, parts, true);
+      const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal);
       return {
         data: direct.parsed as T,
         rawText: direct.text,
@@ -321,13 +348,19 @@ export async function callGeminiExtract<T = unknown>(params: {
     throw new Error(errBody.error || formatGeminiHttpError(res.status));
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(
-        'AI server request timed out (35s). Please try scanning again or reduce PDF page batch.'
-      );
+      if (timedOut) {
+        throw new Error(
+          `AI scan timed out (${Math.round(timeoutMs / 1000)}s). Retry करें या 1-2 पेज बैच स्कैन करें।`
+        );
+      }
+      const cancelled = new Error('Scan stopped by user');
+      cancelled.name = 'AbortError';
+      throw cancelled;
     }
     throw err;
   } finally {
     clearTimeout(timer);
+    params.signal?.removeEventListener('abort', onExternalAbort);
   }
 }
 

@@ -68,6 +68,20 @@ try {
   // Fallback handled dynamically when opening PDFs
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out (${Math.round(ms / 1000)}s)`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function compressImageDataUrl(
   dataUrl: string,
   maxDim = 1440,
@@ -80,66 +94,61 @@ async function compressImageDataUrl(
       mimeType: 'image/jpeg',
     };
   }
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const w = img.naturalWidth || img.width || 1280;
-        const h = img.naturalHeight || img.height || 960;
-        const scale = Math.min(1, maxDim / Math.max(1, w, h));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(w * scale));
-        canvas.height = Math.max(1, Math.round(h * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
+  const fallback = {
+    dataUrl,
+    base64: dataUrl.split(',')[1] || '',
+    mimeType: 'image/jpeg',
+  };
+  return withTimeout(
+    new Promise<{ dataUrl: string; base64: string; mimeType: string }>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width || 1280;
+          const h = img.naturalHeight || img.height || 960;
+          const scale = Math.min(1, maxDim / Math.max(1, w, h));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(w * scale));
+          canvas.height = Math.max(1, Math.round(h * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(fallback);
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const compressedUrl = canvas.toDataURL('image/jpeg', quality);
+          canvas.width = 0;
+          canvas.height = 0;
           resolve({
-            dataUrl,
-            base64: dataUrl.split(',')[1] || '',
+            dataUrl: compressedUrl,
+            base64: compressedUrl.split(',')[1] || '',
             mimeType: 'image/jpeg',
           });
-          return;
+        } catch {
+          resolve(fallback);
         }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const compressedUrl = canvas.toDataURL('image/jpeg', quality);
-        canvas.width = 0;
-        canvas.height = 0;
-        resolve({
-          dataUrl: compressedUrl,
-          base64: compressedUrl.split(',')[1] || '',
-          mimeType: 'image/jpeg',
-        });
-      } catch {
-        resolve({
-          dataUrl,
-          base64: dataUrl.split(',')[1] || '',
-          mimeType: 'image/jpeg',
-        });
-      }
-    };
-    img.onerror = () => {
-      resolve({
-        dataUrl,
-        base64: dataUrl.split(',')[1] || '',
-        mimeType: 'image/jpeg',
-      });
-    };
-    img.src = dataUrl;
-  });
+      };
+      img.onerror = () => resolve(fallback);
+      img.src = dataUrl;
+    }),
+    10000,
+    'Image compression'
+  ).catch(() => fallback);
 }
 
 async function openPdfSafely(arrayBuffer: ArrayBuffer) {
   try {
     const task = pdfjsLib.getDocument({ data: arrayBuffer.slice(0) });
-    return await task.promise;
+    return await withTimeout(task.promise, 12000, 'PDF load');
   } catch {
     // Fallback without web worker if iframe / WebView restricts worker spawning
     const fallbackTask = pdfjsLib.getDocument({
       data: arrayBuffer.slice(0),
       disableWorker: true,
     } as Parameters<typeof pdfjsLib.getDocument>[0]);
-    return await fallbackTask.promise;
+    return await withTimeout(fallbackTask.promise, 15000, 'PDF fallback load');
   }
 }
 
@@ -290,6 +299,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   const [pdfEndPage, setPdfEndPage] = useState<string>('20');
   const [pdfAllPages, setPdfAllPages] = useState<boolean>(false);
   const cancelScanRef = useRef(false);
+  const scanAbortControllerRef = useRef<AbortController | null>(null);
+  const retryScanFnRef = useRef<(() => void) | null>(null);
+  const [canRetryScan, setCanRetryScan] = useState(false);
 
   // Live Camera Capture modal
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -411,9 +423,15 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     base64: string;
     mimeType: string;
     contextHint: string;
+    signal?: AbortSignal;
   }): Promise<PageExtractPayload> => {
     let lastErr: unknown = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
+      if (cancelScanRef.current || params.signal?.aborted) {
+        const stopErr = new Error('Scan stopped by user');
+        stopErr.name = 'AbortError';
+        throw stopErr;
+      }
       try {
         const res = await callGeminiExtract<PageExtractPayload>({
           task: scannerMode === 'khatabook' ? 'khatabook' : 'scanner_page',
@@ -421,12 +439,29 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           mimeType: params.mimeType,
           accountsContext: accounts.map((a) => ({ id: a.id, name: a.name, category: a.category })),
           text: `Scan Page ${params.pageNumber} row-by-row (Hindi Devanagari & English). ${params.contextHint} Preserve exact Debit, Credit, Running Balance, and Party Name with zero column shift. Skip Opening/Closing/Total/B/F/C/F summary lines from rows[].`,
+          signal: params.signal,
+          timeoutMs: 25000,
         });
         return res.data || {};
       } catch (err) {
         lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err || '');
+        // Never waste 25s retrying if user stopped scan or API key/400/401/403/404 failed
+        if (
+          cancelScanRef.current ||
+          params.signal?.aborted ||
+          (err instanceof Error && err.name === 'AbortError') ||
+          msg.includes('API Key') ||
+          msg.includes('सेट नहीं') ||
+          msg.includes('(400)') ||
+          msg.includes('(401)') ||
+          msg.includes('(403)') ||
+          msg.includes('(404)')
+        ) {
+          throw err;
+        }
         if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 400));
         }
       }
     }
@@ -528,14 +563,19 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     }
   };
 
-  const handleMultiPagePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const runPdfFileScan = async (file: File) => {
+    retryScanFnRef.current = () => {
+      void runPdfFileScan(file);
+    };
+    setCanRetryScan(true);
     setScanning(true);
     setFeedback(null);
     cancelScanRef.current = false;
+    scanAbortControllerRef.current?.abort();
+    const abortCtrl = new AbortController();
+    scanAbortControllerRef.current = abortCtrl;
     resetExtractionState();
+    setScanProgress(`Opening "${file.name}"...`);
 
     try {
       const arrayBuffer = await file.arrayBuffer();
@@ -571,7 +611,6 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       const failedPages: number[] = [];
       let localFallbackPages = 0;
       let firstErrorMessage = '';
-
       let doneCount = 0;
 
       for (let batchStart = requestedStart; batchStart <= requestedEnd; batchStart += PDF_BATCH_SIZE) {
@@ -579,7 +618,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
         const batchEnd = Math.min(requestedEnd, batchStart + PDF_BATCH_SIZE - 1);
         setScanProgress(
-          `Scanning page ${batchStart}–${batchEnd} of ${requestedEnd} (Total ${totalPdfPages}p) — स्कैन हो रहा है...`
+          `Rendering page ${batchStart}–${batchEnd} of ${requestedEnd} (Total ${totalPdfPages}p)...`
         );
 
         const batchPages: Array<{
@@ -587,64 +626,78 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           base64: string;
           thumbUrl: string;
           localPayload: PageExtractPayload;
+          renderErr?: string;
         }> = [];
 
         for (let p = batchStart; p <= batchEnd; p++) {
           if (cancelScanRef.current) break;
-          const page = await pdf.getPage(p);
-
-          // 1. Read selectable text layer (works for Digital Khatabook PDFs without any API key)
           let localPayload: PageExtractPayload = { rows: [] };
-          try {
-            const textContent = await page.getTextContent();
-            localPayload = extractDigitalKhatabookPageFromTextContent(
-              textContent.items as PdfTextItemLike[],
-              p
-            );
-          } catch {
-            localPayload = { rows: [] };
-          }
-
-          // 2. Render & compress visual canvas (cap max dimension ~1440px, JPEG 0.75 for fast upload)
-          const baseVp = page.getViewport({ scale: 1 });
-          const renderScale = Math.min(
-            1.6,
-            Math.max(1.0, 1440 / Math.max(1, baseVp.width, baseVp.height))
-          );
-          const viewport = page.getViewport({ scale: renderScale });
-          const canvas = document.createElement('canvas');
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          const ctx = canvas.getContext('2d');
           let base64 = '';
           let thumbUrl = '';
-          if (ctx) {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-            const fullDataUrl = canvas.toDataURL('image/jpeg', 0.75);
-            base64 = fullDataUrl.split(',')[1] || '';
+          let renderErr = '';
+          try {
+            const page = await withTimeout(pdf.getPage(p), 10000, `PDF page ${p}`);
+            try {
+              const textContent = await withTimeout(
+                page.getTextContent(),
+                6000,
+                `Page ${p} text`
+              );
+              localPayload = extractDigitalKhatabookPageFromTextContent(
+                textContent.items as PdfTextItemLike[],
+                p
+              );
+            } catch {
+              localPayload = { rows: [] };
+            }
 
-            if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
-              const thumbCanvas = document.createElement('canvas');
-              const thumbScale = 120 / Math.max(1, canvas.width);
-              thumbCanvas.width = 120;
-              thumbCanvas.height = Math.round(canvas.height * thumbScale);
-              const tCtx = thumbCanvas.getContext('2d');
-              if (tCtx) {
-                tCtx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
-                thumbUrl = thumbCanvas.toDataURL('image/jpeg', 0.6);
+            const baseVp = page.getViewport({ scale: 1 });
+            const renderScale = Math.min(
+              1.6,
+              Math.max(1.0, 1440 / Math.max(1, baseVp.width, baseVp.height))
+            );
+            const viewport = page.getViewport({ scale: renderScale });
+            const canvas = document.createElement('canvas');
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              await withTimeout(
+                page.render({ canvasContext: ctx, viewport, canvas }).promise,
+                15000,
+                `Page ${p} render`
+              );
+              const fullDataUrl = canvas.toDataURL('image/jpeg', 0.75);
+              base64 = fullDataUrl.split(',')[1] || '';
+
+              if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
+                const thumbCanvas = document.createElement('canvas');
+                const thumbScale = 120 / Math.max(1, canvas.width);
+                thumbCanvas.width = 120;
+                thumbCanvas.height = Math.round(canvas.height * thumbScale);
+                const tCtx = thumbCanvas.getContext('2d');
+                if (tCtx) {
+                  tCtx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+                  thumbUrl = thumbCanvas.toDataURL('image/jpeg', 0.6);
+                }
               }
             }
+            canvas.width = 0;
+            canvas.height = 0;
+          } catch (pgErr) {
+            renderErr = pgErr instanceof Error ? pgErr.message : `Failed to render page ${p}`;
           }
 
-          canvas.width = 0;
-          canvas.height = 0;
-
-          batchPages.push({ pageNumber: p, base64, thumbUrl, localPayload });
+          batchPages.push({ pageNumber: p, base64, thumbUrl, localPayload, renderErr });
         }
 
         if (cancelScanRef.current) break;
+
+        setScanProgress(
+          `AI scanning page ${batchStart}–${batchEnd} of ${requestedEnd}...`
+        );
 
         const activeHint = hints[0] || '';
         const activeRepType = repTypes[0] || '';
@@ -654,79 +707,85 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
         const hasLocalKey = Boolean(getStoredGeminiApiKey() || hasApiKey);
 
-        const batchResults = await Promise.allSettled(
+        await Promise.allSettled(
           batchPages.map(async (pg) => {
-            // If user hasn't set an API key yet and PDF has clear digital Khatabook text rows, use fast local parser directly
-            if (!hasLocalKey && (pg.localPayload.rows?.length || 0) > 0) {
-              return { pg, payload: pg.localPayload, usedLocalFallback: true };
+            if (pg.thumbUrl) {
+              thumbAcc.push({ pageNumber: pg.pageNumber, dataUrl: pg.thumbUrl });
             }
-
             try {
-              if (!pg.base64) {
-                throw new Error('Could not render PDF page image');
+              let payload: PageExtractPayload | null = null;
+              let usedLocalFallback = false;
+
+              if (!hasLocalKey && (pg.localPayload.rows?.length || 0) > 0) {
+                payload = pg.localPayload;
+                usedLocalFallback = true;
+              } else {
+                try {
+                  if (!pg.base64) {
+                    throw new Error(pg.renderErr || `Could not render PDF page ${pg.pageNumber}`);
+                  }
+                  payload = await extractPageWithRetry({
+                    pageNumber: pg.pageNumber,
+                    base64: pg.base64,
+                    mimeType: 'image/jpeg',
+                    contextHint,
+                    signal: abortCtrl.signal,
+                  });
+                  if ((!payload.rows || payload.rows.length === 0) && (pg.localPayload.rows?.length || 0) > 0) {
+                    payload = pg.localPayload;
+                    usedLocalFallback = true;
+                  }
+                } catch (visionErr) {
+                  if ((pg.localPayload.rows?.length || 0) > 0) {
+                    payload = pg.localPayload;
+                    usedLocalFallback = true;
+                  } else {
+                    throw visionErr;
+                  }
+                }
               }
-              const payload = await extractPageWithRetry({
-                pageNumber: pg.pageNumber,
-                base64: pg.base64,
-                mimeType: 'image/jpeg',
-                contextHint,
+
+              if (usedLocalFallback) localFallbackPages++;
+              if (payload) {
+                ingestExtractedPage(
+                  pg.pageNumber,
+                  payload,
+                  hints,
+                  repTypes,
+                  allExtracted,
+                  summaryAcc,
+                  stateMeta
+                );
+              }
+            } catch (pageErr) {
+              failedPages.push(pg.pageNumber);
+              if (!firstErrorMessage) {
+                firstErrorMessage =
+                  pageErr instanceof Error ? pageErr.message : String(pageErr || 'Scan failed');
+              }
+            } finally {
+              doneCount++;
+              // Update UI immediately as EACH page finishes so progress never hangs at 0%
+              setThumbnails([...thumbAcc]);
+              setRows(verifyMathRunningBalances([...allExtracted]));
+              setPageAccountHints([...hints]);
+              setPageReportTypes([...repTypes]);
+              setPartySummaryMap({ ...summaryAcc });
+              setFirstPageOpeningSignedDr(stateMeta.openingSigned);
+              setLastReportedClosingSignedDr(stateMeta.closingSigned);
+              setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
+              setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
+              setProgressStats({
+                done: doneCount,
+                total: pagesToScanCount,
+                rowsFound: allExtracted.length,
               });
-              // If Gemini returned 0 rows on a digital PDF, merge local text rows if present
-              if ((!payload.rows || payload.rows.length === 0) && (pg.localPayload.rows?.length || 0) > 0) {
-                return { pg, payload: pg.localPayload, usedLocalFallback: true };
-              }
-              return { pg, payload, usedLocalFallback: false };
-            } catch (visionErr) {
-              // Fallback to Digital Khatabook PDF text extraction if Gemini fails (missing key / 429 / network)
-              if ((pg.localPayload.rows?.length || 0) > 0) {
-                return { pg, payload: pg.localPayload, usedLocalFallback: true };
-              }
-              throw visionErr;
+              setScanProgress(
+                `Processed Page ${doneCount} / ${pagesToScanCount} — ${allExtracted.length} transactions extracted`
+              );
             }
           })
         );
-
-        for (let idx = 0; idx < batchResults.length; idx++) {
-          const result = batchResults[idx];
-          const pg = batchPages[idx];
-          doneCount++;
-          if (pg.thumbUrl) {
-            thumbAcc.push({ pageNumber: pg.pageNumber, dataUrl: pg.thumbUrl });
-          }
-          if (result.status === 'fulfilled') {
-            if (result.value.usedLocalFallback) localFallbackPages++;
-            ingestExtractedPage(
-              pg.pageNumber,
-              result.value.payload,
-              hints,
-              repTypes,
-              allExtracted,
-              summaryAcc,
-              stateMeta
-            );
-          } else {
-            failedPages.push(pg.pageNumber);
-            if (!firstErrorMessage) {
-              firstErrorMessage =
-                result.reason instanceof Error ? result.reason.message : String(result.reason || 'Scan failed');
-            }
-          }
-        }
-
-        setThumbnails([...thumbAcc]);
-        setRows(verifyMathRunningBalances([...allExtracted]));
-        setPageAccountHints([...hints]);
-        setPageReportTypes([...repTypes]);
-        setPartySummaryMap({ ...summaryAcc });
-        setFirstPageOpeningSignedDr(stateMeta.openingSigned);
-        setLastReportedClosingSignedDr(stateMeta.closingSigned);
-        setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
-        setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
-        setProgressStats({
-          done: doneCount,
-          total: pagesToScanCount,
-          rowsFound: allExtracted.length,
-        });
 
         await new Promise((r) => setTimeout(r, 20));
       }
@@ -751,7 +810,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           type: 'err',
           msg:
             firstErrorMessage ||
-            `PDF के ${failedPages.length} पेज स्कैन नहीं हो पाए। यदि यह फोटो/स्कैन PDF है तो ऊपर '🔑 Set API Key' दबाकर Gemini Key सेव करें या Excel/CSV/Manual Entry उपयोग करें।`,
+            `PDF के ${failedPages.length} पेज स्कैन नहीं हो पाए। यदि यह फोटो/स्कैन PDF है तो ऊपर '🔑 Set API Key' दबाकर Gemini Key सेव करें या Retry करें।`,
         });
       } else {
         setFeedback({
@@ -765,13 +824,20 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         msg:
           err instanceof Error
             ? `PDF Error: ${err.message}`
-            : 'PDF पढ़ने में समस्या आई। कृपया दूसरी PDF, Excel/CSV या Manual Entry आज़माएँ।',
+            : 'PDF पढ़ने में समस्या आई। कृपया Retry करें या Excel/CSV/Manual Entry आज़माएँ।',
       });
     } finally {
+      scanAbortControllerRef.current = null;
       setScanning(false);
       setScanProgress('');
-      e.target.value = '';
     }
+  };
+
+  const handleMultiPagePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await runPdfFileScan(file);
   };
 
   const scanImagePayloads = async (
@@ -779,9 +845,16 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     appendToExisting: boolean
   ) => {
     if (items.length === 0) return;
+    retryScanFnRef.current = () => {
+      void scanImagePayloads(items, appendToExisting);
+    };
+    setCanRetryScan(true);
     setScanning(true);
     setFeedback(null);
     cancelScanRef.current = false;
+    scanAbortControllerRef.current?.abort();
+    const abortCtrl = new AbortController();
+    scanAbortControllerRef.current = abortCtrl;
 
     const existingRows = appendToExisting ? [...rows] : [];
     const hints = appendToExisting ? [...pageAccountHints] : [];
@@ -806,6 +879,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
     setProgressStats({ done: 0, total: items.length, rowsFound: existingRows.length });
 
+    let failedCount = 0;
+    let firstErrMsg = '';
+    let doneCount = 0;
+
     try {
       for (let i = 0; i < items.length; i++) {
         if (cancelScanRef.current) break;
@@ -819,60 +896,88 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           ? `Previous image context: primaryParty="${activeHint}". Keep partyName consistent unless a new customer appears.`
           : '';
 
-        const payload = await extractPageWithRetry({
-          pageNumber: i + 1,
-          base64: img.base64,
-          mimeType: img.mimeType,
-          contextHint,
-        });
+        try {
+          const payload = await extractPageWithRetry({
+            pageNumber: i + 1,
+            base64: img.base64,
+            mimeType: img.mimeType,
+            contextHint,
+            signal: abortCtrl.signal,
+          });
 
-        ingestExtractedPage(
-          thumbAcc.length + 1,
-          payload,
-          hints,
-          repTypes,
-          existingRows,
-          summaryAcc,
-          stateMeta
-        );
+          ingestExtractedPage(
+            thumbAcc.length + 1,
+            payload,
+            hints,
+            repTypes,
+            existingRows,
+            summaryAcc,
+            stateMeta
+          );
+        } catch (photoErr) {
+          if (cancelScanRef.current || (photoErr instanceof Error && photoErr.name === 'AbortError')) {
+            break;
+          }
+          failedCount++;
+          if (!firstErrMsg) {
+            firstErrMsg = photoErr instanceof Error ? photoErr.message : String(photoErr || 'Photo scan failed');
+          }
+        } finally {
+          doneCount++;
+          if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
+            thumbAcc.push({ pageNumber: thumbAcc.length + 1, dataUrl: img.dataUrl });
+          }
 
-        if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
-          thumbAcc.push({ pageNumber: thumbAcc.length + 1, dataUrl: img.dataUrl });
+          setThumbnails([...thumbAcc]);
+          setRows(verifyMathRunningBalances([...existingRows]));
+          setPageAccountHints([...hints]);
+          setPageReportTypes([...repTypes]);
+          setPartySummaryMap({ ...summaryAcc });
+          setFirstPageOpeningSignedDr(stateMeta.openingSigned);
+          setLastReportedClosingSignedDr(stateMeta.closingSigned);
+          setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
+          setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
+          setProgressStats({
+            done: doneCount,
+            total: items.length,
+            rowsFound: existingRows.length,
+          });
         }
-
-        setThumbnails([...thumbAcc]);
-        setRows(verifyMathRunningBalances([...existingRows]));
-        setPageAccountHints([...hints]);
-        setPageReportTypes([...repTypes]);
-        setPartySummaryMap({ ...summaryAcc });
-        setFirstPageOpeningSignedDr(stateMeta.openingSigned);
-        setLastReportedClosingSignedDr(stateMeta.closingSigned);
-        setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
-        setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
-        setProgressStats({
-          done: i + 1,
-          total: items.length,
-          rowsFound: existingRows.length,
-        });
       }
 
       if (stateMeta.closingSigned !== null) {
         setDetectedClosingInput(String(Math.abs(stateMeta.closingSigned)));
       }
 
-      setFeedback({
-        type: 'ok',
-        msg: `Scanned ${items.length} photo(s) -> ${existingRows.length} transactions ready. Confirm account match & Add/Minus/Replace below before saving.`,
-      });
+      const stoppedMsg = cancelScanRef.current ? ' (Stopped / Paused — extracted rows kept)' : '';
+      if (failedCount > 0 && existingRows.length === 0) {
+        setFeedback({
+          type: 'err',
+          msg:
+            firstErrMsg ||
+            'Photo scan failed. कृपया Gemini API Key चेक करें या Retry / Manual Row उपयोग करें।',
+        });
+      } else if (failedCount > 0) {
+        setFeedback({
+          type: 'ok',
+          msg: `Scanned ${doneCount}/${items.length} photo(s) -> ${existingRows.length} transactions extracted (${failedCount} failed: ${firstErrMsg})${stoppedMsg}.`,
+        });
+      } else {
+        setFeedback({
+          type: 'ok',
+          msg: `Scanned ${doneCount}/${items.length} photo(s) -> ${existingRows.length} transactions ready${stoppedMsg}. Confirm account match & Add/Minus/Replace below before saving.`,
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
         msg:
           err instanceof Error
             ? err.message
-            : 'Photo scan failed. कृपया Gemini API Key चेक करें या Manual Entry / CSV उपयोग करें।',
+            : 'Photo scan failed. कृपया Gemini API Key चेक करें या Retry / Manual Entry उपयोग करें।',
       });
     } finally {
+      scanAbortControllerRef.current = null;
       setScanning(false);
       setScanProgress('');
     }
@@ -1460,6 +1565,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                 type="button"
                 onClick={() => {
                   cancelScanRef.current = true;
+                  scanAbortControllerRef.current?.abort();
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
               >
@@ -1508,15 +1614,27 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               )}
               <span>{feedback.msg}</span>
             </div>
-            {feedback.type === 'err' && onOpenApiKeyModal && (
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={onOpenApiKeyModal}
-                  className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800"
-                >
-                  🔑 Set API Key
-                </button>
+            {feedback.type === 'err' && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {canRetryScan && retryScanFnRef.current && !scanning && (
+                  <button
+                    type="button"
+                    onClick={() => retryScanFnRef.current?.()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry Scan
+                  </button>
+                )}
+                {onOpenApiKeyModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenApiKeyModal}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800"
+                  >
+                    🔑 Set API Key
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleAddManualRow}
