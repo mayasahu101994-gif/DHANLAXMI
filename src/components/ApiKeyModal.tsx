@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Key, X, CheckCircle2, Trash2, ShieldCheck, AlertCircle } from 'lucide-react';
+import { Key, X, CheckCircle2, Trash2, ShieldCheck, AlertCircle, Info } from 'lucide-react';
 import {
+  getBrowserLocalGeminiApiKey,
   getStoredGeminiApiKey,
+  hasEnvGeminiApiKey,
   setStoredGeminiApiKey,
   verifyGeminiApiKey,
 } from '../lib/geminiClient';
@@ -14,15 +16,17 @@ interface ApiKeyModalProps {
 
 export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyChanged }) => {
   const [inputKey, setInputKey] = useState('');
-  const [status, setStatus] = useState<{ type: 'idle' | 'ok' | 'err'; msg: string }>({
+  const [status, setStatus] = useState<{ type: 'idle' | 'ok' | 'warn' | 'err'; msg: string }>({
     type: 'idle',
     msg: '',
   });
   const [testing, setTesting] = useState(false);
 
+  const envConfigured = hasEnvGeminiApiKey();
+
   useEffect(() => {
     if (open) {
-      setInputKey(getStoredGeminiApiKey());
+      setInputKey(getBrowserLocalGeminiApiKey());
       setStatus({ type: 'idle', msg: '' });
     }
   }, [open]);
@@ -32,19 +36,25 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
   const handleSave = () => {
     const trimmed = inputKey.trim();
     if (!trimmed) {
-      setStatus({ type: 'err', msg: 'Please paste a valid Gemini API key (starts with AIzaSy...).' });
+      setStatus({
+        type: 'warn',
+        msg: 'No key entered — manual accounting, Supabase sync, Khatabook, and Digital PDF/Excel remain active. Paste an AIza... key anytime to enable AI Scanner & Voice AI.',
+      });
       return;
     }
     setStoredGeminiApiKey(trimmed);
     onKeyChanged(true);
-    setStatus({ type: 'ok', msg: 'API Key saved permanently in browser localStorage.' });
+    setStatus({ type: 'ok', msg: 'API Key saved cleanly in browser localStorage.' });
   };
 
   const handleClear = () => {
     setStoredGeminiApiKey('');
     setInputKey('');
-    onKeyChanged(false);
-    setStatus({ type: 'idle', msg: 'Saved browser API key cleared.' });
+    onKeyChanged(Boolean(getStoredGeminiApiKey()));
+    setStatus({
+      type: 'idle',
+      msg: 'Saved browser API key cleared. Manual accounting & Supabase sync remain active.',
+    });
   };
 
   const handleTest = async () => {
@@ -55,7 +65,6 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
       const result = await verifyGeminiApiKey(keyToTest);
       if (result.ok) {
         if (keyToTest) {
-          setStoredGeminiApiKey(keyToTest);
           onKeyChanged(true);
         }
         setStatus({
@@ -65,12 +74,22 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
             : `Verified via server! Connected to Gemini (${result.modelsCount || 0} models available) & saved.`,
         });
       } else {
-        setStatus({ type: 'err', msg: result.error || 'Key verification failed' });
+        if (result.savedLocally) {
+          onKeyChanged(true);
+        }
+        setStatus({
+          type: result.endpointMissing || result.missingKey || result.savedLocally ? 'warn' : 'err',
+          msg:
+            result.error ||
+            'API key check unavailable — manual accounting, Supabase sync, and local/saved features remain active.',
+        });
       }
     } catch (err) {
       setStatus({
-        type: 'err',
-        msg: err instanceof Error ? err.message : 'Network error verifying key',
+        type: 'warn',
+        msg: `${
+          err instanceof Error ? err.message : 'Unable to check key'
+        } — manual accounting and Supabase sync remain active.`,
       });
     } finally {
       setTesting(false);
@@ -90,7 +109,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
                 Permanent Gemini API Key Settings
               </h3>
               <p className="text-xs text-slate-500">
-                Saved locally in browser storage · Zero popup prompts
+                Optional for AI features · Core Supabase &amp; 3-Bucket accounting always stay active
               </p>
             </div>
           </div>
@@ -105,6 +124,14 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
         </div>
 
         <div className="space-y-4 p-6">
+          {envConfigured && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+              Environment Gemini key (<code className="font-mono">VITE_GEMINI_API_KEY</code> /{' '}
+              <code className="font-mono">VITE_API_KEY</code>) is configured. You can also override it below.
+            </div>
+          )}
+
           <div>
             <label className="mb-1.5 block text-sm font-medium text-slate-700">
               Google Gemini API Key (AIzaSy...)
@@ -117,7 +144,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
               className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
             <p className="mt-1.5 text-xs text-slate-500">
-              Stored in <code className="font-mono text-slate-700">dhanlaxmi_gemini_api_key</code>. Automatically sent via <code className="font-mono text-slate-700">x-gemini-api-key</code> with primary model <span className="font-medium text-slate-700">gemini-3.5-flash-lite</span> &amp; automatic <span className="font-medium text-slate-700">gemini-3.5-flash</span> / <code className="font-mono">v1beta/models</code> discovery fallback.
+              Stored in <code className="font-mono text-slate-700">dhanlaxmi_gemini_api_key</code>. AI calls only run when you open AI Scanner, AI Chat, Live Voice, or Transcribe.
             </p>
           </div>
 
@@ -126,6 +153,8 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
               className={`flex items-start gap-2 rounded-xl border p-3 text-sm ${
                 status.type === 'ok'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : status.type === 'warn'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
                   : status.type === 'err'
                   ? 'border-rose-200 bg-rose-50 text-rose-800'
                   : 'border-slate-200 bg-slate-50 text-slate-700'
@@ -133,6 +162,8 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
             >
               {status.type === 'ok' ? (
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              ) : status.type === 'warn' ? (
+                <Info className="mt-0.5 h-4 w-4 shrink-0" />
               ) : (
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               )}

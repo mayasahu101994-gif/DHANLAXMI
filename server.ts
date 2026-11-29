@@ -16,7 +16,13 @@ const DEFAULT_SHOP_ID = 'DHANLAXMI-SHOP';
 
 const supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-const PRIMARY_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'];
+const PRIMARY_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-flash-latest',
+];
 let cachedDiscoveredModels: string[] | null = null;
 
 function isFallbackWorthyError(err: unknown): boolean {
@@ -251,9 +257,11 @@ async function startServer() {
       const keyToTest = providedKey || envKey;
 
       if (!keyToTest) {
-        res.status(400).json({
+        res.status(200).json({
           ok: false,
-          error: 'No API key provided and server GEMINI_API_KEY is not configured.',
+          missingKey: true,
+          error:
+            'No API key configured yet — paste your Gemini API key or set GEMINI_API_KEY. Manual accounting, Supabase sync, and local/saved features remain active.',
         });
         return;
       }
@@ -262,10 +270,14 @@ async function startServer() {
         `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(keyToTest)}`
       );
       if (!resp.ok) {
-        const errText = await resp.text();
-        res.status(resp.status).json({
+        const errText = await resp.text().catch(() => '');
+        res.status(200).json({
           ok: false,
-          error: `Key check failed (${resp.status}): ${errText.slice(0, 140)}`,
+          upstreamStatus: resp.status,
+          error:
+            resp.status === 404
+              ? 'Gemini model list returned 404 for this key/endpoint — check your key from https://aistudio.google.com/apikey. Manual accounting and Supabase sync remain active.'
+              : `Key validation returned status ${resp.status}: ${errText.slice(0, 140) || 'Invalid or restricted key.'}`,
         });
         return;
       }
@@ -276,9 +288,12 @@ async function startServer() {
         usingServerEnv: !providedKey && Boolean(envKey),
       });
     } catch (err: unknown) {
-      res.status(500).json({
+      res.status(200).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Network error verifying key',
+        error:
+          err instanceof Error
+            ? `${err.message} — manual accounting and Supabase sync remain active.`
+            : 'Network error verifying key — manual accounting and Supabase sync remain active.',
       });
     }
   });

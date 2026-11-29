@@ -3783,6 +3783,7 @@ Period: ${dateRange.label} | Staff: ${staff}
         accounts={accounts}
         staff={staff}
         onPostEntry={handlePostEntry}
+        onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
       />
 
       <HisabAssistantDrawer
@@ -3790,6 +3791,7 @@ Period: ${dateRange.label} | Staff: ${staff}
         onClose={() => setAssistantOpen(false)}
         accounts={accounts}
         transactions={transactions}
+        onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
       />
 
       <ReportsCenterModal

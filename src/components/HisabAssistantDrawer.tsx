@@ -9,6 +9,7 @@ interface HisabAssistantDrawerProps {
   onClose: () => void;
   accounts: ShopAccount[];
   transactions: ShopTransaction[];
+  onOpenApiKeyModal?: () => void;
 }
 
 export const HisabAssistantDrawer: React.FC<HisabAssistantDrawerProps> = ({
@@ -16,6 +17,7 @@ export const HisabAssistantDrawer: React.FC<HisabAssistantDrawerProps> = ({
   onClose,
   accounts,
   transactions,
+  onOpenApiKeyModal,
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -192,6 +194,19 @@ ${recentTx}`;
                 }`}
               >
                 {msg.content}
+                {msg.role === 'assistant' &&
+                  onOpenApiKeyModal &&
+                  (msg.content.includes('API Key') || msg.content.includes('401') || msg.content.includes('403') || msg.content.includes('404')) && (
+                    <div className="mt-2">
+                      <button
+                        type="button"
+                        onClick={onOpenApiKeyModal}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                      >
+                        🔑 Set API Key
+                      </button>
+                    </div>
+                  )}
               </div>
             </div>
           ))}
