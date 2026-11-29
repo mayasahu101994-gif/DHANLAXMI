@@ -1,16 +1,23 @@
 export const GEMINI_KEY_STORAGE_KEY = 'dhanlaxmi_gemini_api_key';
 
 const DIRECT_FALLBACK_MODELS = [
-  'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
   'gemini-flash-latest',
-  'gemini-2.0-flash',
 ];
+
+export function sanitizeGeminiApiKey(raw?: string | null): string {
+  return String(raw || '').replace(/\s+/g, '');
+}
 
 function getClientEnvApiKey(): string {
   try {
     const env = (import.meta as unknown as { env?: Record<string, string> }).env;
-    return env?.VITE_GEMINI_API_KEY?.trim() || env?.VITE_API_KEY?.trim() || '';
+    return sanitizeGeminiApiKey(env?.VITE_GEMINI_API_KEY || env?.VITE_API_KEY || '');
   } catch {
     return '';
   }
@@ -18,7 +25,7 @@ function getClientEnvApiKey(): string {
 
 export function getBrowserLocalGeminiApiKey(): string {
   try {
-    return localStorage.getItem(GEMINI_KEY_STORAGE_KEY)?.trim() || '';
+    return sanitizeGeminiApiKey(localStorage.getItem(GEMINI_KEY_STORAGE_KEY));
   } catch {
     return '';
   }
@@ -36,8 +43,9 @@ export function getStoredGeminiApiKey(): string {
 
 export function setStoredGeminiApiKey(key: string): void {
   try {
-    if (key.trim()) {
-      localStorage.setItem(GEMINI_KEY_STORAGE_KEY, key.trim());
+    const clean = sanitizeGeminiApiKey(key);
+    if (clean) {
+      localStorage.setItem(GEMINI_KEY_STORAGE_KEY, clean);
     } else {
       localStorage.removeItem(GEMINI_KEY_STORAGE_KEY);
     }
@@ -63,40 +71,149 @@ export interface KeyCheckResult {
   error?: string;
 }
 
-function formatGeminiHttpError(status: number, rawMsg?: string): string {
-  if (status === 401 || status === 403) {
-    return 'Gemini API Key अमान्य या restricted है (401/403)। "🔑 Set API Key" में सही Key पेस्ट करें — तब तक Manual Accounting, Khatabook और Supabase Sync चालू हैं।';
+function parseGoogleErrorDetail(rawMsg?: string): {
+  code?: number;
+  status?: string;
+  message: string;
+} {
+  const text = String(rawMsg || '').trim();
+  if (!text) return { message: '' };
+  try {
+    const parsed = JSON.parse(text) as {
+      error?: { code?: number; status?: string; message?: string };
+      message?: string;
+    };
+    if (parsed?.error?.message) {
+      return {
+        code: parsed.error.code,
+        status: parsed.error.status,
+        message: parsed.error.message.trim(),
+      };
+    }
+    if (parsed?.message) {
+      return { message: parsed.message.trim() };
+    }
+  } catch {
+    // not JSON, fall back to clean text
   }
-  if (status === 404) {
-    return 'Gemini API endpoint/model उपलब्ध नहीं है (404)। अपनी API Key या Internet जांचें — Manual Accounting, Digital PDF/Excel, Khatabook और Supabase Sync पूरी तरह चालू हैं।';
+  return { message: text.replace(/\s+/g, ' ').slice(0, 180) };
+}
+
+function isInvalidKeyError(status: number, rawMsg: string): boolean {
+  const lower = rawMsg.toLowerCase();
+  return (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated')
+  );
+}
+
+function formatGeminiHttpError(
+  status: number,
+  rawMsg?: string,
+  triedModels?: string[]
+): string {
+  const detail = parseGoogleErrorDetail(rawMsg);
+  const conciseReason = detail.message || 'Unknown Gemini error';
+  const effectiveStatus = detail.code && status === 500 ? detail.code : status;
+  const triedSuffix =
+    triedModels && triedModels.length > 0
+      ? ` [Tried: ${triedModels.slice(0, 5).join(', ')}${triedModels.length > 5 ? ` +${triedModels.length - 5}` : ''}]`
+      : '';
+
+  if (isInvalidKeyError(effectiveStatus, conciseReason)) {
+    return `Gemini API Key अमान्य या restricted है (HTTP ${effectiveStatus || 403}): ${conciseReason.slice(0, 140)}। "🔑 Set API Key" में सही Key सेव करें — तब तक Excel/CSV Import, Manual Khatabook और Supabase Sync चालू हैं।`;
   }
-  if (status === 400) {
-    return `Gemini request अमान्य है (400): ${(rawMsg || 'Invalid request or API key').slice(0, 140)}`;
+  if (effectiveStatus === 404) {
+    return `Gemini API model/endpoint उपलब्ध नहीं है (HTTP 404): ${conciseReason.slice(0, 140)}${triedSuffix}। "🔑 Set API Key" जांचें या Retry Scan करें — Excel/CSV Import और Manual Khatabook Entry चालू हैं।`;
   }
-  if (status === 429) {
-    return 'Gemini API rate limit / quota समाप्त हो गया है (429)। थोड़ी देर बाद प्रयास करें या Manual / Digital PDF का उपयोग करें।';
+  if (effectiveStatus === 400) {
+    return `Gemini request अमान्य है (HTTP 400): ${conciseReason.slice(0, 150)}${triedSuffix}`;
   }
-  return rawMsg || `AI request failed (${status}) — Manual Accounting और Supabase Sync चालू हैं।`;
+  if (effectiveStatus === 429) {
+    return `Gemini API quota / rate limit समाप्त है (HTTP 429): ${conciseReason.slice(0, 140)}। थोड़ी देर बाद Retry करें या Excel/CSV Import व Manual Khatabook उपयोग करें।`;
+  }
+  if (effectiveStatus === 0) {
+    return `Gemini से नेटवर्क संपर्क नहीं हो पाया: ${conciseReason.slice(0, 140)}। Internet जांचें या Retry Scan दबाएं — Excel/CSV Import और Manual Khatabook चालू हैं।`;
+  }
+  return `Gemini AI त्रुटि (HTTP ${effectiveStatus}): ${conciseReason.slice(0, 150)}${triedSuffix} — Excel/CSV Import और Manual Khatabook चालू हैं।`;
+}
+
+async function fetchModelsFromEndpoint(
+  key: string,
+  apiVersion: 'v1beta' | 'v1',
+  signal?: AbortSignal
+): Promise<{
+  ok: boolean;
+  status: number;
+  rawErr: string;
+  models: string[];
+}> {
+  const resp = await fetch(
+    `https://generativelanguage.googleapis.com/${apiVersion}/models?key=${encodeURIComponent(key)}`,
+    { signal }
+  );
+  if (!resp.ok) {
+    const rawErr = await resp.text().catch(() => resp.statusText);
+    return { ok: false, status: resp.status, rawErr, models: [] };
+  }
+  const data = (await resp.json().catch(() => ({}))) as {
+    models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
+  };
+  const models = (data.models || [])
+    .filter((m) =>
+      !m.supportedGenerationMethods ||
+      m.supportedGenerationMethods.includes('generateContent')
+    )
+    .map((m) => m.name.replace(/^models\//, ''))
+    .filter(
+      (n) =>
+        n.includes('gemini') &&
+        !n.includes('embedding') &&
+        !n.includes('tts') &&
+        !n.includes('imagen') &&
+        !n.includes('lyria') &&
+        !n.includes('veo')
+    );
+
+  models.sort((a, b) => {
+    const score = (n: string) =>
+      (n.includes('2.5-flash') && !n.includes('lite') ? 120 : 0) +
+      (n.includes('2.5-flash-lite') ? 115 : 0) +
+      (n.includes('3.5-flash') ? 105 : 0) +
+      (n.includes('4-hydrogen') ? 100 : 0) +
+      (n.includes('flash-latest') ? 95 : 0) +
+      (n.includes('3.1-flash-lite') ? 90 : 0) +
+      (n.includes('flash') ? 60 : 0) -
+      (n.includes('thinking') || n.includes('exp') ? 25 : 0);
+    return score(b) - score(a);
+  });
+
+  return { ok: true, status: resp.status, rawErr: '', models };
 }
 
 async function verifyKeyDirectWithGemini(key: string): Promise<KeyCheckResult> {
+  const cleanKey = sanitizeGeminiApiKey(key);
   try {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`
-    );
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
+    let check = await fetchModelsFromEndpoint(cleanKey, 'v1beta');
+    if (!check.ok && check.status === 404) {
+      const v1Check = await fetchModelsFromEndpoint(cleanKey, 'v1');
+      if (v1Check.ok) check = v1Check;
+    }
+    if (!check.ok) {
       return {
         ok: false,
         savedLocally: true,
-        error: formatGeminiHttpError(resp.status, errText),
+        error: formatGeminiHttpError(check.status, check.rawErr),
       };
     }
-    const data = (await resp.json().catch(() => ({}))) as { models?: Array<{ name: string }> };
     return {
       ok: true,
       savedLocally: true,
-      modelsCount: data.models?.length || 0,
+      modelsCount: check.models.length,
     };
   } catch (err) {
     return {
@@ -111,7 +228,7 @@ async function verifyKeyDirectWithGemini(key: string): Promise<KeyCheckResult> {
 }
 
 export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResult> {
-  const candidate = apiKey?.trim() || getStoredGeminiApiKey();
+  const candidate = sanitizeGeminiApiKey(apiKey) || getStoredGeminiApiKey();
   const headers = getHeaders();
   if (candidate) {
     headers['x-gemini-api-key'] = candidate;
@@ -143,6 +260,7 @@ export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResul
       missingKey?: boolean;
       modelsCount?: number;
       usingServerEnv?: boolean;
+      upstreamStatus?: number;
       error?: string;
     };
 
@@ -154,7 +272,7 @@ export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResul
         missingKey: Boolean(body.missingKey),
         error:
           body.error ||
-          formatGeminiHttpError(res.status),
+          formatGeminiHttpError(body.upstreamStatus || res.status),
       };
     }
 
@@ -210,39 +328,79 @@ async function directGeminiGenerate<T>(
   jsonMode: boolean,
   signal?: AbortSignal
 ): Promise<{ text: string; modelUsed: string; parsed?: T }> {
-  let lastStatus = 500;
-  let lastErrMsg = 'Gemini request failed';
+  const cleanKey = sanitizeGeminiApiKey(apiKey);
+  if (!cleanKey) {
+    throw new Error(
+      'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" दबाकर अपनी Key सेव करें — Excel/CSV Import और Manual Khatabook चालू हैं।'
+    );
+  }
 
-  for (const model of DIRECT_FALLBACK_MODELS) {
+  let lastStatus = 0;
+  let lastErrMsg = 'Gemini request failed';
+  const triedModels: string[] = [];
+  const attemptedSignatures = new Set<string>();
+
+  const runCandidate = async (
+    model: string,
+    apiVersion: 'v1beta' | 'v1'
+  ): Promise<{ text: string; modelUsed: string; parsed?: T } | null> => {
+    const cleanModel = model.replace(/^models\//, '');
+    const sig = `${apiVersion}:${cleanModel}`;
+    if (attemptedSignatures.has(sig)) return null;
+    attemptedSignatures.add(sig);
+    triedModels.push(`${cleanModel} (${apiVersion})`);
+
     if (signal?.aborted) {
       const abortErr = new Error('Scan stopped by user');
       abortErr.name = 'AbortError';
       throw abortErr;
     }
+
+    const bodyPayload =
+      apiVersion === 'v1beta'
+        ? {
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [{ role: 'user', parts }],
+            generationConfig: jsonMode ? { responseMimeType: 'application/json' } : undefined,
+          }
+        : {
+            contents: [
+              {
+                role: 'user',
+                parts: [{ text: `${systemInstruction}\n\n---\n` }, ...parts],
+              },
+            ],
+          };
+
     try {
       const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-          apiKey
-        )}`,
+        `https://generativelanguage.googleapis.com/${apiVersion}/models/${encodeURIComponent(
+          cleanModel
+        )}:generateContent?key=${encodeURIComponent(cleanKey)}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal,
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemInstruction }] },
-            contents: [{ role: 'user', parts }],
-            generationConfig: jsonMode ? { responseMimeType: 'application/json' } : undefined,
-          }),
+          body: JSON.stringify(bodyPayload),
         }
       );
 
       if (!resp.ok) {
         lastStatus = resp.status;
         lastErrMsg = await resp.text().catch(() => resp.statusText);
-        if (resp.status === 404 || resp.status === 429 || resp.status >= 500) {
-          continue;
+        if (isInvalidKeyError(resp.status, lastErrMsg)) {
+          throw new Error(formatGeminiHttpError(resp.status, lastErrMsg, triedModels));
         }
-        throw new Error(formatGeminiHttpError(resp.status, lastErrMsg));
+        // Retry next model/version on 404, 400 (model/schema unsupported), 429, or 5xx
+        if (
+          resp.status === 404 ||
+          resp.status === 400 ||
+          resp.status === 429 ||
+          resp.status >= 500
+        ) {
+          return null;
+        }
+        throw new Error(formatGeminiHttpError(resp.status, lastErrMsg, triedModels));
       }
 
       const json = (await resp.json()) as {
@@ -251,7 +409,7 @@ async function directGeminiGenerate<T>(
       const text =
         json.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
       if (!jsonMode) {
-        return { text, modelUsed: model };
+        return { text, modelUsed: `${cleanModel} (${apiVersion})` };
       }
       const cleaned = text.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
       const firstBrace = cleaned.indexOf('{');
@@ -260,15 +418,75 @@ async function directGeminiGenerate<T>(
         firstBrace !== -1 && lastBrace > firstBrace
           ? cleaned.slice(firstBrace, lastBrace + 1)
           : cleaned;
-      return { text, modelUsed: model, parsed: JSON.parse(slice) as T };
+      return {
+        text,
+        modelUsed: `${cleanModel} (${apiVersion})`,
+        parsed: JSON.parse(slice) as T,
+      };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') throw err;
-      if (err instanceof Error && err.message.includes('अमान्य')) throw err;
-      lastErrMsg = err instanceof Error ? err.message : 'Network error';
+      if (
+        err instanceof Error &&
+        (err.message.includes('HTTP 401') ||
+          err.message.includes('HTTP 403') ||
+          err.message.includes('अमान्य'))
+      ) {
+        throw err;
+      }
+      if (err instanceof SyntaxError) {
+        lastStatus = 502;
+        lastErrMsg = 'Model returned invalid JSON format';
+      } else {
+        lastStatus = 0;
+        lastErrMsg = err instanceof Error ? err.message : 'Network error calling Gemini API';
+      }
+      return null;
+    }
+  };
+
+  // Phase 1: Try curated Gemini models on v1beta
+  for (const model of DIRECT_FALLBACK_MODELS) {
+    const out = await runCandidate(model, 'v1beta');
+    if (out) return out;
+  }
+
+  // Phase 2: Dynamically discover available generateContent models for this API key (v1beta -> v1)
+  try {
+    const discBeta = await fetchModelsFromEndpoint(cleanKey, 'v1beta', signal);
+    if (!discBeta.ok && isInvalidKeyError(discBeta.status, discBeta.rawErr)) {
+      throw new Error(formatGeminiHttpError(discBeta.status, discBeta.rawErr, triedModels));
+    }
+    if (discBeta.ok && discBeta.models.length > 0) {
+      for (const m of discBeta.models.slice(0, 6)) {
+        const out = await runCandidate(m, 'v1beta');
+        if (out) return out;
+      }
+    }
+
+    const discV1 = await fetchModelsFromEndpoint(cleanKey, 'v1', signal);
+    if (discV1.ok && discV1.models.length > 0) {
+      for (const m of discV1.models.slice(0, 4)) {
+        const out = await runCandidate(m, 'v1');
+        if (out) return out;
+      }
+    }
+  } catch (discErr) {
+    if (discErr instanceof Error && discErr.name === 'AbortError') throw discErr;
+    if (
+      discErr instanceof Error &&
+      (discErr.message.includes('HTTP 401') || discErr.message.includes('HTTP 403'))
+    ) {
+      throw discErr;
     }
   }
 
-  throw new Error(formatGeminiHttpError(lastStatus, lastErrMsg));
+  // Phase 3: Try core models directly on stable v1 endpoint as final fallback
+  for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite']) {
+    const out = await runCandidate(model, 'v1');
+    if (out) return out;
+  }
+
+  throw new Error(formatGeminiHttpError(lastStatus, lastErrMsg, triedModels));
 }
 
 export async function callGeminiExtract<T = unknown>(params: {
@@ -284,7 +502,7 @@ export async function callGeminiExtract<T = unknown>(params: {
   timeoutMs?: number;
 }): Promise<{ data: T; rawText: string; modelUsed: string }> {
   const controller = new AbortController();
-  const timeoutMs = params.timeoutMs ?? 25000;
+  const timeoutMs = params.timeoutMs ?? 28000;
   let timedOut = false;
 
   const onExternalAbort = () => controller.abort();
@@ -314,43 +532,61 @@ export async function callGeminiExtract<T = unknown>(params: {
       return (await res.json()) as { data: T; rawText: string; modelUsed: string };
     }
 
-    if (res.status === 404) {
+    const errBody = (await res.json().catch(() => null)) as {
+      error?: string;
+      upstreamStatus?: number;
+      triedModels?: string[];
+    } | null;
+
+    const shouldTryDirectClientFallback =
+      res.status === 404 ||
+      res.status === 502 ||
+      res.status === 503 ||
+      errBody?.upstreamStatus === 404;
+
+    if (shouldTryDirectClientFallback) {
       const key = getStoredGeminiApiKey();
-      if (!key) {
+      if (key) {
+        const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+        if (params.imageBase64 && params.mimeType) {
+          parts.push({ inlineData: { mimeType: params.mimeType, data: params.imageBase64 } });
+        }
+        if (params.audioBase64 && params.audioMimeType) {
+          parts.push({ inlineData: { mimeType: params.audioMimeType, data: params.audioBase64 } });
+        }
+        parts.push({ text: params.text || 'Extract the structured financial JSON data carefully.' });
+        const sys = buildDirectExtractSystemPrompt(
+          params.task,
+          params.accountsContext || [],
+          params.systemPrompt
+        );
+        const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal);
+        return {
+          data: direct.parsed as T,
+          rawText: direct.text,
+          modelUsed: direct.modelUsed,
+        };
+      }
+      if (!errBody?.error) {
         throw new Error(
-          'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Manual Accounting, Khatabook और Digital PDF/Excel चालू हैं।'
+          'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Excel/CSV Import, Digital PDF और Manual Khatabook चालू हैं।'
         );
       }
-      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-      if (params.imageBase64 && params.mimeType) {
-        parts.push({ inlineData: { mimeType: params.mimeType, data: params.imageBase64 } });
-      }
-      if (params.audioBase64 && params.audioMimeType) {
-        parts.push({ inlineData: { mimeType: params.audioMimeType, data: params.audioBase64 } });
-      }
-      parts.push({ text: params.text || 'Extract the structured financial JSON data carefully.' });
-      const sys = buildDirectExtractSystemPrompt(
-        params.task,
-        params.accountsContext || [],
-        params.systemPrompt
-      );
-      const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal);
-      return {
-        data: direct.parsed as T,
-        rawText: direct.text,
-        modelUsed: direct.modelUsed,
-      };
     }
 
-    const errBody = (await res.json().catch(() => ({ error: res.statusText }))) as {
-      error?: string;
-    };
-    throw new Error(errBody.error || formatGeminiHttpError(res.status));
+    throw new Error(
+      errBody?.error ||
+        formatGeminiHttpError(
+          errBody?.upstreamStatus || res.status,
+          res.statusText,
+          errBody?.triedModels
+        )
+    );
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       if (timedOut) {
         throw new Error(
-          `AI scan timed out (${Math.round(timeoutMs / 1000)}s). Retry करें या 1-2 पेज बैच स्कैन करें।`
+          `AI scan timed out (${Math.round(timeoutMs / 1000)}s). Retry Scan दबाएं या 1–2 पेज बैच स्कैन करें।`
         );
       }
       const cancelled = new Error('Scan stopped by user');
@@ -377,29 +613,42 @@ export async function callGeminiChat(params: {
     if (res.ok) {
       return (await res.json()) as { reply: string; modelUsed: string };
     }
-    if (res.status === 404) {
+    const errBody = (await res.json().catch(() => null)) as {
+      error?: string;
+      upstreamStatus?: number;
+      triedModels?: string[];
+    } | null;
+
+    if (res.status === 404 || errBody?.upstreamStatus === 404) {
       const key = getStoredGeminiApiKey();
-      if (!key) {
+      if (key) {
+        const conversation = params.messages
+          .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
+          .join('\n\n');
+        const sys = `You are Dhanlaxmi Smart Hisab AI — an expert Indian CA, Tally Dr./Cr. accountant, and CSC/E-Mitra shop advisor. Reply in the user's language (Hindi, Hinglish, or English) with ₹ formatting based strictly on:\n${params.ledgerContext}`;
+        const direct = await directGeminiGenerate(
+          key,
+          sys,
+          [{ text: conversation || 'Namaste! Mere shop ka aaj ka hisab batao.' }],
+          false
+        );
+        return { reply: direct.text, modelUsed: direct.modelUsed };
+      }
+      if (!errBody?.error) {
         throw new Error(
           'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Manual Accounting, Khatabook और Supabase Sync चालू हैं।'
         );
       }
-      const conversation = params.messages
-        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
-        .join('\n\n');
-      const sys = `You are Dhanlaxmi Smart Hisab AI — an expert Indian CA, Tally Dr./Cr. accountant, and CSC/E-Mitra shop advisor. Reply in the user's language (Hindi, Hinglish, or English) with ₹ formatting based strictly on:\n${params.ledgerContext}`;
-      const direct = await directGeminiGenerate(
-        key,
-        sys,
-        [{ text: conversation || 'Namaste! Mere shop ka aaj ka hisab batao.' }],
-        false
-      );
-      return { reply: direct.text, modelUsed: direct.modelUsed };
     }
-    const errBody = (await res.json().catch(() => ({ error: res.statusText }))) as {
-      error?: string;
-    };
-    throw new Error(errBody.error || formatGeminiHttpError(res.status));
+
+    throw new Error(
+      errBody?.error ||
+        formatGeminiHttpError(
+          errBody?.upstreamStatus || res.status,
+          res.statusText,
+          errBody?.triedModels
+        )
+    );
   } catch (err) {
     if (err instanceof Error) throw err;
     throw new Error('AI Chat unavailable — manual accounting and Supabase sync remain active.');

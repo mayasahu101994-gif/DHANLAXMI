@@ -17,72 +17,144 @@ const DEFAULT_SHOP_ID = 'DHANLAXMI-SHOP';
 const supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const PRIMARY_MODELS = [
-  'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
   'gemini-flash-latest',
 ];
-let cachedDiscoveredModels: string[] | null = null;
+const discoveredModelsByKeyPrefix = new Map<string, { ts: number; models: string[] }>();
+
+function sanitizeServerKey(raw?: string | null): string {
+  return String(raw || '').replace(/\s+/g, '');
+}
+
+function parseServerGeminiErr(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err || 'Gemini error');
+  const statusMatch = raw.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+  let status = statusMatch ? Number(statusMatch[1]) : 500;
+  let message = raw;
+  const jsonStart = raw.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart)) as {
+        error?: { code?: number; message?: string };
+      };
+      if (parsed?.error?.code) status = parsed.error.code;
+      if (parsed?.error?.message) message = parsed.error.message;
+    } catch {
+      // ignore non-JSON suffix
+    }
+  }
+  const lower = message.toLowerCase();
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('unauthenticated')
+  ) {
+    status = status === 500 ? 401 : status;
+  } else if (lower.includes('permission_denied')) {
+    status = status === 500 ? 403 : status;
+  } else if (lower.includes('not found') || lower.includes('not_found')) {
+    status = 404;
+  }
+  return { status, message: message.replace(/\s+/g, ' ').slice(0, 180) };
+}
+
+function isInvalidKeyMessage(status: number, message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated')
+  );
+}
 
 function isFallbackWorthyError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  const { status, message } = parseServerGeminiErr(err);
+  if (isInvalidKeyMessage(status, message)) return false;
+  const lower = message.toLowerCase();
   return (
-    msg.includes('404') ||
-    msg.includes('400') ||
-    msg.includes('429') ||
-    msg.includes('500') ||
-    msg.includes('502') ||
-    msg.includes('503') ||
-    msg.includes('504') ||
-    msg.includes('not found') ||
-    msg.includes('unavailable') ||
-    msg.includes('high demand') ||
-    msg.includes('overloaded') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('rate limit') ||
-    msg.includes('quota')
+    status === 404 ||
+    status === 400 ||
+    status === 429 ||
+    status >= 500 ||
+    lower.includes('not found') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota')
   );
 }
 
 async function discoverModels(apiKey: string): Promise<string[]> {
-  if (cachedDiscoveredModels && cachedDiscoveredModels.length > 0) {
-    return cachedDiscoveredModels;
+  const cacheKey = apiKey.slice(-10) || 'default';
+  const cached = discoveredModelsByKeyPrefix.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 5 * 60 * 1000 && cached.models.length > 0) {
+    return cached.models;
   }
-  try {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-    );
-    if (!resp.ok) return ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'];
-    const json = (await resp.json()) as {
-      models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
-    };
-    const list = (json.models || [])
-      .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
-      .map((m) => m.name.replace(/^models\//, ''))
-      .filter(
-        (n) =>
-          n.includes('gemini') &&
-          !n.includes('embedding') &&
-          !n.includes('tts') &&
-          !n.includes('image')
+  for (const ver of ['v1beta', 'v1'] as const) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/${ver}/models?key=${encodeURIComponent(apiKey)}`
       );
-    list.sort((a, b) => {
-      const score = (n: string) =>
-        (n.includes('3.5-flash-lite') ? 100 : 0) +
-        (n.includes('3.5-flash') ? 90 : 0) +
-        (n.includes('flash-latest') ? 85 : 0) +
-        (n.includes('2.5-flash-lite') ? 80 : 0) +
-        (n.includes('2.5-flash') ? 70 : 0) +
-        (n.includes('flash') ? 50 : 0) +
-        (n.includes('hydrogen') ? 40 : 0);
-      return score(b) - score(a);
-    });
-    cachedDiscoveredModels =
-      list.length > 0 ? list : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'];
-    return cachedDiscoveredModels;
-  } catch {
-    return ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'];
+      if (!resp.ok) continue;
+      const json = (await resp.json()) as {
+        models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
+      };
+      const list = (json.models || [])
+        .filter(
+          (m) =>
+            !m.supportedGenerationMethods ||
+            m.supportedGenerationMethods.includes('generateContent')
+        )
+        .map((m) => m.name.replace(/^models\//, ''))
+        .filter(
+          (n) =>
+            n.includes('gemini') &&
+            !n.includes('embedding') &&
+            !n.includes('tts') &&
+            !n.includes('imagen') &&
+            !n.includes('lyria') &&
+            !n.includes('veo')
+        );
+      list.sort((a, b) => {
+        const score = (n: string) =>
+          (n.includes('2.5-flash') && !n.includes('lite') ? 120 : 0) +
+          (n.includes('2.5-flash-lite') ? 115 : 0) +
+          (n.includes('3.5-flash') ? 105 : 0) +
+          (n.includes('4-hydrogen') ? 100 : 0) +
+          (n.includes('flash-latest') ? 95 : 0) +
+          (n.includes('3.1-flash-lite') ? 90 : 0) +
+          (n.includes('flash') ? 60 : 0) -
+          (n.includes('thinking') || n.includes('exp') ? 25 : 0);
+        return score(b) - score(a);
+      });
+      if (list.length > 0) {
+        discoveredModelsByKeyPrefix.set(cacheKey, { ts: Date.now(), models: list });
+        return list;
+      }
+    } catch {
+      // try next version
+    }
+  }
+  return ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
+}
+
+class GeminiFallbackError extends Error {
+  status: number;
+  triedModels: string[];
+  constructor(message: string, status: number, triedModels: string[]) {
+    super(message);
+    this.status = status;
+    this.triedModels = triedModels;
   }
 }
 
@@ -94,8 +166,9 @@ async function callGeminiWithFallback(
     jsonMode?: boolean;
   }
 ): Promise<{ text: string; modelUsed: string }> {
+  const cleanKey = sanitizeServerKey(apiKey);
   const ai = new GoogleGenAI({
-    apiKey,
+    apiKey: cleanKey,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -103,9 +176,14 @@ async function callGeminiWithFallback(
     },
   });
 
-  const tryList = async (models: string[]) => {
-    let lastErr: unknown = null;
+  const triedModels: string[] = [];
+  let lastStatus = 500;
+  let lastMsg = 'No Gemini model succeeded';
+
+  const tryList = async (models: string[]): Promise<{ text: string; modelUsed: string } | null> => {
     for (const model of models) {
+      if (triedModels.includes(model)) continue;
+      triedModels.push(model);
       try {
         const generatePromise = ai.models.generateContent({
           model,
@@ -123,29 +201,82 @@ async function callGeminiWithFallback(
         ]);
         return { text: response.text || '', modelUsed: model };
       } catch (err: unknown) {
-        lastErr = err;
+        const parsed = parseServerGeminiErr(err);
+        lastStatus = parsed.status;
+        lastMsg = parsed.message;
+        if (isInvalidKeyMessage(parsed.status, parsed.message)) {
+          throw new GeminiFallbackError(
+            `Gemini API Key अमान्य या restricted है (HTTP ${parsed.status}): ${parsed.message}`,
+            parsed.status,
+            triedModels
+          );
+        }
         if (isFallbackWorthyError(err)) {
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 200));
           continue;
         }
-        throw err;
+        throw new GeminiFallbackError(
+          `Gemini error (HTTP ${parsed.status}): ${parsed.message}`,
+          parsed.status,
+          triedModels
+        );
       }
     }
-    throw lastErr || new Error('No Gemini model succeeded');
+    return null;
   };
 
-  try {
-    return await tryList(PRIMARY_MODELS);
-  } catch (err: unknown) {
-    if (isFallbackWorthyError(err)) {
-      const discovered = await discoverModels(apiKey);
-      const remaining = discovered.filter((m) => !PRIMARY_MODELS.includes(m)).slice(0, 2);
-      if (remaining.length > 0) {
-        return await tryList(remaining);
-      }
-    }
-    throw err;
+  const primaryRes = await tryList(PRIMARY_MODELS);
+  if (primaryRes) return primaryRes;
+
+  const discovered = await discoverModels(cleanKey);
+  const remaining = discovered.filter((m) => !triedModels.includes(m)).slice(0, 5);
+  if (remaining.length > 0) {
+    const discRes = await tryList(remaining);
+    if (discRes) return discRes;
   }
+
+  // Final v1 REST fallback in case v1beta rejected model or systemInstruction
+  for (const model of [remaining[0], 'gemini-2.5-flash', 'gemini-2.5-flash-lite'].filter(Boolean) as string[]) {
+    try {
+      triedModels.push(`${model} (v1)`);
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(
+          model
+        )}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [{ text: `${options.systemInstruction}\n\n---\n` }, ...options.parts],
+              },
+            ],
+          }),
+        }
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text =
+          data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        return { text, modelUsed: `${model} (v1)` };
+      }
+      lastStatus = resp.status;
+      const errText = await resp.text().catch(() => resp.statusText);
+      lastMsg = parseServerGeminiErr(errText).message;
+    } catch (restErr) {
+      lastMsg = restErr instanceof Error ? restErr.message : 'REST fallback failed';
+    }
+  }
+
+  throw new GeminiFallbackError(
+    `Gemini API error (HTTP ${lastStatus}): ${lastMsg} [Tried: ${triedModels.slice(0, 6).join(', ')}]`,
+    lastStatus,
+    triedModels
+  );
 }
 
 function extractUtrFromText(text: string): string | null {
@@ -257,8 +388,8 @@ async function startServer() {
   // Verify Gemini API key server-side (zero browser calls to generativelanguage.googleapis.com)
   app.post('/api/gemini/verify-key', async (req, res) => {
     try {
-      const providedKey = String(req.body?.apiKey || req.header('x-gemini-api-key') || '').trim();
-      const envKey = String(process.env.GEMINI_API_KEY || '').trim();
+      const providedKey = sanitizeServerKey(String(req.body?.apiKey || req.header('x-gemini-api-key') || ''));
+      const envKey = sanitizeServerKey(String(process.env.GEMINI_API_KEY || ''));
       const keyToTest = providedKey || envKey;
 
       if (!keyToTest) {
@@ -271,18 +402,25 @@ async function startServer() {
         return;
       }
 
-      const resp = await fetch(
+      let resp = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(keyToTest)}`
       );
+      if (!resp.ok && resp.status === 404) {
+        const v1Resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1/models?key=${encodeURIComponent(keyToTest)}`
+        );
+        if (v1Resp.ok) resp = v1Resp;
+      }
       if (!resp.ok) {
         const errText = await resp.text().catch(() => '');
+        const parsedErr = parseServerGeminiErr(errText);
         res.status(200).json({
           ok: false,
           upstreamStatus: resp.status,
           error:
             resp.status === 404
-              ? 'Gemini model list returned 404 for this key/endpoint — check your key from https://aistudio.google.com/apikey. Manual accounting and Supabase sync remain active.'
-              : `Key validation returned status ${resp.status}: ${errText.slice(0, 140) || 'Invalid or restricted key.'}`,
+              ? `Gemini model list returned HTTP 404: ${parsedErr.message || 'Endpoint/model unavailable'}. Check your key at https://aistudio.google.com/apikey — Manual accounting and Supabase sync remain active.`
+              : `Key validation returned HTTP ${resp.status}: ${parsedErr.message || 'Invalid or restricted key.'}`,
         });
         return;
       }
@@ -468,9 +606,10 @@ async function startServer() {
   // Gemini Extraction Route (Receipt, Voice, Audio Transcribe, PDF/Register Scanner, Khatabook)
   app.post('/api/gemini/extract', async (req, res) => {
     try {
-      const apiKey = (req.header('x-gemini-api-key') || process.env.GEMINI_API_KEY || '').trim();
+      const apiKey = sanitizeServerKey(req.header('x-gemini-api-key') || process.env.GEMINI_API_KEY || '');
       if (!apiKey) {
         res.status(401).json({
+          upstreamStatus: 401,
           error:
             'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर Key सेव करें, या Digital Khatabook PDF / Excel-CSV / Manual Entry उपयोग करें।',
         });
@@ -620,16 +759,29 @@ Return valid JSON only:
       }
       res.json({ data: parsed, rawText: result.text, modelUsed: result.modelUsed });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'AI extraction failed' });
+      if (err instanceof GeminiFallbackError) {
+        res.status(err.status >= 400 && err.status < 600 ? err.status : 500).json({
+          upstreamStatus: err.status,
+          triedModels: err.triedModels,
+          error: err.message,
+        });
+        return;
+      }
+      const parsedErr = parseServerGeminiErr(err);
+      res.status(parsedErr.status >= 400 && parsedErr.status < 600 ? parsedErr.status : 500).json({
+        upstreamStatus: parsedErr.status,
+        error: `Gemini AI Error (HTTP ${parsedErr.status}): ${parsedErr.message}`,
+      });
     }
   });
 
   // Gemini Multi-turn Hisab Assistant Chat Route
   app.post('/api/gemini/chat', async (req, res) => {
     try {
-      const apiKey = (req.header('x-gemini-api-key') || process.env.GEMINI_API_KEY || '').trim();
+      const apiKey = sanitizeServerKey(req.header('x-gemini-api-key') || process.env.GEMINI_API_KEY || '');
       if (!apiKey) {
         res.status(401).json({
+          upstreamStatus: 401,
           error: 'Gemini API key not configured. Click "🔑 Set API Key" in the top workspace toolbar.',
         });
         return;
@@ -655,7 +807,19 @@ ${ledgerContext}`;
 
       res.json({ reply: result.text, modelUsed: result.modelUsed });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'AI chat failed' });
+      if (err instanceof GeminiFallbackError) {
+        res.status(err.status >= 400 && err.status < 600 ? err.status : 500).json({
+          upstreamStatus: err.status,
+          triedModels: err.triedModels,
+          error: err.message,
+        });
+        return;
+      }
+      const parsedErr = parseServerGeminiErr(err);
+      res.status(parsedErr.status >= 400 && parsedErr.status < 600 ? parsedErr.status : 500).json({
+        upstreamStatus: parsedErr.status,
+        error: `Gemini Chat Error (HTTP ${parsedErr.status}): ${parsedErr.message}`,
+      });
     }
   });
 

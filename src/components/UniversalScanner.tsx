@@ -401,8 +401,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     ]);
   };
 
-  const resetExtractionState = () => {
-    setThumbnails([]);
+  const resetExtractionState = (preserveThumbnails = false) => {
+    if (!preserveThumbnails) {
+      setThumbnails([]);
+    }
     setRows([]);
     setPageAccountHints([]);
     setPageReportTypes([]);
@@ -440,13 +442,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           accountsContext: accounts.map((a) => ({ id: a.id, name: a.name, category: a.category })),
           text: `Scan Page ${params.pageNumber} row-by-row (Hindi Devanagari & English). ${params.contextHint} Preserve exact Debit, Credit, Running Balance, and Party Name with zero column shift. Skip Opening/Closing/Total/B/F/C/F summary lines from rows[].`,
           signal: params.signal,
-          timeoutMs: 25000,
+          timeoutMs: 28000,
         });
         return res.data || {};
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err || '');
-        // Never waste 25s retrying if user stopped scan or API key/400/401/403/404 failed
+        // Never waste time retrying if user stopped scan or API key/400/401/403/404 already failed across fallbacks
         if (
           cancelScanRef.current ||
           params.signal?.aborted ||
@@ -456,7 +458,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           msg.includes('(400)') ||
           msg.includes('(401)') ||
           msg.includes('(403)') ||
-          msg.includes('(404)')
+          msg.includes('(404)') ||
+          msg.includes('HTTP 400') ||
+          msg.includes('HTTP 401') ||
+          msg.includes('HTTP 403') ||
+          msg.includes('HTTP 404')
         ) {
           throw err;
         }
@@ -563,9 +569,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     }
   };
 
-  const runPdfFileScan = async (file: File) => {
+  const runPdfFileScan = async (file: File, isRetry = false) => {
     retryScanFnRef.current = () => {
-      void runPdfFileScan(file);
+      void runPdfFileScan(file, true);
     };
     setCanRetryScan(true);
     setScanning(true);
@@ -574,7 +580,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     scanAbortControllerRef.current?.abort();
     const abortCtrl = new AbortController();
     scanAbortControllerRef.current = abortCtrl;
-    resetExtractionState();
+    resetExtractionState(isRetry);
     setScanProgress(`Opening "${file.name}"...`);
 
     try {
@@ -691,6 +697,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           }
 
           batchPages.push({ pageNumber: p, base64, thumbUrl, localPayload, renderErr });
+          if (thumbUrl && thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY && !thumbAcc.some((t) => t.pageNumber === p)) {
+            thumbAcc.push({ pageNumber: p, dataUrl: thumbUrl });
+            setThumbnails([...thumbAcc]);
+          }
         }
 
         if (cancelScanRef.current) break;
@@ -709,9 +719,6 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
         await Promise.allSettled(
           batchPages.map(async (pg) => {
-            if (pg.thumbUrl) {
-              thumbAcc.push({ pageNumber: pg.pageNumber, dataUrl: pg.thumbUrl });
-            }
             try {
               let payload: PageExtractPayload | null = null;
               let usedLocalFallback = false;
@@ -842,11 +849,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
   const scanImagePayloads = async (
     items: Array<{ label: string; dataUrl: string; base64: string; mimeType: string }>,
-    appendToExisting: boolean
+    appendToExisting: boolean,
+    isRetry = false
   ) => {
     if (items.length === 0) return;
     retryScanFnRef.current = () => {
-      void scanImagePayloads(items, appendToExisting);
+      void scanImagePayloads(items, appendToExisting, true);
     };
     setCanRetryScan(true);
     setScanning(true);
@@ -871,10 +879,20 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       openingRawSide: appendToExisting ? firstPageOpeningRawSide : null,
       closingRawSide: appendToExisting ? lastReportedClosingRawSide : null,
     };
-    const thumbAcc = appendToExisting ? [...thumbnails] : [];
-
+    const initialThumbs = appendToExisting ? [...thumbnails] : [];
     if (!appendToExisting) {
-      resetExtractionState();
+      resetExtractionState(isRetry);
+    }
+
+    // Immediately show uploaded image thumbnails before AI calls start so they never vanish on 404/failure
+    const thumbAcc = [...initialThumbs];
+    if (!isRetry) {
+      for (let tIdx = 0; tIdx < items.length; tIdx++) {
+        if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
+          thumbAcc.push({ pageNumber: thumbAcc.length + 1, dataUrl: items[tIdx].dataUrl });
+        }
+      }
+      setThumbnails([...thumbAcc]);
     }
 
     setProgressStats({ done: 0, total: items.length, rowsFound: existingRows.length });
@@ -906,7 +924,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           });
 
           ingestExtractedPage(
-            thumbAcc.length + 1,
+            initialThumbs.length + i + 1,
             payload,
             hints,
             repTypes,
@@ -924,11 +942,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           }
         } finally {
           doneCount++;
-          if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
-            thumbAcc.push({ pageNumber: thumbAcc.length + 1, dataUrl: img.dataUrl });
+          if (thumbAcc.length > 0) {
+            setThumbnails([...thumbAcc]);
           }
-
-          setThumbnails([...thumbAcc]);
           setRows(verifyMathRunningBalances([...existingRows]));
           setPageAccountHints([...hints]);
           setPageReportTypes([...repTypes]);
@@ -1635,6 +1651,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                     🔑 Set API Key
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => excelInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
+                >
+                  📊 Excel / CSV Import
+                </button>
                 <button
                   type="button"
                   onClick={handleAddManualRow}
@@ -2566,7 +2589,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
               <button
                 type="button"
-                onClick={resetExtractionState}
+                onClick={() => resetExtractionState(false)}
                 className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:bg-slate-100"
               >
                 <Trash2 className="h-3.5 w-3.5" />

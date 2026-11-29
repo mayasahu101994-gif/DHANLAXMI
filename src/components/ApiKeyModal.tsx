@@ -4,6 +4,7 @@ import {
   getBrowserLocalGeminiApiKey,
   getStoredGeminiApiKey,
   hasEnvGeminiApiKey,
+  sanitizeGeminiApiKey,
   setStoredGeminiApiKey,
   verifyGeminiApiKey,
 } from '../lib/geminiClient';
@@ -34,15 +35,16 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
   if (!open) return null;
 
   const handleSave = () => {
-    const trimmed = inputKey.trim();
-    if (!trimmed) {
+    const cleaned = sanitizeGeminiApiKey(inputKey);
+    setInputKey(cleaned);
+    if (!cleaned) {
       setStatus({
         type: 'warn',
         msg: 'No key entered — manual accounting, Supabase sync, Khatabook, and Digital PDF/Excel remain active. Paste an AIza... key anytime to enable AI Scanner & Voice AI.',
       });
       return;
     }
-    setStoredGeminiApiKey(trimmed);
+    setStoredGeminiApiKey(cleaned);
     onKeyChanged(true);
     setStatus({ type: 'ok', msg: 'API Key saved cleanly in browser localStorage.' });
   };
@@ -58,7 +60,9 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
   };
 
   const handleTest = async () => {
-    const keyToTest = inputKey.trim() || getStoredGeminiApiKey();
+    const cleanedInput = sanitizeGeminiApiKey(inputKey);
+    if (cleanedInput) setInputKey(cleanedInput);
+    const keyToTest = cleanedInput || getStoredGeminiApiKey();
     setTesting(true);
     setStatus({ type: 'idle', msg: '' });
     try {

@@ -1,190 +1,6 @@
-================================================================================
-DHANLAXMI SMART HISAB AI — COMPLETE MASTER PROMPT & PRODUCTION SPECIFICATION
-================================================================================
+# Dhanlaxmi Smart Hisab AI - Complete Source Code Bundle
 
-Build a complete, production-ready, Hindi + English bilingual CSC / E-Mitra /
-SBI Sewa Kendra shop accounting & fintech ledger PWA named "Dhanlaxmi Smart
-Hisab AI" using React 19, TypeScript, Vite, Tailwind CSS v4, Express (server.ts
-with /api/* routes), Supabase (`@supabase/supabase-js`), and `@google/genai`.
-
---------------------------------------------------------------------------------
-1. SUPABASE PERSISTENCE & TALLY SINGLE-SIGN ACCOUNTING
---------------------------------------------------------------------------------
-- Connect directly to Supabase:
-  - SUPABASE_URL: https://mwixxkbszlzrqjvwhdri.supabase.co
-  - SHOP_ID: "DHANLAXMI-SHOP"
-- Tables:
-  - `shop_accounts` (id, shop_id, name, category, balance, created_at)
-  - `shop_transactions` (id, shop_id, from_account_id, to_account_id, amount,
-    fee, note, staff, source, created_at)
-  - `pending_alerts` (id, shop_id, source_app, raw_text, detected_type,
-    detected_amount, suggested_from_account, suggested_to_account, status,
-    created_at) — also stores KYC Vault records (`status: "kyc_vault"`,
-    `source_app: "KYC_VAULT"`) and Isolated Khatabook Reference records
-    (`status: "khatabook_vault"`, `source_app: "KHATABOOK_VAULT"`).
-- Tally Single-Sign Storage Rule:
-  - `raw < 0` => Debit (`Dr.`)
-  - `raw > 0` => Credit (`Cr.`)
-  - `raw === 0` => Settled
-- 3-Bucket Accounting Architecture (`src/lib/buckets.ts`):
-  - Bucket 1 (`bucket1`, `::asset`): 24×7 Apne Assets — Cash Galla, Cash Ghar
-    Pe, Banks, Portals (Mobisafar, Rapipay, PayPoint, E-Mitra, Airtel, DigiPay,
-    Digikhata, Use To Pay, Axis BC CSC, etc.). Debit-normal (`effective = -raw`).
-  - Bucket 2 (`bucket2`, `::udhari`): Udhari / Market / Customer Receivables.
-    Debit-normal (`effective = -raw`).
-  - Bucket 3 (`bucket3`, `::liability`): Financer, Loans & Credit Cards (Dena).
-    Credit-normal (`effective = +raw`).
-  - Formula: `Net Shuddh Hisab = Bucket 1 Assets + Bucket 2 Udhari - Bucket 3 Financer/Dena`.
-- Live Recalculation Guarantee:
-  - Every manual entry, edit, delete, undo, bulk update, scanner commit, or
-    swipe/convert immediately updates both React state and `shop_accounts` /
-    `shop_transactions` in Supabase, recalculating all KPI cards, Night Closing,
-    Passbook running balances, and displaying a live status banner (`Updated
-    [Account]: ₹X -> ₹Y` + register difference).
-
---------------------------------------------------------------------------------
-2. STRICT VISUAL COLOR SYSTEM & NON-INTRUSIVE SPECIAL KHATAS
---------------------------------------------------------------------------------
-- Apply forced colors at final card/row/export render level (`getAccountVisualMeta`
-  & `getTransactionVisualMeta`):
-  - Every Finance, Loan, and Dena (Credit / `bucket3`) account => GREEN (`emerald-700`).
-  - Vyapar Khata (`::vyapar`) => GREEN (`emerald-700`).
-  - Udhari (`bucket2`) and Kharcha Khata (`::kharcha`) => RED (`rose-700`).
-  - Mal Khata (`::mal`) => YELLOW (`amber-700`).
-  - Shop Assets (`bucket1`: Portals, Cash, Bank, FD, Dr. Assets) => BLUE (`blue-700`).
-  - Positive inflows / Commission / Profit => GREEN; Expenses / Debits => RED.
-- Non-Intrusive Balance Mode for Special Khatas (`::vyapar`, `::kharcha`, `::mal`):
-  - Entries inside Vyapar Khata, Kharcha Khata, and Mal Khata ONLY update their
-    own standalone khata balance/card and NEVER alter Bucket 1 Assets, Bucket 2
-    Udhari, Bucket 3 Financer/Loan, or Net Shuddh Hisab unless explicitly pushed
-    via the Main Hisab Push confirmation popup.
-- Learned Auto "Green Debit" Rule (`src/lib/greenDebitRules.ts`):
-  - Remembers accounts/portals marked as "Make Green Debit / Asset Dr." and
-    pre-selects Debit/Asset on future entries and scans, with a quick flip
-    `Dr. <-> Cr.` button on account cards.
-
---------------------------------------------------------------------------------
-3. DEDICATED KHATABOOK VIEW-ONLY / REFERENCE VAULT
---------------------------------------------------------------------------------
-- Dedicated top toolbar tab `📒 Khatabook` (`StandaloneKhatabookSection.tsx`):
-  - Imported Khatabook customers/entries stay completely isolated from main
-    balances with zero automatic impact on Assets, Udhari, or Loan totals.
-  - Khatabook customer import auto-fills the exact Khatabook name and checks for
-    existing duplicate accounts before creating new ones.
-  - Each Khatabook customer/entry has an explicit "Push to Main Hisab" button
-    opening `MainHisabPushModal` with target options (`Credit`, `Debit`, `Udhari`,
-    `Update/Replace`, `Assets`, `Loan`) and a `"क्या यह सही है? (Kya ye sahi hai?)"`
-    before/after preview confirmation before updating main Supabase accounts.
-
---------------------------------------------------------------------------------
-4. UNIVERSAL "↔ SWIPE / CONVERT TYPE" ACROSS ALL ACCOUNTS & LEDGER
---------------------------------------------------------------------------------
-- `"↔ Swipe Type / Move Amount"` button on every Account card, Multi-Account
-  Selection Bar, Today's Ledger rows, Full Ledger rows, and Passbook modal
-  (`SwipeConvertModal.tsx`, `src/lib/swipeConvert.ts`).
-- Two modes:
-  - Mode A (Convert Full Account Type / Bucket): Move 1 or N accounts between
-    Shop Assets (`bucket1`), Udhari (`bucket2`), Financer/Loan (`bucket3`),
-    Vyapar Khata, Kharcha Khata, and Mal Khata with optional Dr./Cr. sign alignment.
-  - Mode B (Swipe / Transfer Specific Amount ₹): Move any exact ₹ amount from a
-    Source account into an existing or newly created Target account/type.
-- Both modes show a `"क्या यह सही है?"` preview (Source, Target, Amount,
-  Resulting Balances, Resulting Colors) before committing to Supabase.
-
---------------------------------------------------------------------------------
-5. UPI & SCANNER APP HUB + LIVE SMS ALERTS
---------------------------------------------------------------------------------
-- `UpiScannerHub.tsx`, `QrScannersModal.tsx`, `UpiPaymentModal.tsx`, `EntryConfirmModal.tsx`:
-  - Upload & manage QR scanners mapped to specific Portals/Banks/Accounts.
-  - Receive on Scanner: deducts Cash Galla and lets operator select `Credit To`
-    destination (Portal like Mobisafar/Rapipay/Use To Pay/Axis BC CSC, linked
-    scanner account, or Main UPI Bank Account), confirming via `"क्या यह सही है?"`.
-  - PhonePe/GPay-style UPI Transfer / Pay: includes `"Money Transfer"` in
-    Purpose/Category (debits selected source UPI/Bank and credits Cash Galla),
-    plus regular expense/party debit with auto-debit confirmation.
-  - MacroDroid / Android SMS Webhook (`POST /api/sms-webhook`) with 12-digit UTR
-    & 3-minute duplicate shield, sound/voice alerts, and pending alert review.
-
---------------------------------------------------------------------------------
-6. AI HANDWRITTEN REGISTER, PHOTO & MULTI-PAGE PDF SCANNER
---------------------------------------------------------------------------------
-- `UniversalScanner.tsx` + `POST /api/gemini/extract` (`server.ts`):
-  - Client-side canvas image compression (`compressImageDataUrl`, max 1440px,
-    JPEG 0.75) + multi-page `pdfjs-dist` PDF text/image extraction + Excel/CSV.
-  - Fast server-side Gemini fallback chain:
-    `gemini-3.5-flash-lite` -> `gemini-3.5-flash` -> `gemini-flash-latest` ->
-    auto-discovered models (`discoverModels`).
-  - Bilingual Hindi (Devanagari) + English/Hinglish/short-name matching
-    (`findAccountMatchCandidates`) asking `"क्या यह [Account] खाता है?"` before
-    saving.
-  - Splits individual lines (Cash Galla, Banks, Portals, Credit Cards, Udhari)
-    and supports explicit `Add (+)` / `Minus (-)` / `Update-Replace (=)` actions.
-  - Supports single & Select-All Undo / Delete / Edit (`TxActionConfirmModal`,
-    `EditTransactionModal`).
-  - Multi-Portal & Multi-Account Selection Bar (`MultiPortalBulkModal.tsx`) for
-    bulk `+`, `-`, or exact balance replacement with `"क्या यह सही है?"` preview.
-
---------------------------------------------------------------------------------
-7. CUSTOMER KYC SEARCH & VAULT + NIGHT CLOSING + AI VOICE/CHAT
---------------------------------------------------------------------------------
-- `CustomerKycVault.tsx` (accessible from top toolbar `🔍 Customer KYC Search`,
-  inside Accounts/Customer module, and Quick Entry):
-  - Instant live bilingual Hindi/English search across ANY detail (Name, Mobile,
-    Aadhaar, PAN, Village/Address, Father/Spouse Name, Bank/Notes).
-  - Auto-fill into Quick Entry & printable Customer KYC slip.
-- `NightClosing.tsx` & `ReportsCenterModal.tsx`:
-  - Daily Night Closing reconciliation, physical Note Denomination Counter
-    (₹500, ₹200, ₹100, ₹50, ₹20, ₹10, coins), Cash Galla adjustment, Monthly
-    & CA/ITR Audit Excel/PDF export, WhatsApp Hisab summary.
-- Live Voice AI (`VoiceAiModal.tsx`) & Hisab Assistant (`HisabAssistantDrawer.tsx`).
-
---------------------------------------------------------------------------------
-8. PWA / STANDALONE APP CONFIGURATION
---------------------------------------------------------------------------------
-- Configured with `vite-plugin-pwa` (`registerType: 'autoUpdate'`, `devOptions.enabled: true`):
-  - Web App Manifest (`id: '/'`, `name: 'Dhanlaxmi Smart Hisab AI'`,
-    `short_name: 'SmartHisab'`, `display: 'standalone'`, `start_url: '/'`,
-    `scope: '/'`, `theme_color: '#1d4ed8'`, `background_color: '#f8fafc'`).
-  - Icons in `/public/`: `icon.svg`, `pwa-192x192.png` (`any`), `pwa-512x512.png`
-    (`any`), `pwa-maskable-512x512.png` (`maskable` with safe-zone padding), and
-    `apple-touch-icon.png` (180x180 PNG).
-  - In-app `PWAInstallButton` (Android/Windows Chrome/Edge + iOS guide, hidden
-    when installed in standalone mode) and `OfflineIndicator` banner.
-================================================================================
-
-================================================================================
-COMPLETE SOURCE CODE ARCHIVE — DHANLAXMI SMART HISAB AI
-================================================================================
-
-
-================================================================================
-FILE: .env.example
-================================================================================
-# GEMINI_API_KEY: Required for Gemini AI API calls.
-# AI Studio automatically injects this at runtime from user secrets.
-# Users configure this via the Secrets panel in the AI Studio UI.
-GEMINI_API_KEY="MY_GEMINI_API_KEY"
-
-# APP_URL: The URL where this applet is hosted.
-# AI Studio automatically injects this at runtime with the Cloud Run service URL.
-# Used for self-referential links, OAuth callbacks, and API endpoints.
-APP_URL="MY_APP_URL"
-
-================================================================================
-FILE: .gitignore
-================================================================================
-node_modules/
-build/
-dist/
-coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
-
-================================================================================
-FILE: README.md
-================================================================================
+===== FILE: README.md =====
 # Dhanlaxmi Smart Hisab AI — CSC & Sewa Kendra Ledger (Full Source & PWA)
 
 Complete, production-ready source code for **Dhanlaxmi Smart Hisab AI** — bilingual Hindi + English shop accounting, 3-Bucket Tally Dr./Cr. ledger, AI Handwritten/PDF Register Scanner, Khatabook View-Only Vault, UPI & Scanner App Hub, Customer KYC Search & Vault, Universal Swipe/Convert Type, and Night Closing Hisab.
@@ -250,9 +66,8 @@ This build includes a full Web App Manifest, Workbox Service Worker, and 192px/5
 - **Master Prompt Specification:** `public/dhanlaxmi-master-prompt.txt`
 - **Full Prompt + Code Text Bundle:** `public/dhanlaxmi-full-code-bundle.txt`
 
-================================================================================
-FILE: index.html
-================================================================================
+
+===== FILE: index.html =====
 <!doctype html>
 <html lang="en">
   <head>
@@ -291,9 +106,8 @@ FILE: index.html
   </body>
 </html>
 
-================================================================================
-FILE: metadata.json
-================================================================================
+
+===== FILE: metadata.json =====
 {
   "name": "Dhanlaxmi Smart Hisab AI",
   "description": "Hindi & English CSC / E-Mitra / SBI Sewa Kendra shop accounting, 3-Bucket Tally ledger, live mobile SMS alerts, AI scanner, and night closing hisab.",
@@ -301,9 +115,8 @@ FILE: metadata.json
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
 
-================================================================================
-FILE: package.json
-================================================================================
+
+===== FILE: package.json =====
 {
   "name": "react-example",
   "private": true,
@@ -349,9 +162,8 @@ FILE: package.json
   }
 }
 
-================================================================================
-FILE: server.ts
-================================================================================
+
+===== FILE: server.ts =====
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
@@ -371,72 +183,144 @@ const DEFAULT_SHOP_ID = 'DHANLAXMI-SHOP';
 const supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const PRIMARY_MODELS = [
-  'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
   'gemini-flash-latest',
 ];
-let cachedDiscoveredModels: string[] | null = null;
+const discoveredModelsByKeyPrefix = new Map<string, { ts: number; models: string[] }>();
+
+function sanitizeServerKey(raw?: string | null): string {
+  return String(raw || '').replace(/\s+/g, '');
+}
+
+function parseServerGeminiErr(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err || 'Gemini error');
+  const statusMatch = raw.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+  let status = statusMatch ? Number(statusMatch[1]) : 500;
+  let message = raw;
+  const jsonStart = raw.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart)) as {
+        error?: { code?: number; message?: string };
+      };
+      if (parsed?.error?.code) status = parsed.error.code;
+      if (parsed?.error?.message) message = parsed.error.message;
+    } catch {
+      // ignore non-JSON suffix
+    }
+  }
+  const lower = message.toLowerCase();
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('unauthenticated')
+  ) {
+    status = status === 500 ? 401 : status;
+  } else if (lower.includes('permission_denied')) {
+    status = status === 500 ? 403 : status;
+  } else if (lower.includes('not found') || lower.includes('not_found')) {
+    status = 404;
+  }
+  return { status, message: message.replace(/\s+/g, ' ').slice(0, 180) };
+}
+
+function isInvalidKeyMessage(status: number, message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated')
+  );
+}
 
 function isFallbackWorthyError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  const { status, message } = parseServerGeminiErr(err);
+  if (isInvalidKeyMessage(status, message)) return false;
+  const lower = message.toLowerCase();
   return (
-    msg.includes('404') ||
-    msg.includes('400') ||
-    msg.includes('429') ||
-    msg.includes('500') ||
-    msg.includes('502') ||
-    msg.includes('503') ||
-    msg.includes('504') ||
-    msg.includes('not found') ||
-    msg.includes('unavailable') ||
-    msg.includes('high demand') ||
-    msg.includes('overloaded') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('rate limit') ||
-    msg.includes('quota')
+    status === 404 ||
+    status === 400 ||
+    status === 429 ||
+    status >= 500 ||
+    lower.includes('not found') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota')
   );
 }
 
 async function discoverModels(apiKey: string): Promise<string[]> {
-  if (cachedDiscoveredModels && cachedDiscoveredModels.length > 0) {
-    return cachedDiscoveredModels;
+  const cacheKey = apiKey.slice(-10) || 'default';
+  const cached = discoveredModelsByKeyPrefix.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 5 * 60 * 1000 && cached.models.length > 0) {
+    return cached.models;
   }
-  try {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-    );
-    if (!resp.ok) return ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'];
-    const json = (await resp.json()) as {
-      models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
-    };
-    const list = (json.models || [])
-      .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
-      .map((m) => m.name.replace(/^models\//, ''))
-      .filter(
-        (n) =>
-          n.includes('gemini') &&
-          !n.includes('embedding') &&
-          !n.includes('tts') &&
-          !n.includes('image')
+  for (const ver of ['v1beta', 'v1'] as const) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/${ver}/models?key=${encodeURIComponent(apiKey)}`
       );
-    list.sort((a, b) => {
-      const score = (n: string) =>
-        (n.includes('3.5-flash-lite') ? 100 : 0) +
-        (n.includes('3.5-flash') ? 90 : 0) +
-        (n.includes('flash-latest') ? 85 : 0) +
-        (n.includes('2.5-flash-lite') ? 80 : 0) +
-        (n.includes('2.5-flash') ? 70 : 0) +
-        (n.includes('flash') ? 50 : 0) +
-        (n.includes('hydrogen') ? 40 : 0);
-      return score(b) - score(a);
-    });
-    cachedDiscoveredModels =
-      list.length > 0 ? list : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'];
-    return cachedDiscoveredModels;
-  } catch {
-    return ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'];
+      if (!resp.ok) continue;
+      const json = (await resp.json()) as {
+        models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
+      };
+      const list = (json.models || [])
+        .filter(
+          (m) =>
+            !m.supportedGenerationMethods ||
+            m.supportedGenerationMethods.includes('generateContent')
+        )
+        .map((m) => m.name.replace(/^models\//, ''))
+        .filter(
+          (n) =>
+            n.includes('gemini') &&
+            !n.includes('embedding') &&
+            !n.includes('tts') &&
+            !n.includes('imagen') &&
+            !n.includes('lyria') &&
+            !n.includes('veo')
+        );
+      list.sort((a, b) => {
+        const score = (n: string) =>
+          (n.includes('2.5-flash') && !n.includes('lite') ? 120 : 0) +
+          (n.includes('2.5-flash-lite') ? 115 : 0) +
+          (n.includes('3.5-flash') ? 105 : 0) +
+          (n.includes('4-hydrogen') ? 100 : 0) +
+          (n.includes('flash-latest') ? 95 : 0) +
+          (n.includes('3.1-flash-lite') ? 90 : 0) +
+          (n.includes('flash') ? 60 : 0) -
+          (n.includes('thinking') || n.includes('exp') ? 25 : 0);
+        return score(b) - score(a);
+      });
+      if (list.length > 0) {
+        discoveredModelsByKeyPrefix.set(cacheKey, { ts: Date.now(), models: list });
+        return list;
+      }
+    } catch {
+      // try next version
+    }
+  }
+  return ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
+}
+
+class GeminiFallbackError extends Error {
+  status: number;
+  triedModels: string[];
+  constructor(message: string, status: number, triedModels: string[]) {
+    super(message);
+    this.status = status;
+    this.triedModels = triedModels;
   }
 }
 
@@ -448,8 +332,9 @@ async function callGeminiWithFallback(
     jsonMode?: boolean;
   }
 ): Promise<{ text: string; modelUsed: string }> {
+  const cleanKey = sanitizeServerKey(apiKey);
   const ai = new GoogleGenAI({
-    apiKey,
+    apiKey: cleanKey,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -457,9 +342,14 @@ async function callGeminiWithFallback(
     },
   });
 
-  const tryList = async (models: string[]) => {
-    let lastErr: unknown = null;
+  const triedModels: string[] = [];
+  let lastStatus = 500;
+  let lastMsg = 'No Gemini model succeeded';
+
+  const tryList = async (models: string[]): Promise<{ text: string; modelUsed: string } | null> => {
     for (const model of models) {
+      if (triedModels.includes(model)) continue;
+      triedModels.push(model);
       try {
         const generatePromise = ai.models.generateContent({
           model,
@@ -477,29 +367,82 @@ async function callGeminiWithFallback(
         ]);
         return { text: response.text || '', modelUsed: model };
       } catch (err: unknown) {
-        lastErr = err;
+        const parsed = parseServerGeminiErr(err);
+        lastStatus = parsed.status;
+        lastMsg = parsed.message;
+        if (isInvalidKeyMessage(parsed.status, parsed.message)) {
+          throw new GeminiFallbackError(
+            `Gemini API Key अमान्य या restricted है (HTTP ${parsed.status}): ${parsed.message}`,
+            parsed.status,
+            triedModels
+          );
+        }
         if (isFallbackWorthyError(err)) {
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 200));
           continue;
         }
-        throw err;
+        throw new GeminiFallbackError(
+          `Gemini error (HTTP ${parsed.status}): ${parsed.message}`,
+          parsed.status,
+          triedModels
+        );
       }
     }
-    throw lastErr || new Error('No Gemini model succeeded');
+    return null;
   };
 
-  try {
-    return await tryList(PRIMARY_MODELS);
-  } catch (err: unknown) {
-    if (isFallbackWorthyError(err)) {
-      const discovered = await discoverModels(apiKey);
-      const remaining = discovered.filter((m) => !PRIMARY_MODELS.includes(m)).slice(0, 2);
-      if (remaining.length > 0) {
-        return await tryList(remaining);
-      }
-    }
-    throw err;
+  const primaryRes = await tryList(PRIMARY_MODELS);
+  if (primaryRes) return primaryRes;
+
+  const discovered = await discoverModels(cleanKey);
+  const remaining = discovered.filter((m) => !triedModels.includes(m)).slice(0, 5);
+  if (remaining.length > 0) {
+    const discRes = await tryList(remaining);
+    if (discRes) return discRes;
   }
+
+  // Final v1 REST fallback in case v1beta rejected model or systemInstruction
+  for (const model of [remaining[0], 'gemini-2.5-flash', 'gemini-2.5-flash-lite'].filter(Boolean) as string[]) {
+    try {
+      triedModels.push(`${model} (v1)`);
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(
+          model
+        )}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [{ text: `${options.systemInstruction}\n\n---\n` }, ...options.parts],
+              },
+            ],
+          }),
+        }
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text =
+          data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        return { text, modelUsed: `${model} (v1)` };
+      }
+      lastStatus = resp.status;
+      const errText = await resp.text().catch(() => resp.statusText);
+      lastMsg = parseServerGeminiErr(errText).message;
+    } catch (restErr) {
+      lastMsg = restErr instanceof Error ? restErr.message : 'REST fallback failed';
+    }
+  }
+
+  throw new GeminiFallbackError(
+    `Gemini API error (HTTP ${lastStatus}): ${lastMsg} [Tried: ${triedModels.slice(0, 6).join(', ')}]`,
+    lastStatus,
+    triedModels
+  );
 }
 
 function extractUtrFromText(text: string): string | null {
@@ -611,8 +554,8 @@ async function startServer() {
   // Verify Gemini API key server-side (zero browser calls to generativelanguage.googleapis.com)
   app.post('/api/gemini/verify-key', async (req, res) => {
     try {
-      const providedKey = String(req.body?.apiKey || req.header('x-gemini-api-key') || '').trim();
-      const envKey = String(process.env.GEMINI_API_KEY || '').trim();
+      const providedKey = sanitizeServerKey(String(req.body?.apiKey || req.header('x-gemini-api-key') || ''));
+      const envKey = sanitizeServerKey(String(process.env.GEMINI_API_KEY || ''));
       const keyToTest = providedKey || envKey;
 
       if (!keyToTest) {
@@ -625,18 +568,25 @@ async function startServer() {
         return;
       }
 
-      const resp = await fetch(
+      let resp = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(keyToTest)}`
       );
+      if (!resp.ok && resp.status === 404) {
+        const v1Resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1/models?key=${encodeURIComponent(keyToTest)}`
+        );
+        if (v1Resp.ok) resp = v1Resp;
+      }
       if (!resp.ok) {
         const errText = await resp.text().catch(() => '');
+        const parsedErr = parseServerGeminiErr(errText);
         res.status(200).json({
           ok: false,
           upstreamStatus: resp.status,
           error:
             resp.status === 404
-              ? 'Gemini model list returned 404 for this key/endpoint — check your key from https://aistudio.google.com/apikey. Manual accounting and Supabase sync remain active.'
-              : `Key validation returned status ${resp.status}: ${errText.slice(0, 140) || 'Invalid or restricted key.'}`,
+              ? `Gemini model list returned HTTP 404: ${parsedErr.message || 'Endpoint/model unavailable'}. Check your key at https://aistudio.google.com/apikey — Manual accounting and Supabase sync remain active.`
+              : `Key validation returned HTTP ${resp.status}: ${parsedErr.message || 'Invalid or restricted key.'}`,
         });
         return;
       }
@@ -822,9 +772,10 @@ async function startServer() {
   // Gemini Extraction Route (Receipt, Voice, Audio Transcribe, PDF/Register Scanner, Khatabook)
   app.post('/api/gemini/extract', async (req, res) => {
     try {
-      const apiKey = (req.header('x-gemini-api-key') || process.env.GEMINI_API_KEY || '').trim();
+      const apiKey = sanitizeServerKey(req.header('x-gemini-api-key') || process.env.GEMINI_API_KEY || '');
       if (!apiKey) {
         res.status(401).json({
+          upstreamStatus: 401,
           error:
             'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर Key सेव करें, या Digital Khatabook PDF / Excel-CSV / Manual Entry उपयोग करें।',
         });
@@ -974,16 +925,29 @@ Return valid JSON only:
       }
       res.json({ data: parsed, rawText: result.text, modelUsed: result.modelUsed });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'AI extraction failed' });
+      if (err instanceof GeminiFallbackError) {
+        res.status(err.status >= 400 && err.status < 600 ? err.status : 500).json({
+          upstreamStatus: err.status,
+          triedModels: err.triedModels,
+          error: err.message,
+        });
+        return;
+      }
+      const parsedErr = parseServerGeminiErr(err);
+      res.status(parsedErr.status >= 400 && parsedErr.status < 600 ? parsedErr.status : 500).json({
+        upstreamStatus: parsedErr.status,
+        error: `Gemini AI Error (HTTP ${parsedErr.status}): ${parsedErr.message}`,
+      });
     }
   });
 
   // Gemini Multi-turn Hisab Assistant Chat Route
   app.post('/api/gemini/chat', async (req, res) => {
     try {
-      const apiKey = (req.header('x-gemini-api-key') || process.env.GEMINI_API_KEY || '').trim();
+      const apiKey = sanitizeServerKey(req.header('x-gemini-api-key') || process.env.GEMINI_API_KEY || '');
       if (!apiKey) {
         res.status(401).json({
+          upstreamStatus: 401,
           error: 'Gemini API key not configured. Click "🔑 Set API Key" in the top workspace toolbar.',
         });
         return;
@@ -1009,7 +973,19 @@ ${ledgerContext}`;
 
       res.json({ reply: result.text, modelUsed: result.modelUsed });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'AI chat failed' });
+      if (err instanceof GeminiFallbackError) {
+        res.status(err.status >= 400 && err.status < 600 ? err.status : 500).json({
+          upstreamStatus: err.status,
+          triedModels: err.triedModels,
+          error: err.message,
+        });
+        return;
+      }
+      const parsedErr = parseServerGeminiErr(err);
+      res.status(parsedErr.status >= 400 && parsedErr.status < 600 ? parsedErr.status : 500).json({
+        upstreamStatus: parsedErr.status,
+        error: `Gemini Chat Error (HTTP ${parsedErr.status}): ${parsedErr.message}`,
+      });
     }
   });
 
@@ -1035,9 +1011,8 @@ ${ledgerContext}`;
 
 startServer();
 
-================================================================================
-FILE: tsconfig.json
-================================================================================
+
+===== FILE: tsconfig.json =====
 {
   "compilerOptions": {
     "target": "ES2022",
@@ -1067,9 +1042,8 @@ FILE: tsconfig.json
   "exclude": ["dist"]
 }
 
-================================================================================
-FILE: vercel.json
-================================================================================
+
+===== FILE: vercel.json =====
 {
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
@@ -1093,9 +1067,8 @@ FILE: vercel.json
   ]
 }
 
-================================================================================
-FILE: vite.config.ts
-================================================================================
+
+===== FILE: vite.config.ts =====
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
@@ -1226,9 +1199,164 @@ export default defineConfig(() => {
   };
 });
 
+
+===== FILE: public/dhanlaxmi-master-prompt.txt =====
 ================================================================================
-FILE: public/icon.svg
+DHANLAXMI SMART HISAB AI — COMPLETE MASTER PROMPT & PRODUCTION SPECIFICATION
 ================================================================================
+
+Build a complete, production-ready, Hindi + English bilingual CSC / E-Mitra /
+SBI Sewa Kendra shop accounting & fintech ledger PWA named "Dhanlaxmi Smart
+Hisab AI" using React 19, TypeScript, Vite, Tailwind CSS v4, Express (server.ts
+with /api/* routes), Supabase (`@supabase/supabase-js`), and `@google/genai`.
+
+--------------------------------------------------------------------------------
+1. SUPABASE PERSISTENCE & TALLY SINGLE-SIGN ACCOUNTING
+--------------------------------------------------------------------------------
+- Connect directly to Supabase:
+  - SUPABASE_URL: https://mwixxkbszlzrqjvwhdri.supabase.co
+  - SHOP_ID: "DHANLAXMI-SHOP"
+- Tables:
+  - `shop_accounts` (id, shop_id, name, category, balance, created_at)
+  - `shop_transactions` (id, shop_id, from_account_id, to_account_id, amount,
+    fee, note, staff, source, created_at)
+  - `pending_alerts` (id, shop_id, source_app, raw_text, detected_type,
+    detected_amount, suggested_from_account, suggested_to_account, status,
+    created_at) — also stores KYC Vault records (`status: "kyc_vault"`,
+    `source_app: "KYC_VAULT"`) and Isolated Khatabook Reference records
+    (`status: "khatabook_vault"`, `source_app: "KHATABOOK_VAULT"`).
+- Tally Single-Sign Storage Rule:
+  - `raw < 0` => Debit (`Dr.`)
+  - `raw > 0` => Credit (`Cr.`)
+  - `raw === 0` => Settled
+- 3-Bucket Accounting Architecture (`src/lib/buckets.ts`):
+  - Bucket 1 (`bucket1`, `::asset`): 24×7 Apne Assets — Cash Galla, Cash Ghar
+    Pe, Banks, Portals (Mobisafar, Rapipay, PayPoint, E-Mitra, Airtel, DigiPay,
+    Digikhata, Use To Pay, Axis BC CSC, etc.). Debit-normal (`effective = -raw`).
+  - Bucket 2 (`bucket2`, `::udhari`): Udhari / Market / Customer Receivables.
+    Debit-normal (`effective = -raw`).
+  - Bucket 3 (`bucket3`, `::liability`): Financer, Loans & Credit Cards (Dena).
+    Credit-normal (`effective = +raw`).
+  - Formula: `Net Shuddh Hisab = Bucket 1 Assets + Bucket 2 Udhari - Bucket 3 Financer/Dena`.
+- Live Recalculation Guarantee:
+  - Every manual entry, edit, delete, undo, bulk update, scanner commit, or
+    swipe/convert immediately updates both React state and `shop_accounts` /
+    `shop_transactions` in Supabase, recalculating all KPI cards, Night Closing,
+    Passbook running balances, and displaying a live status banner (`Updated
+    [Account]: ₹X -> ₹Y` + register difference).
+
+--------------------------------------------------------------------------------
+2. STRICT VISUAL COLOR SYSTEM & NON-INTRUSIVE SPECIAL KHATAS
+--------------------------------------------------------------------------------
+- Apply forced colors at final card/row/export render level (`getAccountVisualMeta`
+  & `getTransactionVisualMeta`):
+  - Every Finance, Loan, and Dena (Credit / `bucket3`) account => GREEN (`emerald-700`).
+  - Vyapar Khata (`::vyapar`) => GREEN (`emerald-700`).
+  - Udhari (`bucket2`) and Kharcha Khata (`::kharcha`) => RED (`rose-700`).
+  - Mal Khata (`::mal`) => YELLOW (`amber-700`).
+  - Shop Assets (`bucket1`: Portals, Cash, Bank, FD, Dr. Assets) => BLUE (`blue-700`).
+  - Positive inflows / Commission / Profit => GREEN; Expenses / Debits => RED.
+- Non-Intrusive Balance Mode for Special Khatas (`::vyapar`, `::kharcha`, `::mal`):
+  - Entries inside Vyapar Khata, Kharcha Khata, and Mal Khata ONLY update their
+    own standalone khata balance/card and NEVER alter Bucket 1 Assets, Bucket 2
+    Udhari, Bucket 3 Financer/Loan, or Net Shuddh Hisab unless explicitly pushed
+    via the Main Hisab Push confirmation popup.
+- Learned Auto "Green Debit" Rule (`src/lib/greenDebitRules.ts`):
+  - Remembers accounts/portals marked as "Make Green Debit / Asset Dr." and
+    pre-selects Debit/Asset on future entries and scans, with a quick flip
+    `Dr. <-> Cr.` button on account cards.
+
+--------------------------------------------------------------------------------
+3. DEDICATED KHATABOOK VIEW-ONLY / REFERENCE VAULT
+--------------------------------------------------------------------------------
+- Dedicated top toolbar tab `📒 Khatabook` (`StandaloneKhatabookSection.tsx`):
+  - Imported Khatabook customers/entries stay completely isolated from main
+    balances with zero automatic impact on Assets, Udhari, or Loan totals.
+  - Khatabook customer import auto-fills the exact Khatabook name and checks for
+    existing duplicate accounts before creating new ones.
+  - Each Khatabook customer/entry has an explicit "Push to Main Hisab" button
+    opening `MainHisabPushModal` with target options (`Credit`, `Debit`, `Udhari`,
+    `Update/Replace`, `Assets`, `Loan`) and a `"क्या यह सही है? (Kya ye sahi hai?)"`
+    before/after preview confirmation before updating main Supabase accounts.
+
+--------------------------------------------------------------------------------
+4. UNIVERSAL "↔ SWIPE / CONVERT TYPE" ACROSS ALL ACCOUNTS & LEDGER
+--------------------------------------------------------------------------------
+- `"↔ Swipe Type / Move Amount"` button on every Account card, Multi-Account
+  Selection Bar, Today's Ledger rows, Full Ledger rows, and Passbook modal
+  (`SwipeConvertModal.tsx`, `src/lib/swipeConvert.ts`).
+- Two modes:
+  - Mode A (Convert Full Account Type / Bucket): Move 1 or N accounts between
+    Shop Assets (`bucket1`), Udhari (`bucket2`), Financer/Loan (`bucket3`),
+    Vyapar Khata, Kharcha Khata, and Mal Khata with optional Dr./Cr. sign alignment.
+  - Mode B (Swipe / Transfer Specific Amount ₹): Move any exact ₹ amount from a
+    Source account into an existing or newly created Target account/type.
+- Both modes show a `"क्या यह सही है?"` preview (Source, Target, Amount,
+  Resulting Balances, Resulting Colors) before committing to Supabase.
+
+--------------------------------------------------------------------------------
+5. UPI & SCANNER APP HUB + LIVE SMS ALERTS
+--------------------------------------------------------------------------------
+- `UpiScannerHub.tsx`, `QrScannersModal.tsx`, `UpiPaymentModal.tsx`, `EntryConfirmModal.tsx`:
+  - Upload & manage QR scanners mapped to specific Portals/Banks/Accounts.
+  - Receive on Scanner: deducts Cash Galla and lets operator select `Credit To`
+    destination (Portal like Mobisafar/Rapipay/Use To Pay/Axis BC CSC, linked
+    scanner account, or Main UPI Bank Account), confirming via `"क्या यह सही है?"`.
+  - PhonePe/GPay-style UPI Transfer / Pay: includes `"Money Transfer"` in
+    Purpose/Category (debits selected source UPI/Bank and credits Cash Galla),
+    plus regular expense/party debit with auto-debit confirmation.
+  - MacroDroid / Android SMS Webhook (`POST /api/sms-webhook`) with 12-digit UTR
+    & 3-minute duplicate shield, sound/voice alerts, and pending alert review.
+
+--------------------------------------------------------------------------------
+6. AI HANDWRITTEN REGISTER, PHOTO & MULTI-PAGE PDF SCANNER
+--------------------------------------------------------------------------------
+- `UniversalScanner.tsx` + `POST /api/gemini/extract` (`server.ts`):
+  - Client-side canvas image compression (`compressImageDataUrl`, max 1440px,
+    JPEG 0.75) + multi-page `pdfjs-dist` PDF text/image extraction + Excel/CSV.
+  - Fast server-side Gemini fallback chain:
+    `gemini-3.5-flash-lite` -> `gemini-3.5-flash` -> `gemini-flash-latest` ->
+    auto-discovered models (`discoverModels`).
+  - Bilingual Hindi (Devanagari) + English/Hinglish/short-name matching
+    (`findAccountMatchCandidates`) asking `"क्या यह [Account] खाता है?"` before
+    saving.
+  - Splits individual lines (Cash Galla, Banks, Portals, Credit Cards, Udhari)
+    and supports explicit `Add (+)` / `Minus (-)` / `Update-Replace (=)` actions.
+  - Supports single & Select-All Undo / Delete / Edit (`TxActionConfirmModal`,
+    `EditTransactionModal`).
+  - Multi-Portal & Multi-Account Selection Bar (`MultiPortalBulkModal.tsx`) for
+    bulk `+`, `-`, or exact balance replacement with `"क्या यह सही है?"` preview.
+
+--------------------------------------------------------------------------------
+7. CUSTOMER KYC SEARCH & VAULT + NIGHT CLOSING + AI VOICE/CHAT
+--------------------------------------------------------------------------------
+- `CustomerKycVault.tsx` (accessible from top toolbar `🔍 Customer KYC Search`,
+  inside Accounts/Customer module, and Quick Entry):
+  - Instant live bilingual Hindi/English search across ANY detail (Name, Mobile,
+    Aadhaar, PAN, Village/Address, Father/Spouse Name, Bank/Notes).
+  - Auto-fill into Quick Entry & printable Customer KYC slip.
+- `NightClosing.tsx` & `ReportsCenterModal.tsx`:
+  - Daily Night Closing reconciliation, physical Note Denomination Counter
+    (₹500, ₹200, ₹100, ₹50, ₹20, ₹10, coins), Cash Galla adjustment, Monthly
+    & CA/ITR Audit Excel/PDF export, WhatsApp Hisab summary.
+- Live Voice AI (`VoiceAiModal.tsx`) & Hisab Assistant (`HisabAssistantDrawer.tsx`).
+
+--------------------------------------------------------------------------------
+8. PWA / STANDALONE APP CONFIGURATION
+--------------------------------------------------------------------------------
+- Configured with `vite-plugin-pwa` (`registerType: 'autoUpdate'`, `devOptions.enabled: true`):
+  - Web App Manifest (`id: '/'`, `name: 'Dhanlaxmi Smart Hisab AI'`,
+    `short_name: 'SmartHisab'`, `display: 'standalone'`, `start_url: '/'`,
+    `scope: '/'`, `theme_color: '#1d4ed8'`, `background_color: '#f8fafc'`).
+  - Icons in `/public/`: `icon.svg`, `pwa-192x192.png` (`any`), `pwa-512x512.png`
+    (`any`), `pwa-maskable-512x512.png` (`maskable` with safe-zone padding), and
+    `apple-touch-icon.png` (180x180 PNG).
+  - In-app `PWAInstallButton` (Android/Windows Chrome/Edge + iOS guide, hidden
+    when installed in standalone mode) and `OfflineIndicator` banner.
+================================================================================
+
+
+===== FILE: public/icon.svg =====
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
@@ -1249,9 +1377,8 @@ FILE: public/icon.svg
   <circle cx="372" cy="144" r="24" fill="#10b981" stroke="#ffffff" stroke-width="6" />
 </svg>
 
-================================================================================
-FILE: src/App.tsx
-================================================================================
+
+===== FILE: src/App.tsx =====
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mic,
@@ -5150,9 +5277,8 @@ Period: ${dateRange.label} | Staff: ${staff}
   );
 }
 
-================================================================================
-FILE: src/index.css
-================================================================================
+
+===== FILE: src/index.css =====
 @import "tailwindcss";
 
 @layer base {
@@ -5199,9 +5325,8 @@ FILE: src/index.css
   }
 }
 
-================================================================================
-FILE: src/main.tsx
-================================================================================
+
+===== FILE: src/main.tsx =====
 import {createRoot} from 'react-dom/client';
 import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
@@ -5211,9 +5336,8 @@ registerSW({immediate: true});
 
 createRoot(document.getElementById('root')!).render(<App />);
 
-================================================================================
-FILE: src/components/AccountsDirectory.tsx
-================================================================================
+
+===== FILE: src/components/AccountsDirectory.tsx =====
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
@@ -7484,9 +7608,8 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/AlertsPanel.tsx
-================================================================================
+
+===== FILE: src/components/AlertsPanel.tsx =====
 import React, { useState, useMemo } from 'react';
 import {
   Bell,
@@ -8284,15 +8407,15 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/ApiKeyModal.tsx
-================================================================================
+
+===== FILE: src/components/ApiKeyModal.tsx =====
 import React, { useState, useEffect } from 'react';
 import { Key, X, CheckCircle2, Trash2, ShieldCheck, AlertCircle, Info } from 'lucide-react';
 import {
   getBrowserLocalGeminiApiKey,
   getStoredGeminiApiKey,
   hasEnvGeminiApiKey,
+  sanitizeGeminiApiKey,
   setStoredGeminiApiKey,
   verifyGeminiApiKey,
 } from '../lib/geminiClient';
@@ -8323,15 +8446,16 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
   if (!open) return null;
 
   const handleSave = () => {
-    const trimmed = inputKey.trim();
-    if (!trimmed) {
+    const cleaned = sanitizeGeminiApiKey(inputKey);
+    setInputKey(cleaned);
+    if (!cleaned) {
       setStatus({
         type: 'warn',
         msg: 'No key entered — manual accounting, Supabase sync, Khatabook, and Digital PDF/Excel remain active. Paste an AIza... key anytime to enable AI Scanner & Voice AI.',
       });
       return;
     }
-    setStoredGeminiApiKey(trimmed);
+    setStoredGeminiApiKey(cleaned);
     onKeyChanged(true);
     setStatus({ type: 'ok', msg: 'API Key saved cleanly in browser localStorage.' });
   };
@@ -8347,7 +8471,9 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
   };
 
   const handleTest = async () => {
-    const keyToTest = inputKey.trim() || getStoredGeminiApiKey();
+    const cleanedInput = sanitizeGeminiApiKey(inputKey);
+    if (cleanedInput) setInputKey(cleanedInput);
+    const keyToTest = cleanedInput || getStoredGeminiApiKey();
     setTesting(true);
     setStatus({ type: 'idle', msg: '' });
     try {
@@ -8495,9 +8621,8 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose, onKeyCh
   );
 };
 
-================================================================================
-FILE: src/components/CustomerKycVault.tsx
-================================================================================
+
+===== FILE: src/components/CustomerKycVault.tsx =====
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
@@ -9592,9 +9717,8 @@ export const CustomerKycVault: React.FC<CustomerKycVaultProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/EditTransactionModal.tsx
-================================================================================
+
+===== FILE: src/components/EditTransactionModal.tsx =====
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pencil, X, Check, Loader2, ArrowRight } from 'lucide-react';
 import type { EditTransactionDraft, ShopAccount, ShopTransaction } from '../types/hisab';
@@ -9966,9 +10090,8 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/EntryConfirmModal.tsx
-================================================================================
+
+===== FILE: src/components/EntryConfirmModal.tsx =====
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
@@ -10526,9 +10649,8 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/HisabAssistantDrawer.tsx
-================================================================================
+
+===== FILE: src/components/HisabAssistantDrawer.tsx =====
 import React, { useState, useRef, useEffect } from 'react';
 import { X, Send, Mic, MicOff, Bot, Loader2 } from 'lucide-react';
 import type { ChatMessage, ShopAccount, ShopTransaction } from '../types/hisab';
@@ -10791,9 +10913,8 @@ ${recentTx}`;
   );
 };
 
-================================================================================
-FILE: src/components/LedgerFeed.tsx
-================================================================================
+
+===== FILE: src/components/LedgerFeed.tsx =====
 import React, { useMemo, useState } from 'react';
 import { Search, Trash2, MessageCircle, BookOpen, Undo2, X, Pencil, ArrowLeftRight } from 'lucide-react';
 import type { ShopAccount, ShopTransaction, SwipeConvertModalRequest } from '../types/hisab';
@@ -11235,9 +11356,8 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/MainHisabPushModal.tsx
-================================================================================
+
+===== FILE: src/components/MainHisabPushModal.tsx =====
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
@@ -11728,9 +11848,8 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/MultiPortalBulkModal.tsx
-================================================================================
+
+===== FILE: src/components/MultiPortalBulkModal.tsx =====
 import React, { useMemo } from 'react';
 import { AlertCircle, ArrowRight, CheckCircle2, Loader2, Sparkles, X } from 'lucide-react';
 import type {
@@ -12036,9 +12155,9 @@ export const MultiPortalBulkModal: React.FC<MultiPortalBulkModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/NightClosing.tsx
-================================================================================
+
+
+===== FILE: src/components/NightClosing.tsx =====
 import React, { useMemo, useState } from 'react';
 import {
   Calculator,
@@ -12889,9 +13008,8 @@ Date: ${new Date().toLocaleDateString('en-IN')} | Staff: ${staff}
   );
 };
 
-================================================================================
-FILE: src/components/PWAInstallButton.tsx
-================================================================================
+
+===== FILE: src/components/PWAInstallButton.tsx =====
 import React, { useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
@@ -12984,9 +13102,8 @@ export const OfflineIndicator: React.FC = () => {
   );
 };
 
-================================================================================
-FILE: src/components/PassbookModal.tsx
-================================================================================
+
+===== FILE: src/components/PassbookModal.tsx =====
 import React, { useMemo, useRef, useState } from 'react';
 import {
   X,
@@ -13534,9 +13651,8 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/QrScannersModal.tsx
-================================================================================
+
+===== FILE: src/components/QrScannersModal.tsx =====
 import React, { useRef, useState } from 'react';
 import { QrCode, Plus, Pencil, Trash2, X, Play, Check, Upload, Image as ImageIcon } from 'lucide-react';
 import type { ShopAccount, ShopQrScanner } from '../types/hisab';
@@ -14079,9 +14195,8 @@ export const QrScannersModal: React.FC<QrScannersModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/QuickEntryPanel.tsx
-================================================================================
+
+===== FILE: src/components/QuickEntryPanel.tsx =====
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Camera,
@@ -16000,9 +16115,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/ReportsCenterModal.tsx
-================================================================================
+
+===== FILE: src/components/ReportsCenterModal.tsx =====
 import React, { useMemo } from 'react';
 import { X, FileSpreadsheet, FileText, MessageCircle, Download } from 'lucide-react';
 import type { ShopAccount, ShopTransaction, StaffMember } from '../types/hisab';
@@ -16239,9 +16353,8 @@ Period: ${periodLabel} | Staff: ${staff}
   );
 };
 
-================================================================================
-FILE: src/components/StandaloneKhatabookSection.tsx
-================================================================================
+
+===== FILE: src/components/StandaloneKhatabookSection.tsx =====
 import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
@@ -16742,9 +16855,8 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
   );
 };
 
-================================================================================
-FILE: src/components/SwipeConvertModal.tsx
-================================================================================
+
+===== FILE: src/components/SwipeConvertModal.tsx =====
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
@@ -17630,9 +17742,8 @@ export const SwipeConvertModal: React.FC<SwipeConvertModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/TxActionConfirmModal.tsx
-================================================================================
+
+===== FILE: src/components/TxActionConfirmModal.tsx =====
 import React, { useMemo, useState, useEffect } from 'react';
 import { Undo2, Trash2, X, AlertTriangle, Loader2, Check } from 'lucide-react';
 import type { ShopAccount, ShopTransaction } from '../types/hisab';
@@ -17857,9 +17968,8 @@ export const TxActionConfirmModal: React.FC<TxActionConfirmModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/UniversalScanner.tsx
-================================================================================
+
+===== FILE: src/components/UniversalScanner.tsx =====
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -18263,8 +18373,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     ]);
   };
 
-  const resetExtractionState = () => {
-    setThumbnails([]);
+  const resetExtractionState = (preserveThumbnails = false) => {
+    if (!preserveThumbnails) {
+      setThumbnails([]);
+    }
     setRows([]);
     setPageAccountHints([]);
     setPageReportTypes([]);
@@ -18302,13 +18414,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           accountsContext: accounts.map((a) => ({ id: a.id, name: a.name, category: a.category })),
           text: `Scan Page ${params.pageNumber} row-by-row (Hindi Devanagari & English). ${params.contextHint} Preserve exact Debit, Credit, Running Balance, and Party Name with zero column shift. Skip Opening/Closing/Total/B/F/C/F summary lines from rows[].`,
           signal: params.signal,
-          timeoutMs: 25000,
+          timeoutMs: 28000,
         });
         return res.data || {};
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err || '');
-        // Never waste 25s retrying if user stopped scan or API key/400/401/403/404 failed
+        // Never waste time retrying if user stopped scan or API key/400/401/403/404 already failed across fallbacks
         if (
           cancelScanRef.current ||
           params.signal?.aborted ||
@@ -18318,7 +18430,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           msg.includes('(400)') ||
           msg.includes('(401)') ||
           msg.includes('(403)') ||
-          msg.includes('(404)')
+          msg.includes('(404)') ||
+          msg.includes('HTTP 400') ||
+          msg.includes('HTTP 401') ||
+          msg.includes('HTTP 403') ||
+          msg.includes('HTTP 404')
         ) {
           throw err;
         }
@@ -18425,9 +18541,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     }
   };
 
-  const runPdfFileScan = async (file: File) => {
+  const runPdfFileScan = async (file: File, isRetry = false) => {
     retryScanFnRef.current = () => {
-      void runPdfFileScan(file);
+      void runPdfFileScan(file, true);
     };
     setCanRetryScan(true);
     setScanning(true);
@@ -18436,7 +18552,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     scanAbortControllerRef.current?.abort();
     const abortCtrl = new AbortController();
     scanAbortControllerRef.current = abortCtrl;
-    resetExtractionState();
+    resetExtractionState(isRetry);
     setScanProgress(`Opening "${file.name}"...`);
 
     try {
@@ -18553,6 +18669,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           }
 
           batchPages.push({ pageNumber: p, base64, thumbUrl, localPayload, renderErr });
+          if (thumbUrl && thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY && !thumbAcc.some((t) => t.pageNumber === p)) {
+            thumbAcc.push({ pageNumber: p, dataUrl: thumbUrl });
+            setThumbnails([...thumbAcc]);
+          }
         }
 
         if (cancelScanRef.current) break;
@@ -18571,9 +18691,6 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
         await Promise.allSettled(
           batchPages.map(async (pg) => {
-            if (pg.thumbUrl) {
-              thumbAcc.push({ pageNumber: pg.pageNumber, dataUrl: pg.thumbUrl });
-            }
             try {
               let payload: PageExtractPayload | null = null;
               let usedLocalFallback = false;
@@ -18704,11 +18821,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
   const scanImagePayloads = async (
     items: Array<{ label: string; dataUrl: string; base64: string; mimeType: string }>,
-    appendToExisting: boolean
+    appendToExisting: boolean,
+    isRetry = false
   ) => {
     if (items.length === 0) return;
     retryScanFnRef.current = () => {
-      void scanImagePayloads(items, appendToExisting);
+      void scanImagePayloads(items, appendToExisting, true);
     };
     setCanRetryScan(true);
     setScanning(true);
@@ -18733,10 +18851,20 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       openingRawSide: appendToExisting ? firstPageOpeningRawSide : null,
       closingRawSide: appendToExisting ? lastReportedClosingRawSide : null,
     };
-    const thumbAcc = appendToExisting ? [...thumbnails] : [];
-
+    const initialThumbs = appendToExisting ? [...thumbnails] : [];
     if (!appendToExisting) {
-      resetExtractionState();
+      resetExtractionState(isRetry);
+    }
+
+    // Immediately show uploaded image thumbnails before AI calls start so they never vanish on 404/failure
+    const thumbAcc = [...initialThumbs];
+    if (!isRetry) {
+      for (let tIdx = 0; tIdx < items.length; tIdx++) {
+        if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
+          thumbAcc.push({ pageNumber: thumbAcc.length + 1, dataUrl: items[tIdx].dataUrl });
+        }
+      }
+      setThumbnails([...thumbAcc]);
     }
 
     setProgressStats({ done: 0, total: items.length, rowsFound: existingRows.length });
@@ -18768,7 +18896,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           });
 
           ingestExtractedPage(
-            thumbAcc.length + 1,
+            initialThumbs.length + i + 1,
             payload,
             hints,
             repTypes,
@@ -18786,11 +18914,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           }
         } finally {
           doneCount++;
-          if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
-            thumbAcc.push({ pageNumber: thumbAcc.length + 1, dataUrl: img.dataUrl });
+          if (thumbAcc.length > 0) {
+            setThumbnails([...thumbAcc]);
           }
-
-          setThumbnails([...thumbAcc]);
           setRows(verifyMathRunningBalances([...existingRows]));
           setPageAccountHints([...hints]);
           setPageReportTypes([...repTypes]);
@@ -19497,6 +19623,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                     🔑 Set API Key
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => excelInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
+                >
+                  📊 Excel / CSV Import
+                </button>
                 <button
                   type="button"
                   onClick={handleAddManualRow}
@@ -20428,7 +20561,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
               <button
                 type="button"
-                onClick={resetExtractionState}
+                onClick={() => resetExtractionState(false)}
                 className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:bg-slate-100"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -21012,9 +21145,8 @@ export const UniversalScanner: React.FC<UniversalScannerProps> = (props) => (
   </ScannerErrorBoundary>
 );
 
-================================================================================
-FILE: src/components/UpiPaymentModal.tsx
-================================================================================
+
+===== FILE: src/components/UpiPaymentModal.tsx =====
 import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import type { ItrClass, PendingScannerConfirm, ShopAccount } from '../types/hisab';
@@ -21207,9 +21339,8 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/UpiScannerHub.tsx
-================================================================================
+
+===== FILE: src/components/UpiScannerHub.tsx =====
 import React, { useMemo, useRef, useState } from 'react';
 import {
   QrCode,
@@ -22547,9 +22678,8 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   );
 };
 
-================================================================================
-FILE: src/components/VoiceAiModal.tsx
-================================================================================
+
+===== FILE: src/components/VoiceAiModal.tsx =====
 import React, { useState, useRef, useEffect } from 'react';
 import { Mic, MicOff, X, Sparkles, Check, Loader2, Volume2 } from 'lucide-react';
 import type { EntryMode, ItrClass, ShopAccount, StaffMember } from '../types/hisab';
@@ -22983,9 +23113,8 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
   );
 };
 
-================================================================================
-FILE: src/hooks/usePWAInstall.ts
-================================================================================
+
+===== FILE: src/hooks/usePWAInstall.ts =====
 import { useEffect, useState } from 'react';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -23068,9 +23197,8 @@ export function useOnlineStatus() {
   return isOnline;
 }
 
-================================================================================
-FILE: src/lib/accounting.ts
-================================================================================
+
+===== FILE: src/lib/accounting.ts =====
 import type { DatePeriod, ShopAccount, ShopTransaction, SpecialKhataKind } from '../types/hisab';
 import {
   computeBucketTotals,
@@ -23663,9 +23791,8 @@ export function getItrTagLabel(note: string): { tag: string; colorClass: string 
   return null;
 }
 
-================================================================================
-FILE: src/lib/buckets.ts
-================================================================================
+
+===== FILE: src/lib/buckets.ts =====
 import type { BucketType, ShopAccount, SpecialKhataKind } from '../types/hisab';
 
 export function getBaseCategory(category: string): string {
@@ -23909,9 +24036,8 @@ export function computeBucketTotals(accounts: ShopAccount[]) {
   };
 }
 
-================================================================================
-FILE: src/lib/downloadBackup.ts
-================================================================================
+
+===== FILE: src/lib/downloadBackup.ts =====
 function triggerBlobDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -23989,9 +24115,8 @@ export async function downloadVerifiedText(
   throw new Error(lastErr);
 }
 
-================================================================================
-FILE: src/lib/exportUtils.ts
-================================================================================
+
+===== FILE: src/lib/exportUtils.ts =====
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -24621,22 +24746,28 @@ export function exportCaItrAuditPdf(accounts: ShopAccount[], summary: CaItrSumma
   doc.save(`Dhanlaxmi_CA_ITR_Audit_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
-================================================================================
-FILE: src/lib/geminiClient.ts
-================================================================================
+
+===== FILE: src/lib/geminiClient.ts =====
 export const GEMINI_KEY_STORAGE_KEY = 'dhanlaxmi_gemini_api_key';
 
 const DIRECT_FALLBACK_MODELS = [
-  'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
   'gemini-flash-latest',
-  'gemini-2.0-flash',
 ];
+
+export function sanitizeGeminiApiKey(raw?: string | null): string {
+  return String(raw || '').replace(/\s+/g, '');
+}
 
 function getClientEnvApiKey(): string {
   try {
     const env = (import.meta as unknown as { env?: Record<string, string> }).env;
-    return env?.VITE_GEMINI_API_KEY?.trim() || env?.VITE_API_KEY?.trim() || '';
+    return sanitizeGeminiApiKey(env?.VITE_GEMINI_API_KEY || env?.VITE_API_KEY || '');
   } catch {
     return '';
   }
@@ -24644,7 +24775,7 @@ function getClientEnvApiKey(): string {
 
 export function getBrowserLocalGeminiApiKey(): string {
   try {
-    return localStorage.getItem(GEMINI_KEY_STORAGE_KEY)?.trim() || '';
+    return sanitizeGeminiApiKey(localStorage.getItem(GEMINI_KEY_STORAGE_KEY));
   } catch {
     return '';
   }
@@ -24662,8 +24793,9 @@ export function getStoredGeminiApiKey(): string {
 
 export function setStoredGeminiApiKey(key: string): void {
   try {
-    if (key.trim()) {
-      localStorage.setItem(GEMINI_KEY_STORAGE_KEY, key.trim());
+    const clean = sanitizeGeminiApiKey(key);
+    if (clean) {
+      localStorage.setItem(GEMINI_KEY_STORAGE_KEY, clean);
     } else {
       localStorage.removeItem(GEMINI_KEY_STORAGE_KEY);
     }
@@ -24689,40 +24821,149 @@ export interface KeyCheckResult {
   error?: string;
 }
 
-function formatGeminiHttpError(status: number, rawMsg?: string): string {
-  if (status === 401 || status === 403) {
-    return 'Gemini API Key अमान्य या restricted है (401/403)। "🔑 Set API Key" में सही Key पेस्ट करें — तब तक Manual Accounting, Khatabook और Supabase Sync चालू हैं।';
+function parseGoogleErrorDetail(rawMsg?: string): {
+  code?: number;
+  status?: string;
+  message: string;
+} {
+  const text = String(rawMsg || '').trim();
+  if (!text) return { message: '' };
+  try {
+    const parsed = JSON.parse(text) as {
+      error?: { code?: number; status?: string; message?: string };
+      message?: string;
+    };
+    if (parsed?.error?.message) {
+      return {
+        code: parsed.error.code,
+        status: parsed.error.status,
+        message: parsed.error.message.trim(),
+      };
+    }
+    if (parsed?.message) {
+      return { message: parsed.message.trim() };
+    }
+  } catch {
+    // not JSON, fall back to clean text
   }
-  if (status === 404) {
-    return 'Gemini API endpoint/model उपलब्ध नहीं है (404)। अपनी API Key या Internet जांचें — Manual Accounting, Digital PDF/Excel, Khatabook और Supabase Sync पूरी तरह चालू हैं।';
+  return { message: text.replace(/\s+/g, ' ').slice(0, 180) };
+}
+
+function isInvalidKeyError(status: number, rawMsg: string): boolean {
+  const lower = rawMsg.toLowerCase();
+  return (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated')
+  );
+}
+
+function formatGeminiHttpError(
+  status: number,
+  rawMsg?: string,
+  triedModels?: string[]
+): string {
+  const detail = parseGoogleErrorDetail(rawMsg);
+  const conciseReason = detail.message || 'Unknown Gemini error';
+  const effectiveStatus = detail.code && status === 500 ? detail.code : status;
+  const triedSuffix =
+    triedModels && triedModels.length > 0
+      ? ` [Tried: ${triedModels.slice(0, 5).join(', ')}${triedModels.length > 5 ? ` +${triedModels.length - 5}` : ''}]`
+      : '';
+
+  if (isInvalidKeyError(effectiveStatus, conciseReason)) {
+    return `Gemini API Key अमान्य या restricted है (HTTP ${effectiveStatus || 403}): ${conciseReason.slice(0, 140)}। "🔑 Set API Key" में सही Key सेव करें — तब तक Excel/CSV Import, Manual Khatabook और Supabase Sync चालू हैं।`;
   }
-  if (status === 400) {
-    return `Gemini request अमान्य है (400): ${(rawMsg || 'Invalid request or API key').slice(0, 140)}`;
+  if (effectiveStatus === 404) {
+    return `Gemini API model/endpoint उपलब्ध नहीं है (HTTP 404): ${conciseReason.slice(0, 140)}${triedSuffix}। "🔑 Set API Key" जांचें या Retry Scan करें — Excel/CSV Import और Manual Khatabook Entry चालू हैं।`;
   }
-  if (status === 429) {
-    return 'Gemini API rate limit / quota समाप्त हो गया है (429)। थोड़ी देर बाद प्रयास करें या Manual / Digital PDF का उपयोग करें।';
+  if (effectiveStatus === 400) {
+    return `Gemini request अमान्य है (HTTP 400): ${conciseReason.slice(0, 150)}${triedSuffix}`;
   }
-  return rawMsg || `AI request failed (${status}) — Manual Accounting और Supabase Sync चालू हैं।`;
+  if (effectiveStatus === 429) {
+    return `Gemini API quota / rate limit समाप्त है (HTTP 429): ${conciseReason.slice(0, 140)}। थोड़ी देर बाद Retry करें या Excel/CSV Import व Manual Khatabook उपयोग करें।`;
+  }
+  if (effectiveStatus === 0) {
+    return `Gemini से नेटवर्क संपर्क नहीं हो पाया: ${conciseReason.slice(0, 140)}। Internet जांचें या Retry Scan दबाएं — Excel/CSV Import और Manual Khatabook चालू हैं।`;
+  }
+  return `Gemini AI त्रुटि (HTTP ${effectiveStatus}): ${conciseReason.slice(0, 150)}${triedSuffix} — Excel/CSV Import और Manual Khatabook चालू हैं।`;
+}
+
+async function fetchModelsFromEndpoint(
+  key: string,
+  apiVersion: 'v1beta' | 'v1',
+  signal?: AbortSignal
+): Promise<{
+  ok: boolean;
+  status: number;
+  rawErr: string;
+  models: string[];
+}> {
+  const resp = await fetch(
+    `https://generativelanguage.googleapis.com/${apiVersion}/models?key=${encodeURIComponent(key)}`,
+    { signal }
+  );
+  if (!resp.ok) {
+    const rawErr = await resp.text().catch(() => resp.statusText);
+    return { ok: false, status: resp.status, rawErr, models: [] };
+  }
+  const data = (await resp.json().catch(() => ({}))) as {
+    models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
+  };
+  const models = (data.models || [])
+    .filter((m) =>
+      !m.supportedGenerationMethods ||
+      m.supportedGenerationMethods.includes('generateContent')
+    )
+    .map((m) => m.name.replace(/^models\//, ''))
+    .filter(
+      (n) =>
+        n.includes('gemini') &&
+        !n.includes('embedding') &&
+        !n.includes('tts') &&
+        !n.includes('imagen') &&
+        !n.includes('lyria') &&
+        !n.includes('veo')
+    );
+
+  models.sort((a, b) => {
+    const score = (n: string) =>
+      (n.includes('2.5-flash') && !n.includes('lite') ? 120 : 0) +
+      (n.includes('2.5-flash-lite') ? 115 : 0) +
+      (n.includes('3.5-flash') ? 105 : 0) +
+      (n.includes('4-hydrogen') ? 100 : 0) +
+      (n.includes('flash-latest') ? 95 : 0) +
+      (n.includes('3.1-flash-lite') ? 90 : 0) +
+      (n.includes('flash') ? 60 : 0) -
+      (n.includes('thinking') || n.includes('exp') ? 25 : 0);
+    return score(b) - score(a);
+  });
+
+  return { ok: true, status: resp.status, rawErr: '', models };
 }
 
 async function verifyKeyDirectWithGemini(key: string): Promise<KeyCheckResult> {
+  const cleanKey = sanitizeGeminiApiKey(key);
   try {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`
-    );
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
+    let check = await fetchModelsFromEndpoint(cleanKey, 'v1beta');
+    if (!check.ok && check.status === 404) {
+      const v1Check = await fetchModelsFromEndpoint(cleanKey, 'v1');
+      if (v1Check.ok) check = v1Check;
+    }
+    if (!check.ok) {
       return {
         ok: false,
         savedLocally: true,
-        error: formatGeminiHttpError(resp.status, errText),
+        error: formatGeminiHttpError(check.status, check.rawErr),
       };
     }
-    const data = (await resp.json().catch(() => ({}))) as { models?: Array<{ name: string }> };
     return {
       ok: true,
       savedLocally: true,
-      modelsCount: data.models?.length || 0,
+      modelsCount: check.models.length,
     };
   } catch (err) {
     return {
@@ -24737,7 +24978,7 @@ async function verifyKeyDirectWithGemini(key: string): Promise<KeyCheckResult> {
 }
 
 export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResult> {
-  const candidate = apiKey?.trim() || getStoredGeminiApiKey();
+  const candidate = sanitizeGeminiApiKey(apiKey) || getStoredGeminiApiKey();
   const headers = getHeaders();
   if (candidate) {
     headers['x-gemini-api-key'] = candidate;
@@ -24769,6 +25010,7 @@ export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResul
       missingKey?: boolean;
       modelsCount?: number;
       usingServerEnv?: boolean;
+      upstreamStatus?: number;
       error?: string;
     };
 
@@ -24780,7 +25022,7 @@ export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResul
         missingKey: Boolean(body.missingKey),
         error:
           body.error ||
-          formatGeminiHttpError(res.status),
+          formatGeminiHttpError(body.upstreamStatus || res.status),
       };
     }
 
@@ -24836,39 +25078,79 @@ async function directGeminiGenerate<T>(
   jsonMode: boolean,
   signal?: AbortSignal
 ): Promise<{ text: string; modelUsed: string; parsed?: T }> {
-  let lastStatus = 500;
-  let lastErrMsg = 'Gemini request failed';
+  const cleanKey = sanitizeGeminiApiKey(apiKey);
+  if (!cleanKey) {
+    throw new Error(
+      'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" दबाकर अपनी Key सेव करें — Excel/CSV Import और Manual Khatabook चालू हैं।'
+    );
+  }
 
-  for (const model of DIRECT_FALLBACK_MODELS) {
+  let lastStatus = 0;
+  let lastErrMsg = 'Gemini request failed';
+  const triedModels: string[] = [];
+  const attemptedSignatures = new Set<string>();
+
+  const runCandidate = async (
+    model: string,
+    apiVersion: 'v1beta' | 'v1'
+  ): Promise<{ text: string; modelUsed: string; parsed?: T } | null> => {
+    const cleanModel = model.replace(/^models\//, '');
+    const sig = `${apiVersion}:${cleanModel}`;
+    if (attemptedSignatures.has(sig)) return null;
+    attemptedSignatures.add(sig);
+    triedModels.push(`${cleanModel} (${apiVersion})`);
+
     if (signal?.aborted) {
       const abortErr = new Error('Scan stopped by user');
       abortErr.name = 'AbortError';
       throw abortErr;
     }
+
+    const bodyPayload =
+      apiVersion === 'v1beta'
+        ? {
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [{ role: 'user', parts }],
+            generationConfig: jsonMode ? { responseMimeType: 'application/json' } : undefined,
+          }
+        : {
+            contents: [
+              {
+                role: 'user',
+                parts: [{ text: `${systemInstruction}\n\n---\n` }, ...parts],
+              },
+            ],
+          };
+
     try {
       const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-          apiKey
-        )}`,
+        `https://generativelanguage.googleapis.com/${apiVersion}/models/${encodeURIComponent(
+          cleanModel
+        )}:generateContent?key=${encodeURIComponent(cleanKey)}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal,
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemInstruction }] },
-            contents: [{ role: 'user', parts }],
-            generationConfig: jsonMode ? { responseMimeType: 'application/json' } : undefined,
-          }),
+          body: JSON.stringify(bodyPayload),
         }
       );
 
       if (!resp.ok) {
         lastStatus = resp.status;
         lastErrMsg = await resp.text().catch(() => resp.statusText);
-        if (resp.status === 404 || resp.status === 429 || resp.status >= 500) {
-          continue;
+        if (isInvalidKeyError(resp.status, lastErrMsg)) {
+          throw new Error(formatGeminiHttpError(resp.status, lastErrMsg, triedModels));
         }
-        throw new Error(formatGeminiHttpError(resp.status, lastErrMsg));
+        // Retry next model/version on 404, 400 (model/schema unsupported), 429, or 5xx
+        if (
+          resp.status === 404 ||
+          resp.status === 400 ||
+          resp.status === 429 ||
+          resp.status >= 500
+        ) {
+          return null;
+        }
+        throw new Error(formatGeminiHttpError(resp.status, lastErrMsg, triedModels));
       }
 
       const json = (await resp.json()) as {
@@ -24877,7 +25159,7 @@ async function directGeminiGenerate<T>(
       const text =
         json.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
       if (!jsonMode) {
-        return { text, modelUsed: model };
+        return { text, modelUsed: `${cleanModel} (${apiVersion})` };
       }
       const cleaned = text.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
       const firstBrace = cleaned.indexOf('{');
@@ -24886,15 +25168,75 @@ async function directGeminiGenerate<T>(
         firstBrace !== -1 && lastBrace > firstBrace
           ? cleaned.slice(firstBrace, lastBrace + 1)
           : cleaned;
-      return { text, modelUsed: model, parsed: JSON.parse(slice) as T };
+      return {
+        text,
+        modelUsed: `${cleanModel} (${apiVersion})`,
+        parsed: JSON.parse(slice) as T,
+      };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') throw err;
-      if (err instanceof Error && err.message.includes('अमान्य')) throw err;
-      lastErrMsg = err instanceof Error ? err.message : 'Network error';
+      if (
+        err instanceof Error &&
+        (err.message.includes('HTTP 401') ||
+          err.message.includes('HTTP 403') ||
+          err.message.includes('अमान्य'))
+      ) {
+        throw err;
+      }
+      if (err instanceof SyntaxError) {
+        lastStatus = 502;
+        lastErrMsg = 'Model returned invalid JSON format';
+      } else {
+        lastStatus = 0;
+        lastErrMsg = err instanceof Error ? err.message : 'Network error calling Gemini API';
+      }
+      return null;
+    }
+  };
+
+  // Phase 1: Try curated Gemini models on v1beta
+  for (const model of DIRECT_FALLBACK_MODELS) {
+    const out = await runCandidate(model, 'v1beta');
+    if (out) return out;
+  }
+
+  // Phase 2: Dynamically discover available generateContent models for this API key (v1beta -> v1)
+  try {
+    const discBeta = await fetchModelsFromEndpoint(cleanKey, 'v1beta', signal);
+    if (!discBeta.ok && isInvalidKeyError(discBeta.status, discBeta.rawErr)) {
+      throw new Error(formatGeminiHttpError(discBeta.status, discBeta.rawErr, triedModels));
+    }
+    if (discBeta.ok && discBeta.models.length > 0) {
+      for (const m of discBeta.models.slice(0, 6)) {
+        const out = await runCandidate(m, 'v1beta');
+        if (out) return out;
+      }
+    }
+
+    const discV1 = await fetchModelsFromEndpoint(cleanKey, 'v1', signal);
+    if (discV1.ok && discV1.models.length > 0) {
+      for (const m of discV1.models.slice(0, 4)) {
+        const out = await runCandidate(m, 'v1');
+        if (out) return out;
+      }
+    }
+  } catch (discErr) {
+    if (discErr instanceof Error && discErr.name === 'AbortError') throw discErr;
+    if (
+      discErr instanceof Error &&
+      (discErr.message.includes('HTTP 401') || discErr.message.includes('HTTP 403'))
+    ) {
+      throw discErr;
     }
   }
 
-  throw new Error(formatGeminiHttpError(lastStatus, lastErrMsg));
+  // Phase 3: Try core models directly on stable v1 endpoint as final fallback
+  for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite']) {
+    const out = await runCandidate(model, 'v1');
+    if (out) return out;
+  }
+
+  throw new Error(formatGeminiHttpError(lastStatus, lastErrMsg, triedModels));
 }
 
 export async function callGeminiExtract<T = unknown>(params: {
@@ -24910,7 +25252,7 @@ export async function callGeminiExtract<T = unknown>(params: {
   timeoutMs?: number;
 }): Promise<{ data: T; rawText: string; modelUsed: string }> {
   const controller = new AbortController();
-  const timeoutMs = params.timeoutMs ?? 25000;
+  const timeoutMs = params.timeoutMs ?? 28000;
   let timedOut = false;
 
   const onExternalAbort = () => controller.abort();
@@ -24940,43 +25282,61 @@ export async function callGeminiExtract<T = unknown>(params: {
       return (await res.json()) as { data: T; rawText: string; modelUsed: string };
     }
 
-    if (res.status === 404) {
+    const errBody = (await res.json().catch(() => null)) as {
+      error?: string;
+      upstreamStatus?: number;
+      triedModels?: string[];
+    } | null;
+
+    const shouldTryDirectClientFallback =
+      res.status === 404 ||
+      res.status === 502 ||
+      res.status === 503 ||
+      errBody?.upstreamStatus === 404;
+
+    if (shouldTryDirectClientFallback) {
       const key = getStoredGeminiApiKey();
-      if (!key) {
+      if (key) {
+        const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+        if (params.imageBase64 && params.mimeType) {
+          parts.push({ inlineData: { mimeType: params.mimeType, data: params.imageBase64 } });
+        }
+        if (params.audioBase64 && params.audioMimeType) {
+          parts.push({ inlineData: { mimeType: params.audioMimeType, data: params.audioBase64 } });
+        }
+        parts.push({ text: params.text || 'Extract the structured financial JSON data carefully.' });
+        const sys = buildDirectExtractSystemPrompt(
+          params.task,
+          params.accountsContext || [],
+          params.systemPrompt
+        );
+        const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal);
+        return {
+          data: direct.parsed as T,
+          rawText: direct.text,
+          modelUsed: direct.modelUsed,
+        };
+      }
+      if (!errBody?.error) {
         throw new Error(
-          'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Manual Accounting, Khatabook और Digital PDF/Excel चालू हैं।'
+          'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Excel/CSV Import, Digital PDF और Manual Khatabook चालू हैं।'
         );
       }
-      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-      if (params.imageBase64 && params.mimeType) {
-        parts.push({ inlineData: { mimeType: params.mimeType, data: params.imageBase64 } });
-      }
-      if (params.audioBase64 && params.audioMimeType) {
-        parts.push({ inlineData: { mimeType: params.audioMimeType, data: params.audioBase64 } });
-      }
-      parts.push({ text: params.text || 'Extract the structured financial JSON data carefully.' });
-      const sys = buildDirectExtractSystemPrompt(
-        params.task,
-        params.accountsContext || [],
-        params.systemPrompt
-      );
-      const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal);
-      return {
-        data: direct.parsed as T,
-        rawText: direct.text,
-        modelUsed: direct.modelUsed,
-      };
     }
 
-    const errBody = (await res.json().catch(() => ({ error: res.statusText }))) as {
-      error?: string;
-    };
-    throw new Error(errBody.error || formatGeminiHttpError(res.status));
+    throw new Error(
+      errBody?.error ||
+        formatGeminiHttpError(
+          errBody?.upstreamStatus || res.status,
+          res.statusText,
+          errBody?.triedModels
+        )
+    );
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       if (timedOut) {
         throw new Error(
-          `AI scan timed out (${Math.round(timeoutMs / 1000)}s). Retry करें या 1-2 पेज बैच स्कैन करें।`
+          `AI scan timed out (${Math.round(timeoutMs / 1000)}s). Retry Scan दबाएं या 1–2 पेज बैच स्कैन करें।`
         );
       }
       const cancelled = new Error('Scan stopped by user');
@@ -25003,38 +25363,50 @@ export async function callGeminiChat(params: {
     if (res.ok) {
       return (await res.json()) as { reply: string; modelUsed: string };
     }
-    if (res.status === 404) {
+    const errBody = (await res.json().catch(() => null)) as {
+      error?: string;
+      upstreamStatus?: number;
+      triedModels?: string[];
+    } | null;
+
+    if (res.status === 404 || errBody?.upstreamStatus === 404) {
       const key = getStoredGeminiApiKey();
-      if (!key) {
+      if (key) {
+        const conversation = params.messages
+          .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
+          .join('\n\n');
+        const sys = `You are Dhanlaxmi Smart Hisab AI — an expert Indian CA, Tally Dr./Cr. accountant, and CSC/E-Mitra shop advisor. Reply in the user's language (Hindi, Hinglish, or English) with ₹ formatting based strictly on:\n${params.ledgerContext}`;
+        const direct = await directGeminiGenerate(
+          key,
+          sys,
+          [{ text: conversation || 'Namaste! Mere shop ka aaj ka hisab batao.' }],
+          false
+        );
+        return { reply: direct.text, modelUsed: direct.modelUsed };
+      }
+      if (!errBody?.error) {
         throw new Error(
           'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Manual Accounting, Khatabook और Supabase Sync चालू हैं।'
         );
       }
-      const conversation = params.messages
-        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
-        .join('\n\n');
-      const sys = `You are Dhanlaxmi Smart Hisab AI — an expert Indian CA, Tally Dr./Cr. accountant, and CSC/E-Mitra shop advisor. Reply in the user's language (Hindi, Hinglish, or English) with ₹ formatting based strictly on:\n${params.ledgerContext}`;
-      const direct = await directGeminiGenerate(
-        key,
-        sys,
-        [{ text: conversation || 'Namaste! Mere shop ka aaj ka hisab batao.' }],
-        false
-      );
-      return { reply: direct.text, modelUsed: direct.modelUsed };
     }
-    const errBody = (await res.json().catch(() => ({ error: res.statusText }))) as {
-      error?: string;
-    };
-    throw new Error(errBody.error || formatGeminiHttpError(res.status));
+
+    throw new Error(
+      errBody?.error ||
+        formatGeminiHttpError(
+          errBody?.upstreamStatus || res.status,
+          res.statusText,
+          errBody?.triedModels
+        )
+    );
   } catch (err) {
     if (err instanceof Error) throw err;
     throw new Error('AI Chat unavailable — manual accounting and Supabase sync remain active.');
   }
 }
 
-================================================================================
-FILE: src/lib/greenDebitRules.ts
-================================================================================
+
+===== FILE: src/lib/greenDebitRules.ts =====
 import type { BucketType, ShopAccount } from '../types/hisab';
 import { getAccountBucket, getBaseCategory } from './buckets';
 
@@ -25338,9 +25710,8 @@ export function resolveAmbiguousCreditOrDebitSuggestion(
   };
 }
 
-================================================================================
-FILE: src/lib/khatabookReconcile.ts
-================================================================================
+
+===== FILE: src/lib/khatabookReconcile.ts =====
 import type {
   AccountMatchCandidate,
   BalanceActionMode,
@@ -27022,9 +27393,9 @@ export function extractDigitalKhatabookPageFromTextContent(
   };
 }
 
-================================================================================
-FILE: src/lib/khatabookVault.ts
-================================================================================
+
+
+===== FILE: src/lib/khatabookVault.ts =====
 import type { PendingAlert, StandaloneKhatabookEntry } from '../types/hisab';
 import { SHOP_ID, supabase } from './supabase';
 
@@ -27301,9 +27672,8 @@ export function computeStandaloneKhatabookParties(
   };
 }
 
-================================================================================
-FILE: src/lib/kycVault.ts
-================================================================================
+
+===== FILE: src/lib/kycVault.ts =====
 import type { PendingAlert, ShopAccount, WalkInCustomer } from '../types/hisab';
 import { SHOP_ID, supabase } from './supabase';
 import {
@@ -27667,9 +28037,8 @@ export async function deleteKycCustomerFromSupabase(customer: WalkInCustomer): P
   if (error) throw new Error(error.message);
 }
 
-================================================================================
-FILE: src/lib/scanners.ts
-================================================================================
+
+===== FILE: src/lib/scanners.ts =====
 import type { PendingAlert, PendingScannerConfirm, ShopAccount, ShopQrScanner } from '../types/hisab';
 
 const STORAGE_KEY = 'dhanlaxmi_qr_scanners';
@@ -27851,9 +28220,8 @@ export function buildConfirmFromAlert(
   };
 }
 
-================================================================================
-FILE: src/lib/supabase.ts
-================================================================================
+
+===== FILE: src/lib/supabase.ts =====
 import { createClient } from '@supabase/supabase-js';
 
 export const SUPABASE_URL = 'https://mwixxkbszlzrqjvwhdri.supabase.co';
@@ -27868,9 +28236,8 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   },
 });
 
-================================================================================
-FILE: src/lib/swipeConvert.ts
-================================================================================
+
+===== FILE: src/lib/swipeConvert.ts =====
 import type { ShopAccount, UniversalAccountType } from '../types/hisab';
 import {
   getAccountBucket,
@@ -28127,9 +28494,8 @@ export function computeSwipeAmountOutcome(
   };
 }
 
-================================================================================
-FILE: src/types/hisab.ts
-================================================================================
+
+===== FILE: src/types/hisab.ts =====
 export type StaffMember = 'Suraj' | 'Sanjay' | 'Bhai';
 
 export type BucketType = 'bucket1' | 'bucket2' | 'bucket3';
@@ -28429,3 +28795,5 @@ export interface SwipeConvertExecutionPayload {
   note: string;
   staff: StaffMember;
 }
+
+
