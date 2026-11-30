@@ -34,6 +34,7 @@ import {
 } from '../lib/accounting';
 import { compressImageTo150KB } from '../lib/exportUtils';
 import { callGeminiExtract } from '../lib/geminiClient';
+import { sortAccountsForScannerReceive } from '../lib/scanners';
 
 interface UpiScannerHubProps {
   accounts: ShopAccount[];
@@ -136,6 +137,7 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   const [receiveAmtById, setReceiveAmtById] = useState<Record<string, string>>({});
   const [receiveNoteById, setReceiveNoteById] = useState<Record<string, string>>({});
   const [receiveCreditToById, setReceiveCreditToById] = useState<Record<string, string>>({});
+  const [deductGallaById, setDeductGallaById] = useState<Record<string, boolean>>({});
   const [displayQrScanner, setDisplayQrScanner] = useState<ShopQrScanner | null>(null);
   const qrFileInputRef = useRef<HTMLInputElement>(null);
   const scannersSectionRef = useRef<HTMLDivElement>(null);
@@ -162,20 +164,11 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     [accounts]
   );
 
-  // Portals & Banks eligible as "Credit To" destination when receiving on a scanner
-  const creditToDestinations = useMemo(() => {
-    const isGalla = (a: ShopAccount) => cashGallaAcc && a.id === cashGallaAcc.id;
-    const portalAndBank = accounts.filter((a) => {
-      if (isGalla(a)) return false;
-      const b = getAccountBucket(a);
-      const cat = getBaseCategory(a.category).toLowerCase();
-      return b === 'bucket1' && (cat.includes('portal') || cat.includes('bank'));
-    });
-    const remaining = accounts.filter(
-      (a) => !isGalla(a) && !portalAndBank.some((p) => p.id === a.id)
-    );
-    return [...portalAndBank, ...remaining];
-  }, [accounts, cashGallaAcc]);
+  // List ALL active shop accounts, portals, wallets, and banks as "Credit To" destinations
+  const creditToDestinations = useMemo(
+    () => sortAccountsForScannerReceive(accounts),
+    [accounts]
+  );
 
   // --- PhonePe / GPay Style UPI Transfer / Pay State ---
   const payAccounts = useMemo(
@@ -342,8 +335,12 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     const creditToId = receiveCreditToById[scanner.id] || scanner.linkedAccountId;
     const creditToAcc = accounts.find((a) => a.id === creditToId);
     const customNote = (receiveNoteById[scanner.id] || '').trim();
+    const shouldDeductGalla =
+      deductGallaById[scanner.id] ?? Boolean(cashGallaAcc && cashGallaAcc.id !== creditToId);
     const gallaId =
-      cashGallaAcc && cashGallaAcc.id !== creditToId ? cashGallaAcc.id : undefined;
+      shouldDeductGalla && cashGallaAcc && cashGallaAcc.id !== creditToId
+        ? cashGallaAcc.id
+        : undefined;
 
     onTriggerConfirm({
       id: `hub_scan_credit_${Date.now()}`,
@@ -354,14 +351,14 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       counterpartyAccountId: gallaId,
       purposeType: gallaId ? 'scanner_galla_deduct' : undefined,
       receiverInfo: gallaId
-        ? `${cashGallaAcc?.name || 'Cash Galla'} (Deducted −)`
-        : undefined,
+        ? `${cashGallaAcc?.name || 'Cash Galla'} (Cash Out −₹${amt})`
+        : 'Direct QR Receipt (+Portal Dr. Only)',
       amount: amt,
       note:
         customNote ||
         `Scanner Payment Received on ${scanner.label} → Credit To ${
           creditToAcc?.name || creditToId
-        }${gallaId ? ` (Cash Galla Deducted)` : ''}${
+        }${gallaId ? ` (Cash Galla Deducted −₹${amt})` : ''}${
           scanner.upiId ? ` (${scanner.upiId})` : ''
         }`,
       timestamp: new Date().toISOString(),
@@ -744,11 +741,11 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                     onChange={(e) => setLinkedAccountId(e.target.value)}
                     className="h-10 w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold"
                   >
-                    {accounts.map((a) => {
+                    {creditToDestinations.map((a) => {
                       const d = getDisplayBalance(a);
                       return (
                         <option key={a.id} value={a.id}>
-                          {a.name} ({formatINR(d.absAmount)} {d.side})
+                          {getBaseCategory(a.category)}: {a.name} ({formatINR(d.absAmount)} {d.side})
                         </option>
                       );
                     })}
@@ -919,64 +916,108 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                     )}
                   </div>
 
-                  {/* Receive on Scanner -> Deduct Cash Galla & Credit Selected Portal / Bank */}
+                  {/* Receive on Scanner -> Add Portal/Bank Dr. (+Asset) & Optional Cash Galla Cash-Out (−Cash) */}
                   <div className="space-y-2.5 border-t border-slate-100 pt-3">
-                    <div>
-                      <label className="mb-1 block text-[11px] font-bold text-slate-700">
-                        Credit To (Portal / Linked Scanner / Main UPI Bank):
-                      </label>
-                      <select
-                        value={receiveCreditToById[sc.id] || sc.linkedAccountId}
-                        onChange={(e) =>
-                          setReceiveCreditToById((prev) => ({
-                            ...prev,
-                            [sc.id]: e.target.value,
-                          }))
-                        }
-                        className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
-                      >
-                        {linked && (
-                          <option value={linked.id}>
-                            Linked Scanner A/c: {linked.name} (
-                            {formatINR(getDisplayBalance(linked).absAmount)}{' '}
-                            {getDisplayBalance(linked).side})
-                          </option>
-                        )}
-                        {mainUpiBankAcc && mainUpiBankAcc.id !== linked?.id && (
-                          <option value={mainUpiBankAcc.id}>
-                            Main UPI Bank A/c: {mainUpiBankAcc.name} (
-                            {formatINR(getDisplayBalance(mainUpiBankAcc).absAmount)}{' '}
-                            {getDisplayBalance(mainUpiBankAcc).side})
-                          </option>
-                        )}
-                        {creditToDestinations
-                          .filter(
-                            (a) => a.id !== linked?.id && a.id !== mainUpiBankAcc?.id
-                          )
-                          .map((a) => {
-                            const d = getDisplayBalance(a);
-                            return (
-                              <option key={a.id} value={a.id}>
-                                {getBaseCategory(a.category)}: {a.name} (
-                                {formatINR(d.absAmount)} {d.side})
-                              </option>
-                            );
-                          })}
-                      </select>
-                      {cashGallaAcc && (
-                        <div className="mt-1 flex items-center justify-between text-[11px] font-semibold text-slate-600">
-                          <span>
-                            Galla Deduct: <strong className="text-rose-700">−{amtVal ? formatINR(Number(amtVal)) : '₹0'}</strong> ({cashGallaAcc.name})
-                          </span>
-                          <span className="text-blue-700">
-                            +{amtVal ? formatINR(Number(amtVal)) : '₹0'} →{' '}
-                            {accounts.find(
-                              (a) => a.id === (receiveCreditToById[sc.id] || sc.linkedAccountId)
-                            )?.name || 'Destination'}
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                    {(() => {
+                      const selectedDestId = receiveCreditToById[sc.id] || sc.linkedAccountId;
+                      const selectedDestAcc = accounts.find((a) => a.id === selectedDestId);
+                      const shouldDeductGalla =
+                        deductGallaById[sc.id] ??
+                        Boolean(cashGallaAcc && cashGallaAcc.id !== selectedDestId);
+                      const parsedAmt = Number(amtVal || 0);
+                      const destBeforeRaw = Number(selectedDestAcc?.balance || 0);
+                      const destAfterRaw = destBeforeRaw - parsedAmt;
+                      const destAfterMeta = selectedDestAcc
+                        ? getAccountVisualMeta({ ...selectedDestAcc, balance: destAfterRaw })
+                        : null;
+
+                      return (
+                        <>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                              Scanner par payment lene ke liye (All Portals / Banks / Accounts — +Dr.):
+                            </label>
+                            <select
+                              value={selectedDestId}
+                              onChange={(e) =>
+                                setReceiveCreditToById((prev) => ({
+                                  ...prev,
+                                  [sc.id]: e.target.value,
+                                }))
+                              }
+                              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
+                            >
+                              {linked && (
+                                <option value={linked.id}>
+                                  Linked: {linked.name} ({formatINR(getDisplayBalance(linked).absAmount)}{' '}
+                                  {getDisplayBalance(linked).side})
+                                </option>
+                              )}
+                              {mainUpiBankAcc && mainUpiBankAcc.id !== linked?.id && (
+                                <option value={mainUpiBankAcc.id}>
+                                  Main UPI Bank: {mainUpiBankAcc.name} (
+                                  {formatINR(getDisplayBalance(mainUpiBankAcc).absAmount)}{' '}
+                                  {getDisplayBalance(mainUpiBankAcc).side})
+                                </option>
+                              )}
+                              {creditToDestinations
+                                .filter(
+                                  (a) => a.id !== linked?.id && a.id !== mainUpiBankAcc?.id
+                                )
+                                .map((a) => {
+                                  const d = getDisplayBalance(a);
+                                  return (
+                                    <option key={a.id} value={a.id}>
+                                      {getBaseCategory(a.category)}: {a.name} (
+                                      {formatINR(d.absAmount)} {d.side})
+                                    </option>
+                                  );
+                                })}
+                            </select>
+                            {selectedDestAcc && parsedAmt > 0 && (
+                              <div className="mt-1 flex items-center justify-between rounded-md bg-blue-50/70 px-2 py-1 font-mono text-[11px]">
+                                <span className="font-sans font-semibold text-slate-700">
+                                  {selectedDestAcc.name} (+Dr.):
+                                </span>
+                                <span>
+                                  {formatRawBalance(destBeforeRaw)} →{' '}
+                                  <strong className={destAfterMeta?.textClass || 'text-blue-800'}>
+                                    {formatRawBalance(destAfterRaw)}
+                                  </strong>
+                                </span>
+                              </div>
+                            )}
+                            {cashGallaAcc && cashGallaAcc.id !== selectedDestId && (
+                              <label className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                                <span className="flex items-center gap-1.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={shouldDeductGalla}
+                                    onChange={(e) =>
+                                      setDeductGallaById((prev) => ({
+                                        ...prev,
+                                        [sc.id]: e.target.checked,
+                                      }))
+                                    }
+                                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700"
+                                  />
+                                  <span>
+                                    Cash Galla se Cash diya? (−{cashGallaAcc.name})
+                                  </span>
+                                </span>
+                                {shouldDeductGalla ? (
+                                  <span className="font-mono text-rose-700">
+                                    −{parsedAmt > 0 ? formatINR(parsedAmt) : '₹0'} Cash
+                                  </span>
+                                ) : (
+                                  <span className="text-emerald-700">+Direct QR Only</span>
+                                )}
+                              </label>
+                            )}
+                          </div>
+                        </>
+                      );
+                    })()}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <input

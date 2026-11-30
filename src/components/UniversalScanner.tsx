@@ -32,6 +32,7 @@ import type {
   BalanceActionMode,
   BucketType,
   ParsedScannerRow,
+  PostEntrySectionRequest,
   ScanPartyMode,
   ShopAccount,
   ShopTransaction,
@@ -224,6 +225,7 @@ interface UniversalScannerProps {
     bucket: BucketType;
     opening: number;
   }) => void;
+  onRequestPostSectionUpdate?: (req: PostEntrySectionRequest) => void;
 }
 
 interface ThumbnailPreview {
@@ -254,6 +256,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   onBatchImportAccounts,
   onSaveToKhatabookVault,
   onOpenPrefilledNewAccount,
+  onRequestPostSectionUpdate,
 }) => {
   const [scannerMode, setScannerMode] = useState<'universal' | 'khatabook'>(initialMode);
   const [scanPartyMode, setScanPartyMode] = useState<ScanPartyMode>('auto');
@@ -1370,12 +1373,41 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         learnGreenDebitAccounts(greenDebitTargets);
       }
 
+      const primaryGroup = groups[0];
+      const primarySigned =
+        primaryGroup.statementSignedDr !== null
+          ? primaryGroup.statementSignedDr
+          : primaryGroup.calculatedSignedDr;
+      const primaryAbs = Math.abs(Math.round(primarySigned));
+      const primaryParty =
+        groups.length > 1
+          ? `${primaryGroup.partyName} (+${groups.length - 1} more)`
+          : primaryGroup.partyName;
+
       setConfirmSaveModalOpen(false);
       resetExtractionState();
       setFeedback({
         type: 'ok',
         msg: `Saved to Supabase: ${res.accountsCreated} new account(s) created, ${res.accountsUpdated} existing account(s) updated, ${res.transactionsSaved} transaction(s) recorded cleanly!`,
       });
+
+      if (onRequestPostSectionUpdate && primaryAbs > 0) {
+        onRequestPostSectionUpdate({
+          id: `scan_sec_${Date.now()}`,
+          origin: 'scanner',
+          title: `Imported: ${primaryParty} · ${formatINR(primaryAbs)}`,
+          subtitle: `${res.accountsCreated + res.accountsUpdated} account(s) · ${res.transactionsSaved} row(s) imported`,
+          direction: primarySigned >= 0 ? 'outgoing' : 'incoming',
+          directionLabel:
+            primarySigned >= 0 ? 'Scanned / Imported (Dr.)' : 'Scanned / Imported (Cr.)',
+          partyName: primaryGroup.partyName.trim() || 'Imported Party',
+          amount: primaryAbs,
+          date: new Date().toISOString().slice(0, 10),
+          note: `[Scanned Import] ${primaryParty}`,
+          staff,
+          suggestedSection: 'skip',
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -1437,12 +1469,33 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       }
 
       const savedCount = await onSaveToKhatabookVault(entriesToSave);
+      const totalVaultAmt = entriesToSave.reduce((s, e) => s + Number(e.amount || 0), 0);
+      const firstParty = entriesToSave[0]?.partyName || 'Khatabook Party';
+      const firstDir = entriesToSave[0]?.direction || 'diya';
+
       setConfirmSaveModalOpen(false);
       resetExtractionState(false);
       setFeedback({
         type: 'ok',
         msg: `📒 ${savedCount} Khatabook entry(s) cleanly saved to Khatabook View-Only Section with extracted party names (0 automatic impact on main balances).`,
       });
+
+      if (onRequestPostSectionUpdate && totalVaultAmt > 0) {
+        onRequestPostSectionUpdate({
+          id: `kb_scan_sec_${Date.now()}`,
+          origin: 'scanner',
+          title: `Khatabook Saved (View-Only): ${firstParty} · ${formatINR(totalVaultAmt)}`,
+          subtitle: `${savedCount} entry(s) saved in Khatabook Vault — optional section update check`,
+          direction: firstDir === 'mila' ? 'incoming' : 'outgoing',
+          directionLabel: firstDir === 'mila' ? 'Khatabook Mila (Incoming)' : 'Khatabook Diya (Outgoing)',
+          partyName: firstParty,
+          amount: Math.abs(Math.round(totalVaultAmt)),
+          date: entriesToSave[0]?.date || new Date().toISOString().slice(0, 10),
+          note: `[Khatabook Scan] ${firstParty}`,
+          staff,
+          suggestedSection: 'skip',
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -1832,6 +1885,38 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {onRequestPostSectionUpdate && groups[0] && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const g = groups[0];
+                    const signed =
+                      g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
+                    const absAmt = Math.abs(Math.round(signed));
+                    if (absAmt <= 0) return;
+                    onRequestPostSectionUpdate({
+                      id: `scan_preview_sec_${Date.now()}`,
+                      origin: 'scanner',
+                      title: `Scanned Item: ${g.partyName} · ${formatINR(absAmt)}`,
+                      subtitle: `${g.rows.length} row(s) extracted`,
+                      direction: signed >= 0 ? 'outgoing' : 'incoming',
+                      directionLabel:
+                        signed >= 0 ? 'Scanned Dr. (Outgoing / Udhari)' : 'Scanned Cr. (Incoming)',
+                      partyName: g.partyName,
+                      amount: absAmt,
+                      date: g.rows[0]?.date || new Date().toISOString().slice(0, 10),
+                      note: `[Scanned] ${g.partyName}`,
+                      staff,
+                      suggestedSection: g.bucket === 'bucket3' ? 'loan' : g.bucket === 'bucket1' ? 'assets' : 'udhari',
+                    });
+                  }}
+                  disabled={importing || groups.every((g) => g.rows.length === 0)}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-60"
+                >
+                  ⚡ Update Section (Assets / Udhari / Kharch / Loan)
+                </button>
+              )}
+
               {onSaveToKhatabookVault && (
                 <button
                   type="button"

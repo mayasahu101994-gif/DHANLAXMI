@@ -182,6 +182,7 @@ export interface PendingScannerConfirm {
   alertId?: number;
   sourceApp?: string;
   rawText?: string;
+  kycCustomer?: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string };
 }
 
 export interface BalanceChangeRecord {
@@ -198,6 +199,7 @@ export interface BalanceUpdateNotice {
   actionLabel: string;
   changes: BalanceChangeRecord[];
   timestamp: string;
+  txIds?: number[];
 }
 
 export interface EditTransactionDraft {
@@ -297,3 +299,59 @@ export interface SwipeConvertExecutionPayload {
   note: string;
   staff: StaffMember;
 }
+
+export type PostEntrySectionChoice =
+  | 'assets'
+  | 'udhari'
+  | 'vyapar_kharch'
+  | 'loan'
+  | 'skip';
+
+export interface PostEntryPendingPrimary {
+  mode: EntryMode;
+  amount: number;
+  fee: number;
+  fromAccountId: string;
+  toAccountId: string;
+  itrClass: ItrClass;
+  note: string;
+  source: string;
+}
+
+export interface PostEntrySectionRequest {
+  id: string;
+  origin: 'voice' | 'manual' | 'scanner';
+  title: string;
+  subtitle?: string;
+  spokenText?: string;
+  direction: 'outgoing' | 'incoming' | 'transfer';
+  directionLabel: string;
+  partyName: string;
+  amount: number;
+  fee?: number;
+  date: string;
+  note: string;
+  staff: StaffMember;
+  suggestedSection?: PostEntrySectionChoice;
+  suggestedVyaparKind?: 'vyapar' | 'kharcha';
+  /** Present for Voice AI when the primary entry itself awaits "क्या यह सही है?" confirmation before committing */
+  pendingPrimaryEntry?: PostEntryPendingPrimary;
+  /** Accounts already updated by the primary entry so we show accurate Before->After & avoid blind double-posting */
+  primaryChanges?: BalanceChangeRecord[];
+}
+
+export interface PostEntrySectionConfirmPayload {
+  request: PostEntrySectionRequest;
+  sectionChoice: PostEntrySectionChoice;
+  /** For 'vyapar_kharch', whether to record into Green Vyapar Khata or Red Kharcha Khata */
+  vyaparKind?: 'vyapar' | 'kharcha';
+  targetAccountId: string;
+  createNewAccountName?: string;
+  /** 'add_dr' applies -amount (Assets Dr., Udhari Dr., Loan Dr. repayment, Khata Dr.), 'add_cr' applies +amount (Loan Cr., Udhari recovery Cr., Asset out Cr.) */
+  sectionOperation: 'add' | 'minus';
+  amount: number;
+  note: string;
+  /** When true on Voice pendingPrimaryEntry + skip, aborts without saving primary entry (Preview Only) */
+  discardPendingPrimary?: boolean;
+}
+

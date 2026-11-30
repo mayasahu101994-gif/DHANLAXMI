@@ -47,6 +47,8 @@ import type {
   ParsedScannerRow,
   PendingAlert,
   PendingScannerConfirm,
+  PostEntrySectionConfirmPayload,
+  PostEntrySectionRequest,
   ShopAccount,
   ShopQrScanner,
   ShopTransaction,
@@ -77,8 +79,14 @@ import {
 import {
   buildConfirmFromAlert,
   loadStoredScanners,
+  normalizeScannersWithAccounts,
+  parseScannerVaultRow,
   saveStoredScanners,
+  SCANNER_VAULT_SOURCE_APP,
+  SCANNER_VAULT_STATUS,
+  syncScannersToSupabase,
 } from './lib/scanners';
+import { appendKycTagToNote, buildKycRefTag } from './lib/txDedup';
 import {
   computeBalanceActionOutcome,
   findMatchingAccount,
@@ -141,6 +149,8 @@ import {
 } from './components/TxActionConfirmModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { downloadVerifiedZip } from './lib/downloadBackup';
+import { PostEntrySectionModal } from './components/PostEntrySectionModal';
+import { computeSectionUpdateDelta } from './lib/postEntrySectionMath';
 
 type WorkspaceTab =
   | 'overview'
@@ -169,6 +179,9 @@ export default function App() {
   const [transactions, setTransactions] = useState<ShopTransaction[]>([]);
   const [alerts, setAlerts] = useState<PendingAlert[]>([]);
   const [loading, setLoading] = useState(true);
+  const [bgSyncing, setBgSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'live' | 'polling'>('connecting');
   const [dbError, setDbError] = useState('');
 
   const [walkInCustomers, setWalkInCustomers] = useState<WalkInCustomer[]>(() =>
@@ -179,6 +192,8 @@ export default function App() {
   );
   const [pushModalRequest, setPushModalRequest] = useState<MainHisabPushRequest | null>(null);
   const [pushModalSubmitting, setPushModalSubmitting] = useState(false);
+  const [postSectionRequest, setPostSectionRequest] = useState<PostEntrySectionRequest | null>(null);
+  const [postSectionSubmitting, setPostSectionSubmitting] = useState(false);
   const [swipeConvertRequest, setSwipeConvertRequest] = useState<SwipeConvertModalRequest | null>(null);
   const [swipeConvertSaving, setSwipeConvertSaving] = useState(false);
 
@@ -290,6 +305,9 @@ export default function App() {
   const accountsRef = useRef<ShopAccount[]>(accounts);
   const scannersRef = useRef<ShopQrScanner[]>(scanners);
   const autoPostRef = useRef<boolean>(autoPostEnabled);
+  const hasRemoteScannersRef = useRef<boolean>(false);
+  const inFlightFetchRef = useRef<Promise<void> | null>(null);
+  const lastSyncMsRef = useRef<number>(0);
 
   soundEnabledRef.current = soundAlertEnabled;
   voiceEnabledRef.current = voiceAlertEnabled;
@@ -305,13 +323,18 @@ export default function App() {
     }, 3600);
   };
 
-  const publishBalanceUpdate = (actionLabel: string, changes: BalanceChangeRecord[]) => {
+  const publishBalanceUpdate = (
+    actionLabel: string,
+    changes: BalanceChangeRecord[],
+    txIds?: number[]
+  ) => {
     const valid = changes.filter((c) => Math.abs(c.afterRaw - c.beforeRaw) >= 0.01);
     if (valid.length === 0) return;
     setLastBalanceUpdate({
       id: `bal_${Date.now()}`,
       actionLabel,
       changes: valid,
+      txIds: txIds && txIds.length > 0 ? txIds : undefined,
       timestamp: new Date().toISOString(),
     });
     const summary = valid
@@ -357,13 +380,22 @@ export default function App() {
 
   useEffect(() => {
     if (accounts.length > 0) {
-      setScanners(loadStoredScanners(accounts));
+      if (hasRemoteScannersRef.current && scannersRef.current.length > 0) {
+        const normalized = normalizeScannersWithAccounts(scannersRef.current, accounts);
+        setScanners(normalized);
+        saveStoredScanners(normalized);
+      } else {
+        setScanners(loadStoredScanners(accounts));
+      }
     }
   }, [accounts]);
 
   const handleSaveScanners = (next: ShopQrScanner[]) => {
-    setScanners(next);
-    saveStoredScanners(next);
+    const normalized = accounts.length > 0 ? normalizeScannersWithAccounts(next, accounts) : next;
+    hasRemoteScannersRef.current = true;
+    setScanners(normalized);
+    saveStoredScanners(normalized);
+    syncScannersToSupabase(normalized).catch(() => {});
   };
 
   const enqueueConfirmPopup = (confirmItem: PendingScannerConfirm) => {
@@ -420,124 +452,174 @@ export default function App() {
     }
   };
 
-  const fetchAllData = async (manualRefresh = false) => {
-    setDbError('');
-    if (manualRefresh) setLoading(true);
-    try {
-      const [accRes, txRes, alertRes, kycRes, kbRes] = await Promise.all([
-        supabase
-          .from('shop_accounts')
-          .select('*')
-          .eq('shop_id', SHOP_ID)
-          .order('id', { ascending: true }),
-        supabase
-          .from('shop_transactions')
-          .select('*')
-          .eq('shop_id', SHOP_ID)
-          .order('created_at', { ascending: false })
-          .limit(1000),
-        supabase
-          .from('pending_alerts')
-          .select('*')
-          .eq('shop_id', SHOP_ID)
-          .not('status', 'in', `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS})`)
-          .order('created_at', { ascending: false })
-          .limit(200),
-        supabase
-          .from('pending_alerts')
-          .select('*')
-          .eq('shop_id', SHOP_ID)
-          .eq('status', KYC_VAULT_STATUS)
-          .order('created_at', { ascending: false })
-          .limit(1000),
-        supabase
-          .from('pending_alerts')
-          .select('*')
-          .eq('shop_id', SHOP_ID)
-          .eq('status', KHATABOOK_VAULT_STATUS)
-          .order('created_at', { ascending: false })
-          .limit(1000),
-      ]);
-
-      if (accRes.error) throw new Error(accRes.error.message);
-      if (txRes.error) throw new Error(txRes.error.message);
-      if (alertRes.error) throw new Error(alertRes.error.message);
-
-      setAccounts((accRes.data || []) as ShopAccount[]);
-      setTransactions((txRes.data || []) as ShopTransaction[]);
-      setAlerts((alertRes.data || []) as PendingAlert[]);
-
-      if (!kycRes.error && kycRes.data) {
-        const remoteKycs = (kycRes.data as PendingAlert[])
-          .map(parseKycAlertRow)
-          .filter((x): x is WalkInCustomer => Boolean(x));
-        const localKycs = loadLocalKycCustomers();
-        const merged = mergeKycCustomers(remoteKycs, localKycs);
-        setWalkInCustomers(merged);
-        saveLocalKycCustomers(merged);
-
-        // Gently sync any pre-existing local-only KYC records to Supabase once
-        const remoteIdSet = new Set(remoteKycs.map((r) => r.id));
-        const toMigrate = merged.filter(
-          (c) => !remoteIdSet.has(c.id) && !c.supabaseId && !migratedLocalKycIdsRef.current.has(c.id)
-        );
-        if (toMigrate.length > 0) {
-          for (const item of toMigrate) {
-            migratedLocalKycIdsRef.current.add(item.id);
-            upsertKycCustomerToSupabase(item)
-              .then((saved) => {
-                setWalkInCustomers((prev) => {
-                  const next = prev.map((p) => (p.id === saved.id ? saved : p));
-                  saveLocalKycCustomers(next);
-                  return next;
-                });
-              })
-              .catch(() => {});
-          }
-        }
-      }
-
-      if (!kbRes.error && kbRes.data) {
-        const remoteKbs = (kbRes.data as PendingAlert[])
-          .map(parseKhatabookAlertRow)
-          .filter((x): x is StandaloneKhatabookEntry => Boolean(x));
-        const localKbs = loadLocalKhatabookEntries();
-        const mergedKb = mergeKhatabookEntries(remoteKbs, localKbs);
-        setStandaloneKhatabookEntries(mergedKb);
-        saveLocalKhatabookEntries(mergedKb);
-
-        const remoteKbIdSet = new Set(remoteKbs.map((r) => r.id));
-        const toMigrateKb = mergedKb.filter(
-          (c) => !remoteKbIdSet.has(c.id) && !c.supabaseId && !migratedLocalKhatabookIdsRef.current.has(c.id)
-        );
-        if (toMigrateKb.length > 0) {
-          for (const item of toMigrateKb) {
-            migratedLocalKhatabookIdsRef.current.add(item.id);
-            upsertKhatabookEntryToSupabase(item)
-              .then((saved) => {
-                setStandaloneKhatabookEntries((prev) => {
-                  const next = prev.map((p) => (p.id === saved.id ? saved : p));
-                  saveLocalKhatabookEntries(next);
-                  return next;
-                });
-              })
-              .catch(() => {});
-          }
-        }
-      }
-
-      if (manualRefresh) {
-        showToast('Live Supabase data refreshed!');
-      }
-    } catch (err) {
-      setDbError(err instanceof Error ? err.message : 'Failed to connect to Supabase');
-    } finally {
-      setLoading(false);
+  const fetchAllData = async (manualRefresh = false, silent = false) => {
+    if (inFlightFetchRef.current && !manualRefresh) {
+      return inFlightFetchRef.current;
     }
+
+    const run = async () => {
+      if (!silent) setDbError('');
+      if (manualRefresh) setLoading(true);
+      else if (silent) setBgSyncing(true);
+
+      try {
+        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes] = await Promise.all([
+          supabase
+            .from('shop_accounts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .order('id', { ascending: true }),
+          supabase
+            .from('shop_transactions')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .order('created_at', { ascending: false })
+            .limit(1000),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .not(
+              'status',
+              'in',
+              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${SCANNER_VAULT_STATUS})`
+            )
+            .order('created_at', { ascending: false })
+            .limit(200),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .eq('status', KYC_VAULT_STATUS)
+            .order('created_at', { ascending: false })
+            .limit(1000),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .eq('status', KHATABOOK_VAULT_STATUS)
+            .order('created_at', { ascending: false })
+            .limit(1000),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .eq('status', SCANNER_VAULT_STATUS)
+            .order('id', { ascending: false })
+            .limit(1),
+        ]);
+
+        if (accRes.error) throw new Error(accRes.error.message);
+        if (txRes.error) throw new Error(txRes.error.message);
+        if (alertRes.error) throw new Error(alertRes.error.message);
+
+        const nextAccounts = (accRes.data || []) as ShopAccount[];
+        setAccounts(nextAccounts);
+        setTransactions((txRes.data || []) as ShopTransaction[]);
+        setAlerts((alertRes.data || []) as PendingAlert[]);
+
+        if (!scannerRes.error && scannerRes.data && scannerRes.data.length > 0) {
+          const parsedScanners = parseScannerVaultRow(scannerRes.data[0] as PendingAlert);
+          if (parsedScanners && parsedScanners.length > 0) {
+            hasRemoteScannersRef.current = true;
+            const normalized = normalizeScannersWithAccounts(parsedScanners, nextAccounts);
+            setScanners(normalized);
+            saveStoredScanners(normalized);
+          }
+        }
+
+        if (!kycRes.error && kycRes.data) {
+          const remoteKycs = (kycRes.data as PendingAlert[])
+            .map(parseKycAlertRow)
+            .filter((x): x is WalkInCustomer => Boolean(x));
+          const localKycs = loadLocalKycCustomers();
+          const merged = mergeKycCustomers(remoteKycs, localKycs);
+          setWalkInCustomers(merged);
+          saveLocalKycCustomers(merged);
+
+          const remoteIdSet = new Set(remoteKycs.map((r) => r.id));
+          const toMigrate = merged.filter(
+            (c) => !remoteIdSet.has(c.id) && !c.supabaseId && !migratedLocalKycIdsRef.current.has(c.id)
+          );
+          if (toMigrate.length > 0) {
+            for (const item of toMigrate) {
+              migratedLocalKycIdsRef.current.add(item.id);
+              upsertKycCustomerToSupabase(item)
+                .then((saved) => {
+                  setWalkInCustomers((prev) => {
+                    const next = prev.map((p) => (p.id === saved.id ? saved : p));
+                    saveLocalKycCustomers(next);
+                    return next;
+                  });
+                })
+                .catch(() => {});
+            }
+          }
+        }
+
+        if (!kbRes.error && kbRes.data) {
+          const remoteKbs = (kbRes.data as PendingAlert[])
+            .map(parseKhatabookAlertRow)
+            .filter((x): x is StandaloneKhatabookEntry => Boolean(x));
+          const localKbs = loadLocalKhatabookEntries();
+          const mergedKb = mergeKhatabookEntries(remoteKbs, localKbs);
+          setStandaloneKhatabookEntries(mergedKb);
+          saveLocalKhatabookEntries(mergedKb);
+
+          const remoteKbIdSet = new Set(remoteKbs.map((r) => r.id));
+          const toMigrateKb = mergedKb.filter(
+            (c) =>
+              !remoteKbIdSet.has(c.id) &&
+              !c.supabaseId &&
+              !migratedLocalKhatabookIdsRef.current.has(c.id)
+          );
+          if (toMigrateKb.length > 0) {
+            for (const item of toMigrateKb) {
+              migratedLocalKhatabookIdsRef.current.add(item.id);
+              upsertKhatabookEntryToSupabase(item)
+                .then((saved) => {
+                  setStandaloneKhatabookEntries((prev) => {
+                    const next = prev.map((p) => (p.id === saved.id ? saved : p));
+                    saveLocalKhatabookEntries(next);
+                    return next;
+                  });
+                })
+                .catch(() => {});
+            }
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        setLastSyncedAt(nowIso);
+        lastSyncMsRef.current = Date.now();
+        if (!silent) setDbError('');
+
+        if (manualRefresh) {
+          showToast('Live Supabase data refreshed!');
+        }
+      } catch (err) {
+        if (!silent) {
+          setDbError(err instanceof Error ? err.message : 'Failed to connect to Supabase');
+        }
+      } finally {
+        setLoading(false);
+        setBgSyncing(false);
+        inFlightFetchRef.current = null;
+      }
+    };
+
+    const promise = run();
+    inFlightFetchRef.current = promise;
+    return promise;
   };
 
   useEffect(() => {
     fetchAllData();
+
+    const markRealtimePulse = () => {
+      setLastSyncedAt(new Date().toISOString());
+      lastSyncMsRef.current = Date.now();
+    };
 
     const channel = supabase
       .channel('dhanlaxmi-live-sync')
@@ -545,6 +627,7 @@ export default function App() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'shop_accounts', filter: `shop_id=eq.${SHOP_ID}` },
         (payload) => {
+          markRealtimePulse();
           if (payload.eventType === 'INSERT') {
             const row = payload.new as ShopAccount;
             setAccounts((prev) => (prev.some((a) => a.id === row.id) ? prev : [...prev, row]));
@@ -561,6 +644,7 @@ export default function App() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'shop_transactions', filter: `shop_id=eq.${SHOP_ID}` },
         (payload) => {
+          markRealtimePulse();
           if (payload.eventType === 'INSERT') {
             const row = payload.new as ShopTransaction;
             setTransactions((prev) => (prev.some((t) => t.id === row.id) ? prev : [row, ...prev]));
@@ -577,8 +661,19 @@ export default function App() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'pending_alerts', filter: `shop_id=eq.${SHOP_ID}` },
         (payload) => {
+          markRealtimePulse();
           if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
             const row = payload.new as PendingAlert;
+            if (row.status === SCANNER_VAULT_STATUS || row.source_app === SCANNER_VAULT_SOURCE_APP) {
+              const parsedScanners = parseScannerVaultRow(row);
+              if (parsedScanners && parsedScanners.length > 0) {
+                hasRemoteScannersRef.current = true;
+                const normalized = normalizeScannersWithAccounts(parsedScanners, accountsRef.current);
+                setScanners(normalized);
+                saveStoredScanners(normalized);
+              }
+              return;
+            }
             if (row.status === KYC_VAULT_STATUS || row.source_app === KYC_VAULT_SOURCE_APP) {
               const kycObj = parseKycAlertRow(row);
               if (kycObj) {
@@ -641,9 +736,42 @@ export default function App() {
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setRealtimeStatus('live');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          setRealtimeStatus('polling');
+        }
+      });
+
+    const triggerSilentRefreshIfStale = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (Date.now() - lastSyncMsRef.current < 2500) return;
+      fetchAllData(false, true).catch(() => {});
+    };
+
+    const pollTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      fetchAllData(false, true).catch(() => {});
+    }, 12000);
+
+    const onVisibility = () => {
+      if (!document.hidden) triggerSilentRefreshIfStale();
+    };
+    const onFocus = () => triggerSilentRefreshIfStale();
+    const onOnline = () => fetchAllData(false, true).catch(() => {});
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
 
     return () => {
+      window.clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
       supabase.removeChannel(channel);
     };
   }, []);
@@ -737,6 +865,39 @@ export default function App() {
   const last5TodayEntries = useMemo(() => todayTransactions.slice(0, 5), [todayTransactions]);
 
   const totals = useMemo(() => computeBucketTotals(accounts), [accounts]);
+
+  const reversibleTxs = useMemo(
+    () => transactions.filter((t) => !isZeroImpactVerification(t)),
+    [transactions]
+  );
+
+  const overallLatestReversibleTx = reversibleTxs[0] || null;
+
+  const { latestBucket1Tx, latestBucket2Tx, latestBucket3Tx } = useMemo<{
+    latestBucket1Tx: ShopTransaction | null;
+    latestBucket2Tx: ShopTransaction | null;
+    latestBucket3Tx: ShopTransaction | null;
+  }>(() => {
+    let b1: ShopTransaction | null = null;
+    let b2: ShopTransaction | null = null;
+    let b3: ShopTransaction | null = null;
+
+    for (const tx of reversibleTxs) {
+      const deltas = getTransactionRawDeltas(tx);
+      for (const accId of Object.keys(deltas)) {
+        if (!deltas[accId]) continue;
+        const acc = accMap[accId];
+        if (!acc || getSpecialKhataKind(acc) !== null) continue;
+        const b = getAccountBucket(acc);
+        if (b === 'bucket1' && !b1) b1 = tx;
+        else if (b === 'bucket2' && !b2) b2 = tx;
+        else if (b === 'bucket3' && !b3) b3 = tx;
+      }
+      if (b1 && b2 && b3) break;
+    }
+
+    return { latestBucket1Tx: b1, latestBucket2Tx: b2, latestBucket3Tx: b3 };
+  }, [reversibleTxs, accMap]);
 
   const periodFlows = useMemo(() => {
     let assetsIn = 0;
@@ -840,7 +1001,7 @@ export default function App() {
     note: string;
     source: string;
     kycCustomer?: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string };
-  }): Promise<{ kycRecord?: WalkInCustomer; changes: BalanceChangeRecord[] }> => {
+  }): Promise<{ kycRecord?: WalkInCustomer; changes: BalanceChangeRecord[]; txId?: number }> => {
     const amt = Number(payload.amount);
     const fee = Number(payload.fee || 0);
 
@@ -889,11 +1050,30 @@ export default function App() {
     } else if (payload.mode === 'credit') {
       insertTo = insertFrom;
       changes.push(await applyAccountDelta(insertFrom, amt));
-      finalNote = `[Direct Add] ${payload.note || 'Credit Entry'}`;
+      const creditItrPrefix =
+        payload.itrClass === 'dukan_kharch'
+          ? '[ITR: Dukan Kharch] '
+          : payload.itrClass === 'ghar_kharch'
+          ? '[ITR: Ghar Kharch] '
+          : '[Direct Add] ';
+      finalNote = `${creditItrPrefix}${payload.note || 'Credit Entry'}`;
     } else {
       changes.push(await applyAccountDelta(payload.fromAccountId, amt));
       changes.push(await applyAccountDelta(payload.toAccountId, -amt));
       if (!finalNote) finalNote = 'Account Transfer';
+    }
+
+    let prebuiltKycId: string | undefined;
+    const existingKycMatch = payload.kycCustomer?.id
+      ? walkInCustomers.find((c) => c.id === payload.kycCustomer?.id)
+      : undefined;
+    if (payload.kycCustomer) {
+      prebuiltKycId =
+        existingKycMatch?.id || payload.kycCustomer.id || `KYC-${Date.now().toString().slice(-6)}`;
+      finalNote = appendKycTagToNote(
+        finalNote,
+        buildKycRefTag(payload.kycCustomer, prebuiltKycId)
+      );
     }
 
     const { data: insertedTx, error: txErr } = await supabase
@@ -913,6 +1093,7 @@ export default function App() {
 
     if (txErr) throw new Error(txErr.message);
 
+    const insertedTxId = (insertedTx as ShopTransaction | undefined)?.id;
     if (insertedTx) {
       setTransactions((prev) =>
         prev.some((t) => t.id === (insertedTx as ShopTransaction).id)
@@ -921,19 +1102,20 @@ export default function App() {
       );
     }
 
-    publishBalanceUpdate('Quick Entry', changes);
+    publishBalanceUpdate(
+      'Quick Entry',
+      changes,
+      insertedTxId ? [insertedTxId] : undefined
+    );
 
     if (payload.kycCustomer) {
-      const existingMatch = payload.kycCustomer.id
-        ? walkInCustomers.find((c) => c.id === payload.kycCustomer?.id)
-        : undefined;
       const nowIso = new Date().toISOString();
       const kycRecord: WalkInCustomer = {
-        ...existingMatch,
+        ...existingKycMatch,
         ...payload.kycCustomer,
-        id: existingMatch?.id || payload.kycCustomer.id || `KYC-${Date.now().toString().slice(-6)}`,
-        txId: (insertedTx as ShopTransaction | undefined)?.id,
-        createdAt: existingMatch?.createdAt || nowIso,
+        id: prebuiltKycId || `KYC-${Date.now().toString().slice(-6)}`,
+        txId: insertedTxId,
+        createdAt: existingKycMatch?.createdAt || nowIso,
         updatedAt: nowIso,
       };
 
@@ -953,9 +1135,9 @@ export default function App() {
         })
         .catch(() => {});
 
-      return { kycRecord, changes };
+      return { kycRecord, changes, txId: insertedTxId };
     }
-    return { changes };
+    return { changes, txId: insertedTxId };
   };
 
   const handleSaveKycCustomer = async (customer: WalkInCustomer) => {
@@ -982,6 +1164,61 @@ export default function App() {
     setPrefilledKyc({ customer, nonce: Date.now() });
     navigateToTab('overview');
     showToast(`Loaded "${customer.name}" KYC into Quick Entry`);
+  };
+
+  const handleAttachKycToExistingTx = async (
+    tx: ShopTransaction,
+    kycDraft: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string }
+  ): Promise<WalkInCustomer> => {
+    const existingMatch = kycDraft.id
+      ? walkInCustomers.find((c) => c.id === kycDraft.id)
+      : undefined;
+    const nowIso = new Date().toISOString();
+    const kycId = existingMatch?.id || kycDraft.id || `KYC-${Date.now().toString().slice(-6)}`;
+    const kycRecord: WalkInCustomer = {
+      ...existingMatch,
+      ...kycDraft,
+      id: kycId,
+      txId: tx.id,
+      createdAt: existingMatch?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const kycTag = buildKycRefTag(kycRecord, kycId);
+    const updatedNote = appendKycTagToNote(tx.note || '', kycTag);
+
+    if (updatedNote !== (tx.note || '').trim()) {
+      const { data: updatedTxRow, error: updErr } = await supabase
+        .from('shop_transactions')
+        .update({ note: updatedNote })
+        .eq('id', tx.id)
+        .eq('shop_id', SHOP_ID)
+        .select()
+        .single();
+      if (updErr) throw new Error(updErr.message);
+      if (updatedTxRow) {
+        setTransactions((prev) =>
+          prev.map((t) => (t.id === tx.id ? (updatedTxRow as ShopTransaction) : t))
+        );
+      }
+    }
+
+    setWalkInCustomers((prev) => {
+      const next = mergeKycCustomers([kycRecord], prev);
+      saveLocalKycCustomers(next);
+      return next;
+    });
+
+    const saved = await upsertKycCustomerToSupabase(kycRecord).catch(() => kycRecord);
+    setWalkInCustomers((prev) => {
+      const next = mergeKycCustomers([saved], prev);
+      saveLocalKycCustomers(next);
+      return next;
+    });
+    showToast(
+      `✅ Customer KYC (${saved.name}) linked to existing Entry #${tx.id} — No double entry!`
+    );
+    return saved;
   };
 
   const handleBatchUndo = async (txs: ShopTransaction[]) => {
@@ -1011,7 +1248,27 @@ export default function App() {
     if (error) throw new Error(error.message);
     const idSet = new Set(ids);
     setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
-    publishBalanceUpdate(`Undo (${txs.length} entry)`, changes);
+
+    // Unlink any WalkInCustomer records referencing undone transaction IDs without deleting their KYC profile
+    const affectedKycs = walkInCustomers.filter((c) => c.txId && idSet.has(c.txId));
+    if (affectedKycs.length > 0) {
+      const cleared = affectedKycs.map((c) => ({ ...c, txId: undefined }));
+      setWalkInCustomers((prev) => {
+        const next = prev.map((c) => (c.txId && idSet.has(c.txId) ? { ...c, txId: undefined } : c));
+        saveLocalKycCustomers(next);
+        return next;
+      });
+      for (const c of cleared) {
+        upsertKycCustomerToSupabase(c).catch(() => {});
+      }
+    }
+
+    if (changes.length > 0) {
+      publishBalanceUpdate(`Undo (${txs.length} entry)`, changes);
+    } else {
+      setLastBalanceUpdate(null);
+      showToast(`↩️ Undid ${txs.length} entry cleanly.`);
+    }
   };
 
   const handleBatchDeleteOnly = async (txs: ShopTransaction[]) => {
@@ -1188,7 +1445,8 @@ export default function App() {
         : type === 'credit'
         ? '+ Add (Credit)'
         : '− Minus (Debit)',
-      [change]
+      [change],
+      txData ? [(txData as ShopTransaction).id] : undefined
     );
     return change;
   };
@@ -1271,6 +1529,7 @@ export default function App() {
       });
     }
 
+    let insertedTxIds: number[] = [];
     if (txPayloads.length > 0) {
       const { data: insertedTxs, error: txErr } = await supabase
         .from('shop_transactions')
@@ -1279,6 +1538,7 @@ export default function App() {
 
       if (txErr) throw new Error(txErr.message);
       if (insertedTxs && insertedTxs.length > 0) {
+        insertedTxIds = (insertedTxs as ShopTransaction[]).map((t) => t.id);
         setTransactions((prev) => {
           const existingIds = new Set(prev.map((t) => t.id));
           const fresh = (insertedTxs as ShopTransaction[])
@@ -1309,7 +1569,7 @@ export default function App() {
         ? `Flip Dr. ↔ Cr. (${changes.length} Account${changes.length > 1 ? 's' : ''})`
         : `Bulk Portal Update (${changes.length} Portals)`;
 
-    publishBalanceUpdate(bannerLabel, changes);
+    publishBalanceUpdate(bannerLabel, changes, insertedTxIds);
     return changes;
   };
 
@@ -1436,7 +1696,11 @@ export default function App() {
         if (getAccountBucket(normalized) === 'bucket1' && nextRawBalance < -0.01) {
           learnGreenDebitAccounts([normalized]);
         }
-        publishBalanceUpdate('Edit Account Balance', [change]);
+        publishBalanceUpdate(
+          'Edit Account Balance',
+          [change],
+          txData ? [(txData as ShopTransaction).id] : undefined
+        );
         return change;
       }
     }
@@ -1508,7 +1772,11 @@ export default function App() {
           : [txData as ShopTransaction, ...prev]
       );
     }
-    publishBalanceUpdate(`SMS Alert (${alert.source_app})`, changes);
+    publishBalanceUpdate(
+      `SMS Alert (${alert.source_app})`,
+      changes,
+      txData ? [(txData as ShopTransaction).id] : undefined
+    );
   };
 
   const handleConfirmScannerOrUpiEntry = async (finalData: PendingScannerConfirm) => {
@@ -1572,6 +1840,33 @@ export default function App() {
           : `${itrPrefix}[UPI Transfer Out] ${finalData.note || 'Outgoing UPI Payment'}`;
     }
 
+    let kycRecordToSave: WalkInCustomer | null = null;
+    if (finalData.kycCustomer && finalData.kycCustomer.name.trim()) {
+      const nowIso = new Date().toISOString();
+      const kycId = `KYC-${Date.now().toString().slice(-6)}`;
+      const candidateKyc: WalkInCustomer = {
+        ...finalData.kycCustomer,
+        id: kycId,
+        name: finalData.kycCustomer.name.trim(),
+        phone: (finalData.kycCustomer.phone || '').trim(),
+        aadhaarLast4: (finalData.kycCustomer.aadhaarLast4 || '').trim(),
+        villageOrAddress: (finalData.kycCustomer.villageOrAddress || '').trim(),
+        pan: (finalData.kycCustomer.pan || '').trim(),
+        serviceType:
+          finalData.kycCustomer.serviceType ||
+          (finalData.flow === 'scanner_credit' ? 'Scanner QR Receipt' : 'UPI Transfer'),
+        photoDataUrl: finalData.kycCustomer.photoDataUrl || '',
+        note: (finalData.kycCustomer.note || finalNote).trim(),
+        staff: finalData.kycCustomer.staff || staff,
+        accountId: finalData.kycCustomer.accountId || finalData.linkedAccountId,
+        amount: amt,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      kycRecordToSave = candidateKyc;
+      finalNote = appendKycTagToNote(finalNote, buildKycRefTag(candidateKyc, kycId));
+    }
+
     const { data: txData, error: txErr } = await supabase
       .from('shop_transactions')
       .insert({
@@ -1606,11 +1901,32 @@ export default function App() {
           ? prev
           : [txData as ShopTransaction, ...prev]
       );
+      if (kycRecordToSave) {
+        const linkedKyc: WalkInCustomer = {
+          ...kycRecordToSave,
+          txId: (txData as ShopTransaction).id,
+        };
+        setWalkInCustomers((prev) => {
+          const next = mergeKycCustomers([linkedKyc], prev);
+          saveLocalKycCustomers(next);
+          return next;
+        });
+        upsertKycCustomerToSupabase(linkedKyc)
+          .then((saved) => {
+            setWalkInCustomers((prev) => {
+              const next = mergeKycCustomers([saved], prev);
+              saveLocalKycCustomers(next);
+              return next;
+            });
+          })
+          .catch(() => {});
+      }
     }
 
     publishBalanceUpdate(
       finalData.flow === 'scanner_credit' ? 'Scanner Credit' : 'UPI Transfer / Pay',
-      changes
+      changes,
+      txData ? [(txData as ShopTransaction).id] : undefined
     );
     setPendingConfirmQueue((prev) => prev.slice(1));
   };
@@ -1675,7 +1991,11 @@ export default function App() {
     if (txData) {
       setTransactions((prev) => [txData as ShopTransaction, ...prev]);
     }
-    publishBalanceUpdate('Udhaar Settlement', [c1, c2]);
+    publishBalanceUpdate(
+      'Udhaar Settlement',
+      [c1, c2],
+      txData ? [(txData as ShopTransaction).id] : undefined
+    );
   };
 
   const handleImportOption1 = async (
@@ -1704,7 +2024,11 @@ export default function App() {
 
     if (error) throw new Error(error.message);
     if (txData) setTransactions((prev) => [txData as ShopTransaction, ...prev]);
-    publishBalanceUpdate('Scanner Closing Set', [change]);
+    publishBalanceUpdate(
+      'Scanner Closing Set',
+      [change],
+      txData ? [(txData as ShopTransaction).id] : undefined
+    );
   };
 
   const handleImportOption2 = async (
@@ -1746,7 +2070,11 @@ export default function App() {
     if (inserted) {
       setTransactions((prev) => [...(inserted as ShopTransaction[]).reverse(), ...prev]);
     }
-    publishBalanceUpdate(sourceLabel, [change]);
+    publishBalanceUpdate(
+      sourceLabel,
+      [change],
+      inserted ? (inserted as ShopTransaction[]).map((t) => t.id) : undefined
+    );
   };
 
   const handleKhatabookMigrate = async (
@@ -2365,12 +2693,174 @@ export default function App() {
         }
       }
 
-      publishBalanceUpdate(`Main Hisab Push (${targetAccount.name})`, [change]);
+      publishBalanceUpdate(
+        `Main Hisab Push (${targetAccount.name})`,
+        [change],
+        txData ? [(txData as ShopTransaction).id] : undefined
+      );
       setPushModalRequest(null);
     } catch (err) {
       setDbError(err instanceof Error ? err.message : 'Failed to push entry to Main Hisab');
     } finally {
       setPushModalSubmitting(false);
+    }
+  };
+
+  const handleConfirmPostSectionUpdate = async (
+    payload: PostEntrySectionConfirmPayload
+  ) => {
+    const { request } = payload;
+    if (payload.discardPendingPrimary) {
+      setPostSectionRequest(null);
+      showToast('Preview only — koi entry save nahi ki gayi.');
+      return;
+    }
+
+    setPostSectionSubmitting(true);
+    setDbError('');
+    try {
+      const allChanges: BalanceChangeRecord[] = [];
+      const secTxIds: number[] = [];
+      let primarySummaryDeltaByAcc: Record<string, number> = {};
+
+      // 1. If Voice AI pending primary entry hasn't been committed yet, commit it ONLY now after "क्या यह सही है?"
+      if (request.pendingPrimaryEntry) {
+        const res = await handlePostEntry(request.pendingPrimaryEntry);
+        if (res.txId) secTxIds.push(res.txId);
+        for (const ch of res.changes || []) {
+          allChanges.push(ch);
+          primarySummaryDeltaByAcc[ch.accountId] =
+            (primarySummaryDeltaByAcc[ch.accountId] || 0) + (ch.afterRaw - ch.beforeRaw);
+        }
+      }
+
+      // 2. If user picked a section update (Assets / Udhari / Vyapar Kharch / Loan), apply it cleanly
+      if (payload.sectionChoice !== 'skip' && payload.amount > 0) {
+        let targetAcc: ShopAccount | null =
+          payload.targetAccountId && payload.targetAccountId !== '__create_new__'
+            ? accounts.find((a) => a.id === payload.targetAccountId) || null
+            : null;
+
+        if (!targetAcc) {
+          const cleanName = (
+            payload.createNewAccountName ||
+            request.partyName ||
+            'New Account'
+          ).trim();
+          const suffixedCategory =
+            payload.sectionChoice === 'vyapar_kharch'
+              ? withSpecialKhataSuffix(
+                  payload.vyaparKind === 'vyapar' ? 'Vyapar Khata' : 'Kharcha Khata',
+                  payload.vyaparKind === 'vyapar' ? 'vyapar' : 'kharcha'
+                )
+              : payload.sectionChoice === 'loan'
+              ? withBucketSuffix('Loan', 'bucket3')
+              : payload.sectionChoice === 'udhari'
+              ? withBucketSuffix('Udhari', 'bucket2')
+              : withBucketSuffix('Cash', 'bucket1');
+
+          const id = `acc_${Date.now()}_${Math.floor(Math.random() * 100)}`;
+          const { data: created, error: createErr } = await supabase
+            .from('shop_accounts')
+            .insert({
+              id,
+              shop_id: SHOP_ID,
+              name: cleanName,
+              category: suffixedCategory,
+              opening: 0,
+              balance: 0,
+            })
+            .select()
+            .single();
+
+          if (createErr || !created) {
+            throw new Error(createErr?.message || 'Failed to create section account');
+          }
+          targetAcc = created as ShopAccount;
+          setAccounts((prev) =>
+            prev.some((a) => a.id === targetAcc!.id) ? prev : [...prev, targetAcc!]
+          );
+        }
+
+        const deltaInfo = computeSectionUpdateDelta({
+          sectionChoice: payload.sectionChoice,
+          sectionOperation: payload.sectionOperation,
+          amount: payload.amount,
+          targetAccount: targetAcc,
+          vyaparKind: payload.vyaparKind,
+          fallbackAccountName: targetAcc.name,
+        });
+
+        if (deltaInfo && Math.abs(deltaInfo.rawDelta) >= 0.01) {
+          const secChange = await applyAccountDelta(targetAcc.id, deltaInfo.rawDelta);
+          allChanges.push(secChange);
+          const isDebitTx = deltaInfo.rawDelta < 0;
+          const sectionTitle =
+            payload.sectionChoice === 'vyapar_kharch'
+              ? payload.vyaparKind === 'vyapar'
+                ? 'Vyapar Khata (Non-Intrusive)'
+                : 'Kharcha Khata (Non-Intrusive)'
+              : payload.sectionChoice === 'loan'
+              ? 'Loan / Finance'
+              : payload.sectionChoice === 'udhari'
+              ? 'Udhari'
+              : 'Assets';
+
+          const txSource = isDebitTx
+            ? `Direct Debit (Section: ${sectionTitle})`
+            : `Direct Add (Section: ${sectionTitle})`;
+          const txNote = `${isDebitTx ? '[Direct Debit]' : '[Direct Add]'} [${sectionTitle}] ${
+            payload.note || request.note
+          }`;
+
+          const { data: secTx, error: secTxErr } = await supabase
+            .from('shop_transactions')
+            .insert({
+              shop_id: SHOP_ID,
+              from_account_id: targetAcc.id,
+              to_account_id: targetAcc.id,
+              amount: Math.abs(Math.round(deltaInfo.rawDelta)),
+              fee: 0,
+              note: txNote,
+              staff: request.staff || staff,
+              source: txSource,
+            })
+            .select()
+            .single();
+
+          if (secTxErr) throw new Error(secTxErr.message);
+          if (secTx) {
+            secTxIds.push((secTx as ShopTransaction).id);
+            setTransactions((prev) =>
+              prev.some((t) => t.id === (secTx as ShopTransaction).id)
+                ? prev
+                : [secTx as ShopTransaction, ...prev]
+            );
+          }
+
+          if (isDebitTx && getSpecialKhataKind(targetAcc) === null && getAccountBucket(targetAcc) === 'bucket1') {
+            learnGreenDebitAccounts([targetAcc]);
+          }
+        }
+      }
+
+      if (allChanges.length > 0) {
+        publishBalanceUpdate(
+          payload.sectionChoice === 'skip'
+            ? 'Voice Entry Saved'
+            : `Section Update (${payload.sectionChoice.replace('_', ' ')})`,
+          allChanges,
+          secTxIds
+        );
+      } else {
+        showToast('Skipped extra section update — entry kept cleanly.');
+      }
+
+      setPostSectionRequest(null);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Section update failed');
+    } finally {
+      setPostSectionSubmitting(false);
     }
   };
 
@@ -2467,6 +2957,7 @@ export default function App() {
           }
         }
 
+        let convertTxIds: number[] = [];
         if (txPayloads.length > 0) {
           const { data: insertedTxs, error: txErr } = await supabase
             .from('shop_transactions')
@@ -2474,6 +2965,7 @@ export default function App() {
             .select();
           if (txErr) throw new Error(txErr.message);
           if (insertedTxs && insertedTxs.length > 0) {
+            convertTxIds = (insertedTxs as ShopTransaction[]).map((t) => t.id);
             setTransactions((prev) => {
               const existingIds = new Set(prev.map((t) => t.id));
               const fresh = (insertedTxs as ShopTransaction[])
@@ -2489,7 +2981,11 @@ export default function App() {
         }
 
         if (changes.length > 0) {
-          publishBalanceUpdate(`Swipe / Convert → ${targetTypeMeta.shortLabel}`, changes);
+          publishBalanceUpdate(
+            `Swipe / Convert → ${targetTypeMeta.shortLabel}`,
+            changes,
+            convertTxIds
+          );
         } else {
           showToast(
             `Converted ${payload.sourceAccounts.length} account(s) to ${targetTypeMeta.label} in Supabase.`
@@ -2624,7 +3120,9 @@ export default function App() {
         .insert(txPayloads)
         .select();
       if (txErr) throw new Error(txErr.message);
+      let swipeTxIds: number[] = [];
       if (insertedTxs && insertedTxs.length > 0) {
+        swipeTxIds = (insertedTxs as ShopTransaction[]).map((t) => t.id);
         setTransactions((prev) => {
           const existingIds = new Set(prev.map((t) => t.id));
           const fresh = (insertedTxs as ShopTransaction[])
@@ -2638,10 +3136,11 @@ export default function App() {
         learnGreenDebitAccounts([targetAcc]);
       }
 
-      publishBalanceUpdate(`Swipe ${formatINR(amt)} (${sourceAcc.name} → ${targetAcc.name})`, [
-        sourceChange,
-        targetChange,
-      ]);
+      publishBalanceUpdate(
+        `Swipe ${formatINR(amt)} (${sourceAcc.name} → ${targetAcc.name})`,
+        [sourceChange, targetChange],
+        swipeTxIds
+      );
       setSwipeConvertRequest(null);
     } finally {
       setSwipeConvertSaving(false);
@@ -2973,12 +3472,47 @@ Period: ${dateRange.label} | Staff: ${staff}
               Transcribe
             </button>
 
+            <div
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                realtimeStatus === 'live'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
+              title="Real-time cross-device sync (Mobile & PC)"
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  bgSyncing
+                    ? 'bg-blue-600 animate-ping'
+                    : realtimeStatus === 'live'
+                    ? 'bg-emerald-600'
+                    : 'bg-amber-500 animate-pulse'
+                }`}
+              />
+              <span>
+                {bgSyncing
+                  ? 'Syncing...'
+                  : realtimeStatus === 'live'
+                  ? 'Live Sync'
+                  : 'Auto Poll'}
+              </span>
+              {lastSyncedAt && (
+                <span className="font-mono text-[10px] opacity-80">
+                  ·{' '}
+                  {new Date(lastSyncedAt).toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => fetchAllData(true)}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${loading || bgSyncing ? 'animate-spin' : ''}`} />
               Refresh
             </button>
 
@@ -3122,13 +3656,29 @@ Period: ${dateRange.label} | Staff: ${staff}
                   );
                 })}
               </div>
-              <div className="flex items-center gap-2 font-mono text-[11px] font-bold text-slate-700 tabular-nums">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold text-slate-700 tabular-nums">
                 <span>Live 24×7 Assets: {formatINR(totals.bucket1Assets)}</span>
                 {parsedTargetRegister !== null && (
                   <span>
                     · Target Diff: {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
                   </span>
                 )}
+                {(() => {
+                  const bannerTxs = lastBalanceUpdate.txIds?.length
+                    ? transactions.filter((t) => lastBalanceUpdate.txIds!.includes(t.id))
+                    : [];
+                  if (bannerTxs.length === 0) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => requestTxAction('undo', bannerTxs)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 font-sans text-[11px] font-bold text-white hover:bg-amber-700"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      Undo This Update
+                    </button>
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={() => setLastBalanceUpdate(null)}
@@ -3144,106 +3694,191 @@ Period: ${dateRange.label} | Staff: ${staff}
 
         {/* 3b. Top 5 Live KPI Cards (Blue Assets · Red Udhari · Green Finance/Loans · Net · Profit) */}
         <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-          <div className="rounded-2xl border border-blue-200 bg-blue-50/20 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-blue-800">🔵 24×7 Apne Assets</p>
-              <span className="font-mono text-[11px] font-bold text-blue-700">Dr.</span>
-            </div>
-            <div className="mt-2 font-mono text-2xl font-bold text-blue-700 tabular-nums">
-              {loading ? '...' : `+${formatINR(totals.bucket1Assets)}`}
-            </div>
-            <p className="mt-1 text-xs text-slate-600">
-              {totals.b1Count} a/c · Cash {formatINR(totals.cashTotal)} · Banks {formatINR(totals.bankTotal)} · Portals {formatINR(totals.portalTotal)}
-            </p>
-            {totals.bucket1CrCount > 0 && (
-              <p className="mt-0.5 font-mono text-[11px] font-semibold text-rose-700 tabular-nums">
-                {totals.bucket1CrCount} Cr. a/c: −{formatINR(totals.bucket1CrTotal)} · Net {formatINR(totals.netBucket1Assets)}
+          <div className="rounded-2xl border border-blue-200 bg-blue-50/20 p-4 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-blue-800">🔵 24×7 Apne Assets</p>
+                <span className="font-mono text-[11px] font-bold text-blue-700">Dr.</span>
+              </div>
+              <div className="mt-2 font-mono text-2xl font-bold text-blue-700 tabular-nums">
+                {loading ? '...' : `+${formatINR(totals.bucket1Assets)}`}
+              </div>
+              <p className="mt-1 text-xs text-slate-600">
+                {totals.b1Count} a/c · Cash {formatINR(totals.cashTotal)} · Banks {formatINR(totals.bankTotal)} · Portals {formatINR(totals.portalTotal)}
               </p>
-            )}
-            <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-blue-100 pt-2 text-[11px]">
-              <label className="text-slate-500 font-medium whitespace-nowrap">
-                Register Target ₹
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={targetRegisterTotalInput}
-                onChange={(e) => handleTargetRegisterChange(e.target.value)}
-                placeholder="850974"
-                className="h-6 w-24 rounded border border-blue-200 bg-white px-1.5 text-right font-mono text-[11px] font-bold text-slate-800"
-              />
-              {parsedTargetRegister !== null && (
-                <span
-                  className={`font-mono font-bold tabular-nums whitespace-nowrap ${
-                    parsedTargetRegister - totals.bucket1Assets === 0
-                      ? 'text-blue-700'
-                      : 'text-amber-700'
-                  }`}
-                >
-                  Diff {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
+              {totals.bucket1CrCount > 0 && (
+                <p className="mt-0.5 font-mono text-[11px] font-semibold text-rose-700 tabular-nums">
+                  {totals.bucket1CrCount} Cr. a/c: −{formatINR(totals.bucket1CrTotal)} · Net {formatINR(totals.netBucket1Assets)}
+                </p>
+              )}
+              <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-blue-100 pt-2 text-[11px]">
+                <label className="text-slate-500 font-medium whitespace-nowrap">
+                  Register Target ₹
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={targetRegisterTotalInput}
+                  onChange={(e) => handleTargetRegisterChange(e.target.value)}
+                  placeholder="850974"
+                  className="h-6 w-24 rounded border border-blue-200 bg-white px-1.5 text-right font-mono text-[11px] font-bold text-slate-800"
+                />
+                {parsedTargetRegister !== null && (
+                  <span
+                    className={`font-mono font-bold tabular-nums whitespace-nowrap ${
+                      parsedTargetRegister - totals.bucket1Assets === 0
+                        ? 'text-blue-700'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    Diff {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
+                  </span>
+                )}
+              </div>
+            </div>
+            {latestBucket1Tx && (
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-blue-100 pt-2">
+                <span className="text-[10px] text-slate-500 truncate">
+                  Last: {formatINR(latestBucket1Tx.amount)} ({accMap[latestBucket1Tx.to_account_id]?.name || accMap[latestBucket1Tx.from_account_id]?.name || 'Asset'})
                 </span>
+                <button
+                  type="button"
+                  onClick={() => requestTxAction('undo', [latestBucket1Tx])}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                  title="Revert last Asset update"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo Last
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() =>
+              navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket2' })
+            }
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket2' });
+              }
+            }}
+            className="rounded-2xl border border-rose-300 bg-rose-50/40 p-4 text-left transition-colors hover:border-rose-400 hover:bg-rose-50/75 cursor-pointer flex flex-col justify-between"
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-rose-800">🔴 Udhari (Market)</p>
+                <span className="font-mono text-[11px] font-bold text-rose-700">
+                  {totals.bucket2Udhari >= 0 ? 'Dr.' : 'Cr.'}
+                </span>
+              </div>
+              <div className="mt-2 font-mono text-2xl font-bold text-rose-700 tabular-nums">
+                {loading ? '...' : formatINR(totals.bucket2Udhari)}
+              </div>
+              <p className="mt-1 text-xs text-rose-800/80">
+                {totals.b2Count} a/c · Customer Len-Den (Red)
+              </p>
+            </div>
+            <div className="mt-2 flex items-center justify-between gap-2 pt-1.5">
+              <span className="text-[11px] font-semibold text-rose-700">
+                Click to view Udhari →
+              </span>
+              {latestBucket2Tx && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    requestTxAction('undo', [latestBucket2Tx]);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                  title="Undo last Udhari update"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo Last
+                </button>
               )}
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket2' })
-            }
-            className="rounded-2xl border border-rose-300 bg-rose-50/40 p-4 text-left transition-colors hover:border-rose-400 hover:bg-rose-50/75"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-rose-800">🔴 Udhari (Market)</p>
-              <span className="font-mono text-[11px] font-bold text-rose-700">
-                {totals.bucket2Udhari >= 0 ? 'Dr.' : 'Cr.'}
-              </span>
-            </div>
-            <div className="mt-2 font-mono text-2xl font-bold text-rose-700 tabular-nums">
-              {loading ? '...' : formatINR(totals.bucket2Udhari)}
-            </div>
-            <p className="mt-1 text-xs text-rose-800/80">
-              {totals.b2Count} a/c · Customer Len-Den (Red)
-            </p>
-            <p className="mt-1.5 text-[11px] font-semibold text-rose-700">
-              Click to view Udhari →
-            </p>
-          </button>
-
-          <button
-            type="button"
+          <div
+            role="button"
+            tabIndex={0}
             onClick={() =>
               navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket3' })
             }
-            className="rounded-2xl border border-emerald-300 bg-emerald-50/40 p-4 text-left transition-colors hover:border-emerald-400 hover:bg-emerald-50/75"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket3' });
+              }
+            }}
+            className="rounded-2xl border border-emerald-300 bg-emerald-50/40 p-4 text-left transition-colors hover:border-emerald-400 hover:bg-emerald-50/75 cursor-pointer flex flex-col justify-between"
           >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-emerald-800">🟢 Finance &amp; Loans (Dena)</p>
-              <span className="font-mono text-[11px] font-bold text-emerald-700">Cr.</span>
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-emerald-800">🟢 Finance &amp; Loans (Dena)</p>
+                <span className="font-mono text-[11px] font-bold text-emerald-700">Cr.</span>
+              </div>
+              <div className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+                {loading ? '...' : formatINR(totals.bucket3Liabilities)}
+              </div>
+              <p className="mt-1 text-xs text-emerald-800/80">
+                {totals.b3Count} a/c · Cards {formatINR(totals.cardsTotal)} · Loans {formatINR(totals.loansTotal)}
+              </p>
             </div>
-            <div className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
-              {loading ? '...' : formatINR(totals.bucket3Liabilities)}
+            <div className="mt-2 flex items-center justify-between gap-2 pt-1.5">
+              <span className="text-[11px] font-semibold text-emerald-700">
+                Click to view Loans / Dena →
+              </span>
+              {latestBucket3Tx && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    requestTxAction('undo', [latestBucket3Tx]);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                  title="Undo last Finance/Loan update"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo Last
+                </button>
+              )}
             </div>
-            <p className="mt-1 text-xs text-emerald-800/80">
-              {totals.b3Count} a/c · Cards {formatINR(totals.cardsTotal)} · Loans {formatINR(totals.loansTotal)}
-            </p>
-            <p className="mt-1.5 text-[11px] font-semibold text-emerald-700">
-              Click to view Loans / Dena →
-            </p>
-          </button>
+          </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-4">
-            <p className="text-xs font-semibold text-blue-800">⚖️ Net Shuddh Hisab</p>
-            <div
-              className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
-                totals.netShuddhHisab >= 0 ? 'text-blue-700' : 'text-rose-700'
-              }`}
-            >
-              {loading ? '...' : formatINR(totals.netShuddhHisab)}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 flex flex-col justify-between">
+            <div>
+              <p className="text-xs font-semibold text-blue-800">⚖️ Net Shuddh Hisab</p>
+              <div
+                className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
+                  totals.netShuddhHisab >= 0 ? 'text-blue-700' : 'text-rose-700'
+                }`}
+              >
+                {loading ? '...' : formatINR(totals.netShuddhHisab)}
+              </div>
+              <p className="mt-1 text-xs text-slate-500">
+                Assets + Udhari ({formatINR(totals.bucket2Udhari)}) − Dena
+              </p>
             </div>
-            <p className="mt-1 text-xs text-slate-500">
-              Assets + Udhari ({formatINR(totals.bucket2Udhari)}) − Dena
-            </p>
+            {overallLatestReversibleTx && (
+              <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                <span className="text-[10px] text-slate-400 truncate">
+                  Last #{overallLatestReversibleTx.id} · {formatINR(overallLatestReversibleTx.amount)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => requestTxAction('undo', [overallLatestReversibleTx])}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo Last
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-4">
@@ -3284,10 +3919,20 @@ Period: ${dateRange.label} | Staff: ${staff}
             <div className="font-bold text-blue-900">
               🔵 Assets Flow ({dateRange.label})
             </div>
-            <div className="flex items-center gap-3 font-mono font-bold tabular-nums">
+            <div className="flex flex-wrap items-center gap-3 font-mono font-bold tabular-nums">
               <span className="text-blue-700">+{formatINR(periodFlows.assetsIn)}</span>
               <span className="text-slate-300">|</span>
               <span className="text-rose-700">-{formatINR(periodFlows.assetsOut)}</span>
+              {latestBucket1Tx && (
+                <button
+                  type="button"
+                  onClick={() => requestTxAction('undo', [latestBucket1Tx])}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 font-sans text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo Last Asset Update
+                </button>
+              )}
             </div>
           </div>
 
@@ -3375,6 +4020,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             {/* 4. Quick Auto Debit & Credit Entry Panel */}
             <QuickEntryPanel
               accounts={accounts}
+              transactions={transactions}
               scanners={scanners}
               walkInCustomers={walkInCustomers}
               staff={staff}
@@ -3387,6 +4033,8 @@ Period: ${dateRange.label} | Staff: ${staff}
               onOpenScannersModal={() => navigateToTab('upi_hub', { upiSub: 'scanners' })}
               onOpenKycVault={() => navigateToTab('accounts', { accountsSub: 'kyc' })}
               onTriggerScannerConfirm={enqueueConfirmPopup}
+              onRequestPostSectionUpdate={setPostSectionRequest}
+              onAttachKycToExistingTx={handleAttachKycToExistingTx}
               onPostEntry={handlePostEntry}
             />
 
@@ -3643,6 +4291,7 @@ Period: ${dateRange.label} | Staff: ${staff}
         {activeTab === 'accounts' && (
           <AccountsDirectory
             accounts={accounts}
+            transactions={transactions}
             walkInCustomers={walkInCustomers}
             staff={staff}
             initialSubTab={accountsSubTab}
@@ -3652,6 +4301,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             prefillNewAccount={prefillNewAccount}
             onQuickAdjust={handleQuickAdjust}
             onBulkUpdateAccounts={handleBulkUpdateAccounts}
+            onRequestTxAction={requestTxAction}
             onSwitchBucket={handleSwitchBucket}
             onCreateAccount={handleCreateAccount}
             onEditAccount={handleEditAccount}
@@ -3760,6 +4410,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                 setPrefillNewAccount({ ...draft, nonce: Date.now() });
                 navigateToTab('accounts', { accountsSub: 'buckets' });
               }}
+              onRequestPostSectionUpdate={setPostSectionRequest}
             />
           </div>
         )}
@@ -3821,8 +4472,18 @@ Period: ${dateRange.label} | Staff: ${staff}
         onClose={() => setVoiceModalOpen(false)}
         accounts={accounts}
         staff={staff}
-        onPostEntry={handlePostEntry}
+        onProceedToSectionConfirm={(req) => setPostSectionRequest(req)}
         onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
+      />
+
+      <PostEntrySectionModal
+        request={postSectionRequest}
+        accounts={accounts}
+        isSubmitting={postSectionSubmitting}
+        onClose={() => {
+          if (!postSectionSubmitting) setPostSectionRequest(null);
+        }}
+        onConfirm={handleConfirmPostSectionUpdate}
       />
 
       <HisabAssistantDrawer

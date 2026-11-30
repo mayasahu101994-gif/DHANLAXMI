@@ -162,6 +162,8 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
   const disp = getDisplayBalance(account);
   const visual = getAccountVisualMeta(account);
   const specialKind = getSpecialKhataKind(account);
+  const latestReversibleTx =
+    [...relatedTxs].reverse().find((t) => !isZeroImpactVerification(t)) || null;
   const selectedTxs = relatedTxs.filter((t) => selectedIds[t.id]);
   const allSelected = relatedTxs.length > 0 && selectedTxs.length === relatedTxs.length;
 
@@ -212,6 +214,17 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onRequestTxAction && latestReversibleTx && (
+              <button
+                type="button"
+                onClick={() => onRequestTxAction('undo', [latestReversibleTx])}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
+                title={`Revert latest entry (${formatINR(latestReversibleTx.amount)}) with confirmation`}
+              >
+                <Undo2 className="h-4 w-4 text-amber-800" />
+                ↩️ Undo Last Entry ({formatINR(latestReversibleTx.amount)})
+              </button>
+            )}
             {onOpenSwipeConvert && (
               <button
                 type="button"

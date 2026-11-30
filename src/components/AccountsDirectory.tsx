@@ -14,6 +14,7 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Sparkles,
+  Undo2,
 } from 'lucide-react';
 import type {
   BalanceChangeRecord,
@@ -23,6 +24,7 @@ import type {
   BulkPortalUpdateMeta,
   MainHisabPushRequest,
   ShopAccount,
+  ShopTransaction,
   SpecialKhataKind,
   StaffMember,
   SwipeConvertModalRequest,
@@ -37,6 +39,7 @@ import {
   getBaseCategory,
   getDisplayBalance,
   getSpecialKhataKind,
+  isZeroImpactVerification,
   withBucketSuffix,
   withSpecialKhataSuffix,
 } from '../lib/accounting';
@@ -69,6 +72,7 @@ export type CategoryFilter =
 
 interface AccountsDirectoryProps {
   accounts: ShopAccount[];
+  transactions?: ShopTransaction[];
   walkInCustomers: WalkInCustomer[];
   staff: StaffMember;
   initialSubTab?: 'buckets' | 'kyc';
@@ -86,6 +90,11 @@ interface AccountsDirectoryProps {
     items: BulkPortalUpdateItem[],
     meta: BulkPortalUpdateMeta
   ) => Promise<BalanceChangeRecord[] | void>;
+  onRequestTxAction?: (
+    mode: 'undo' | 'delete',
+    txs: ShopTransaction[],
+    onCompleted?: () => void
+  ) => void;
   onSwitchBucket: (account: ShopAccount, targetBucket: BucketType) => Promise<void>;
   onCreateAccount: (name: string, category: string, bucket: BucketType, opening: number) => Promise<void>;
   onEditAccount: (
@@ -107,6 +116,7 @@ type BucketFilter = 'all' | BucketType | SpecialKhataKind;
 
 export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   accounts,
+  transactions = [],
   walkInCustomers,
   staff,
   initialSubTab = 'buckets',
@@ -116,6 +126,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   prefillNewAccount,
   onQuickAdjust,
   onBulkUpdateAccounts,
+  onRequestTxAction,
   onSwitchBucket,
   onCreateAccount,
   onEditAccount,
@@ -132,6 +143,18 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   React.useEffect(() => {
     setSubTab(initialSubTab);
   }, [initialSubTab]);
+
+  const latestTxByAccountId = useMemo(() => {
+    const map: Record<string, ShopTransaction> = {};
+    const sorted = [...transactions]
+      .filter((t) => !isZeroImpactVerification(t))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    for (const tx of sorted) {
+      if (tx.from_account_id && !map[tx.from_account_id]) map[tx.from_account_id] = tx;
+      if (tx.to_account_id && !map[tx.to_account_id]) map[tx.to_account_id] = tx;
+    }
+    return map;
+  }, [transactions]);
 
   const [bucketFilter, setBucketFilter] = useState<BucketFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('All');
@@ -1018,9 +1041,40 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
               className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
             >
               <Minus className="h-3.5 w-3.5" />
-              Minus (Debit)
+              {visual.bucket === 'bucket1' && !visual.specialKind ? 'Plus Dr. (Debit)' : 'Minus (Debit)'}
             </button>
           </div>
+
+          {onRequestTxAction && latestTxByAccountId[acc.id] && (() => {
+            const latestTx = latestTxByAccountId[acc.id];
+            return (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px]">
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-amber-950 truncate">
+                    Last: {formatINR(latestTx.amount)} · {latestTx.note || latestTx.source}
+                  </div>
+                  <div className="text-[10px] text-amber-800">
+                    {new Date(latestTx.created_at).toLocaleString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}{' '}
+                    · {latestTx.staff}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onRequestTxAction('undo', [latestTx])}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-amber-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-800 whitespace-nowrap shrink-0"
+                  title="Undo latest entry for this account with confirmation"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  ↩️ Undo Entry
+                </button>
+              </div>
+            );
+          })()}
         </div>
       </div>
     );
@@ -1872,6 +1926,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
         <CustomerKycVault
           customers={walkInCustomers}
           accounts={accounts}
+          transactions={transactions}
           staff={staff}
           externalSearch={search}
           focusTrigger={kycFocusTrigger}
@@ -1927,28 +1982,47 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 )}
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAdjustModal({ ...adjustModal, type: 'debit' })}
-                  className={`min-h-[38px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
-                    adjustModal.type === 'debit'
-                      ? 'border-blue-700 bg-blue-700 text-white'
-                      : 'border-blue-200 bg-white text-blue-800 hover:bg-blue-50'
-                  }`}
-                >
-                  🔵 DEBIT (Dr. / Green Debit)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAdjustModal({ ...adjustModal, type: 'credit' })}
-                  className={`min-h-[38px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
-                    adjustModal.type === 'credit'
-                      ? 'border-emerald-700 bg-emerald-700 text-white'
-                      : 'border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-50'
-                  }`}
-                >
-                  🟢 CREDIT (Received / Cr.)
-                </button>
+                {(() => {
+                  const adjBucket = getAccountBucket(adjustModal.account);
+                  const debitText =
+                    adjBucket === 'bucket1'
+                      ? '🔵 DEBIT (+Asset Dr. · Aaya)'
+                      : adjBucket === 'bucket3'
+                      ? '🔵 DEBIT (−Loan Dr. · Chuka)'
+                      : '🔴 DEBIT (+Udhari Dr. · Diya)';
+                  const creditText =
+                    adjBucket === 'bucket1'
+                      ? '🔴 CREDIT (−Asset Cr. · Gaya)'
+                      : adjBucket === 'bucket3'
+                      ? '🟢 CREDIT (+Loan Cr. · Liya)'
+                      : '🟢 CREDIT (−Udhari Cr. · Jama)';
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setAdjustModal({ ...adjustModal, type: 'debit' })}
+                        className={`min-h-[38px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                          adjustModal.type === 'debit'
+                            ? 'border-blue-700 bg-blue-700 text-white'
+                            : 'border-blue-200 bg-white text-blue-800 hover:bg-blue-50'
+                        }`}
+                      >
+                        {debitText}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAdjustModal({ ...adjustModal, type: 'credit' })}
+                        className={`min-h-[38px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                          adjustModal.type === 'credit'
+                            ? 'border-emerald-700 bg-emerald-700 text-white'
+                            : 'border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-50'
+                        }`}
+                      >
+                        {creditText}
+                      </button>
+                    </>
+                  );
+                })()}
               </div>
             </div>
 

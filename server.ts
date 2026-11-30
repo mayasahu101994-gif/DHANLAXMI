@@ -705,12 +705,22 @@ Understand Hindi, Hinglish, and English voice commands, audio recordings, or UPI
 Available Shop Accounts:
 ${accList}
 
-Modes:
-- "aeps": Cash Withdrawal (customer takes cash from Cash Galla, money goes into Portal/Bank). fromAccountId = Cash Galla, toAccountId = Portal/Bank.
-- "dmt": Money Transfer (customer gives cash to Cash Galla, Portal/Bank sends money). fromAccountId = Portal/Bank, toAccountId = Cash Galla.
-- "debit": Diya / Kharch / Paid / Udhari Given (itrClass: "dukan_kharch" | "loan_emi" | "ghar_kharch" | "party_other").
-- "credit": Aaya / Jama / Received.
-- "transfer": Khate Se Khate (fromAccountId -> toAccountId).
+CRITICAL ACCOUNTING & DIRECTION RULES:
+- Tally single-sign balances: Asset Dr. is negative (increasing Asset = "debit", decreasing Asset = "credit").
+- OUTGOING ("X ko diye", "X ko payment kiya", "cash nikala", "kharcha kiya", "wapis diya"):
+  * NEVER use single-account "debit" on Cash Galla or Bank Assets (that falsely increases Cash!).
+  * If party/account exists -> use "transfer" with fromAccountId = Cash Galla/Bank (Cr. -Asset) and toAccountId = Party/Loan (Dr.).
+  * If single-account expense/cash-out from Cash Galla -> use "credit" on Cash Galla (+Cr. reduces Cash) with itrClass ("dukan_kharch" or "ghar_kharch").
+- INCOMING ("X se liye", "X se wapis aaye", "jama kiye", "prapt hue", "wapsi aayi"):
+  * Opposite direction from "diye"!
+  * If party/loan exists -> use "transfer" with fromAccountId = Party/Loan (Cr.) and toAccountId = Cash Galla/Bank (Dr. +Asset).
+  * If direct bank/cash deposit ("SBI me jama kiye") -> use "debit" on that Asset account (Dr. +Asset).
+- Modes:
+  * "aeps": Cash Withdrawal (fromAccountId = Cash Galla, toAccountId = Portal/Bank).
+  * "dmt": Money Transfer (fromAccountId = Portal/Bank, toAccountId = Cash Galla).
+  * "debit": Increases Asset Dr. / Udhari Dr. / Reduces Loan.
+  * "credit": Reduces Asset Cr. / Reduces Udhari / Increases Loan Cr.
+  * "transfer": fromAccountId (Cr.) -> toAccountId (Dr.).
 
 Return valid JSON only:
 {

@@ -321,6 +321,9 @@ Extract rows[] with { date: "YYYY-MM-DD", partyName, particulars, debit, credit,
   return `You are Dhanlaxmi Smart Hisab AI for an Indian CSC / E-Mitra shop.
 Available Shop Accounts:
 ${accList}
+DIRECTION RULES:
+- Outgoing ("X ko diye", "nikala", "kharcha kiya", "wapis diya"): NEVER use "debit" on Cash Galla / Bank Assets (use "transfer" from Cash/Bank -> Party/Loan, or "credit" on Cash/Bank to reduce Asset).
+- Incoming ("X se liye", "wapis aaye", "jama kiye", "prapt hue"): Opposite of "diye" (use "transfer" from Party/Loan -> Cash/Bank, or "debit" on Asset for direct deposit).
 Modes: "aeps" | "dmt" | "debit" | "credit" | "transfer".
 Return valid JSON only: { "transcript": string, "mode": string, "amount": number, "fee": number, "fromAccountId": string, "toAccountId": string, "itrClass": "dukan_kharch"|"loan_emi"|"ghar_kharch"|"party_other", "note": string, "utr": string, "confidence": number }`;
 }

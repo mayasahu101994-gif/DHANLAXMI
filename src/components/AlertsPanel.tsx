@@ -574,11 +574,14 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({
                       }
                       className="h-10 rounded-xl border border-slate-300 bg-white px-3 text-xs"
                     >
-                      {accounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {sel.mode === 'transfer' ? `From: ${a.name}` : a.name}
-                        </option>
-                      ))}
+                      {accounts.map((a) => {
+                        const d = getDisplayBalance(a);
+                        return (
+                          <option key={a.id} value={a.id}>
+                            {sel.mode === 'transfer' ? `From: ${a.name}` : a.name} ({formatINR(d.absAmount)} {d.side})
+                          </option>
+                        );
+                      })}
                     </select>
 
                     {sel.mode === 'transfer' ? (
@@ -592,11 +595,14 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({
                         }
                         className="h-10 rounded-xl border border-slate-300 bg-white px-3 text-xs"
                       >
-                        {accounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            To: {a.name}
-                          </option>
-                        ))}
+                        {accounts.map((a) => {
+                          const d = getDisplayBalance(a);
+                          return (
+                            <option key={a.id} value={a.id}>
+                              To: {a.name} ({formatINR(d.absAmount)} {d.side})
+                            </option>
+                          );
+                        })}
                       </select>
                     ) : (
                       <div className="hidden sm:block text-xs text-slate-500 px-2">

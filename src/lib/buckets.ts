@@ -16,16 +16,32 @@ export function getSpecialKhataKind(
   if (lower.endsWith('::kharcha') || lower.endsWith('::kharch')) return 'kharcha';
   if (lower.endsWith('::mal') || lower.endsWith('::maal')) return 'mal';
 
-  // Explicit category / account name checks without breaking portals like "Dighikhata vyapar"
+  // Explicit category / account name checks without breaking portals like "DigiKhata Vyapar" or "Digi Khata Vyapar"
+  const isPortalOrBankLike =
+    baseLower.includes('portal') ||
+    baseLower.includes('bank') ||
+    baseLower.includes('wallet') ||
+    baseLower.includes('cash') ||
+    baseLower.includes('upi') ||
+    baseLower.includes('digikhata') ||
+    baseLower.includes('dighikhata') ||
+    nameLower.includes('dighikhata') ||
+    nameLower.includes('digikhata') ||
+    nameLower.includes('digi khata') ||
+    nameLower.includes('dighi khata') ||
+    nameLower.includes('paypoint') ||
+    nameLower.includes('bharatpe') ||
+    nameLower.includes('phonepe') ||
+    nameLower.includes('paytm') ||
+    nameLower.includes('gpay') ||
+    nameLower.includes('scanner') ||
+    nameLower.includes('qr');
+
   if (
     baseLower === 'vyapar' ||
     baseLower.includes('vyapar khata') ||
-    (nameLower.includes('vyapar') &&
-      !baseLower.includes('portal') &&
-      !baseLower.includes('digikhata') &&
-      !baseLower.includes('dighikhata') &&
-      !nameLower.includes('dighikhata') &&
-      !nameLower.includes('digikhata'))
+    nameLower.includes('vyapar khata') ||
+    (nameLower.includes('vyapar') && !isPortalOrBankLike)
   ) {
     return 'vyapar';
   }

@@ -1,8 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { QrCode, Plus, Pencil, Trash2, X, Play, Check, Upload, Image as ImageIcon } from 'lucide-react';
 import type { ShopAccount, ShopQrScanner } from '../types/hisab';
-import { formatINR, formatRawBalance, getAccountVisualMeta, getDisplayBalance } from '../lib/accounting';
+import { formatINR, formatRawBalance, getAccountVisualMeta, getBaseCategory, getDisplayBalance } from '../lib/accounting';
 import { compressImageTo150KB } from '../lib/exportUtils';
+import { sortAccountsForScannerReceive } from '../lib/scanners';
 
 interface QrScannersModalProps {
   open: boolean;
@@ -347,11 +348,11 @@ export const QrScannersModal: React.FC<QrScannersModalProps> = ({
                     onChange={(e) => setLinkedAccountId(e.target.value)}
                     className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
                   >
-                    {accounts.map((a) => {
+                    {sortAccountsForScannerReceive(accounts).map((a) => {
                       const d = getDisplayBalance(a);
                       return (
                         <option key={a.id} value={a.id}>
-                          {a.name} ({formatINR(d.absAmount)} {d.side})
+                          {getBaseCategory(a.category)}: {a.name} ({formatINR(d.absAmount)} {d.side})
                         </option>
                       );
                     })}

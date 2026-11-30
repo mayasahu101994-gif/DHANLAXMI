@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Pencil,
@@ -16,9 +16,11 @@ import {
   formatRawBalance,
   getAccountBucket,
   getAccountVisualMeta,
+  getBaseCategory,
   getDisplayBalance,
 } from '../lib/accounting';
 import { matchesLearnedGreenDebitRule } from '../lib/greenDebitRules';
+import { sortAccountsForScannerReceive } from '../lib/scanners';
 
 interface EntryConfirmModalProps {
   pending: PendingScannerConfirm | null;
@@ -45,12 +47,27 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   const [scannerName, setScannerName] = useState('');
   const [linkedAccountId, setLinkedAccountId] = useState('');
   const [counterpartyAccountId, setCounterpartyAccountId] = useState('');
+  const [deductGalla, setDeductGalla] = useState(false);
   const [itrClass, setItrClass] = useState<ItrClass>('party_other');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
+  const [kycName, setKycName] = useState('');
+  const [kycPhone, setKycPhone] = useState('');
+  const submitLockRef = useRef(false);
+
+  const sortedAccounts = useMemo(() => sortAccountsForScannerReceive(accounts), [accounts]);
+
+  const cashGallaAcc = useMemo(
+    () =>
+      accounts.find((a) => a.name.toLowerCase().includes('cash galla')) ||
+      accounts.find((a) => a.name.toLowerCase().includes('galla') && getAccountBucket(a) === 'bucket1') ||
+      null,
+    [accounts]
+  );
 
   useEffect(() => {
     if (!pending) return;
+    submitLockRef.current = false;
     setEditing(false);
     setSaving(false);
     setErrMsg('');
@@ -58,9 +75,12 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
     setScannerName(pending.scannerName);
     setLinkedAccountId(pending.linkedAccountId);
     setCounterpartyAccountId(pending.counterpartyAccountId || '');
+    setDeductGalla(pending.purposeType === 'scanner_galla_deduct');
     setItrClass(pending.itrClass || 'party_other');
     setAmount(String(pending.amount || ''));
     setNote(pending.note || '');
+    setKycName(pending.kycCustomer?.name || '');
+    setKycPhone(pending.kycCustomer?.phone || '');
   }, [pending]);
 
   const linkedAcc = accounts.find((a) => a.id === linkedAccountId);
@@ -90,6 +110,7 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   };
 
   const handleSave = async () => {
+    if (submitLockRef.current || saving) return;
     if (!parsedAmount || parsedAmount <= 0) {
       setErrMsg('Please enter a valid positive amount (₹).');
       return;
@@ -99,22 +120,52 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
       return;
     }
 
+    submitLockRef.current = true;
     setSaving(true);
     setErrMsg('');
     try {
+      const effectiveCounterparty =
+        isIncoming && deductGalla && cashGallaAcc && cashGallaAcc.id !== linkedAccountId
+          ? cashGallaAcc.id
+          : counterpartyAccountId || undefined;
+      const effectivePurpose =
+        isIncoming && deductGalla && effectiveCounterparty === cashGallaAcc?.id
+          ? 'scanner_galla_deduct'
+          : isMoneyTransfer
+          ? 'money_transfer'
+          : undefined;
+      const hasInlineKyc = Boolean(kycName.trim() || kycPhone.trim());
+
       await onConfirm({
         ...pending,
         flow,
         scannerName: scannerName.trim() || pending.scannerName,
         linkedAccountId,
-        counterpartyAccountId: counterpartyAccountId || undefined,
+        counterpartyAccountId: effectiveCounterparty,
+        purposeType: effectivePurpose,
         itrClass: isIncoming ? undefined : itrClass,
         amount: parsedAmount,
         note: note.trim(),
+        kycCustomer: hasInlineKyc
+          ? {
+              ...(pending.kycCustomer || {}),
+              name: kycName.trim() || 'Walk-In Customer',
+              phone: kycPhone.trim(),
+              aadhaarLast4: pending.kycCustomer?.aadhaarLast4 || '',
+              pan: pending.kycCustomer?.pan || '',
+              serviceType: isIncoming ? 'Scanner / UPI Receipt' : 'UPI Transfer / Pay',
+              amount: parsedAmount,
+              photoDataUrl: pending.kycCustomer?.photoDataUrl || '',
+              note: note.trim(),
+              staff,
+              accountId: linkedAccountId,
+            }
+          : pending.kycCustomer,
       });
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to save entry');
       setSaving(false);
+      submitLockRef.current = false;
     }
   };
 
@@ -425,19 +476,40 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                   <select
                     value={linkedAccountId}
                     onChange={(e) => setLinkedAccountId(e.target.value)}
-                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
                   >
-                    {accounts.map((a) => {
+                    {sortedAccounts.map((a) => {
                       const d = getDisplayBalance(a);
                       return (
                         <option key={a.id} value={a.id}>
-                          {a.name} ({formatINR(d.absAmount)} {d.side})
+                          {getBaseCategory(a.category)}: {a.name} ({formatINR(d.absAmount)} {d.side})
                         </option>
                       );
                     })}
                   </select>
                 </div>
               </div>
+
+              {isIncoming && cashGallaAcc && cashGallaAcc.id !== linkedAccountId && (
+                <label className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={deductGalla}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setDeductGalla(checked);
+                        if (checked) setCounterpartyAccountId(cashGallaAcc.id);
+                        else if (counterpartyAccountId === cashGallaAcc.id) setCounterpartyAccountId('');
+                      }}
+                    />
+                    <span>Cash Galla se Cash diya? (−{cashGallaAcc.name})</span>
+                  </span>
+                  <span className="font-mono text-[11px] text-rose-700">
+                    {deductGalla ? `−${formatINR(parsedAmount)} Cash Out` : 'Direct QR Receipt (+Portal Dr. Only)'}
+                  </span>
+                </label>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {!isIncoming && (
@@ -470,7 +542,11 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                   </label>
                   <select
                     value={counterpartyAccountId}
-                    onChange={(e) => setCounterpartyAccountId(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCounterpartyAccountId(val);
+                      if (cashGallaAcc && val !== cashGallaAcc.id) setDeductGalla(false);
+                    }}
                     className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
                   >
                     <option value="">
@@ -478,15 +554,35 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                         ? 'General Customer / Sales (Single Account Dr. +)'
                         : 'External Receiver / Direct Expense (Single Account Cr. −)'}
                     </option>
-                    {accounts
+                    {sortedAccounts
                       .filter((a) => a.id !== linkedAccountId)
-                      .map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
+                      .map((a) => {
+                        const d = getDisplayBalance(a);
+                        return (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({formatINR(d.absAmount)} {d.side})
+                          </option>
+                        );
+                      })}
                   </select>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={kycName}
+                  onChange={(e) => setKycName(e.target.value)}
+                  placeholder="Optional Customer Name (No Double Entry)"
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                />
+                <input
+                  type="tel"
+                  value={kycPhone}
+                  onChange={(e) => setKycPhone(e.target.value)}
+                  placeholder="Optional Customer Mobile (KYC Link)"
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs"
+                />
               </div>
 
               <div>

@@ -1,6 +1,27 @@
 import type { PendingAlert, PendingScannerConfirm, ShopAccount, ShopQrScanner } from '../types/hisab';
+import { getAccountBucket, getBaseCategory } from './buckets';
+import { SHOP_ID, supabase } from './supabase';
 
 const STORAGE_KEY = 'dhanlaxmi_qr_scanners';
+export const SCANNER_VAULT_STATUS = 'qr_scanner_vault';
+export const SCANNER_VAULT_SOURCE_APP = 'QR_SCANNER_VAULT';
+
+export function sortAccountsForScannerReceive(accounts: ShopAccount[]): ShopAccount[] {
+  return [...accounts].sort((a, b) => {
+    const rank = (acc: ShopAccount): number => {
+      const bucket = getAccountBucket(acc);
+      const cat = getBaseCategory(acc.category).toLowerCase();
+      if (bucket === 'bucket1' && (cat.includes('portal') || cat.includes('wallet') || cat.includes('upi'))) return 1;
+      if (bucket === 'bucket1' && cat.includes('bank')) return 2;
+      if (bucket === 'bucket1') return 3;
+      if (bucket === 'bucket2') return 4;
+      return 5;
+    };
+    const rDiff = rank(a) - rank(b);
+    if (rDiff !== 0) return rDiff;
+    return a.name.localeCompare(b.name);
+  });
+}
 
 export function findDefaultDigikhataAccountId(accounts: ShopAccount[]): string {
   const paypointDigikhata = accounts.find(
@@ -11,7 +32,8 @@ export function findDefaultDigikhataAccountId(accounts: ShopAccount[]): string {
   const exactDigikhata = accounts.find(
     (a) =>
       a.name.toLowerCase().includes('digikhata') ||
-      a.name.toLowerCase().includes('dighikhata')
+      a.name.toLowerCase().includes('dighikhata') ||
+      a.name.toLowerCase().includes('digi khata')
   );
   if (exactDigikhata) return exactDigikhata.id;
 
@@ -61,25 +83,28 @@ export function buildDefaultScanners(accounts: ShopAccount[]): ShopQrScanner[] {
   return list;
 }
 
+export function normalizeScannersWithAccounts(
+  list: ShopQrScanner[],
+  accounts: ShopAccount[]
+): ShopQrScanner[] {
+  if (accounts.length === 0) return list;
+  const validIds = new Set(accounts.map((a) => a.id));
+  return list.map((s) => {
+    if (validIds.has(s.linkedAccountId)) return s;
+    const fallback = s.label.toLowerCase().includes('digikhata')
+      ? findDefaultDigikhataAccountId(accounts)
+      : findDefaultUpiAccountId(accounts);
+    return { ...s, linkedAccountId: fallback };
+  });
+}
+
 export function loadStoredScanners(accounts: ShopAccount[]): ShopQrScanner[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as ShopQrScanner[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Ensure linkedAccountId points to a valid live account if accounts have loaded
-        if (accounts.length > 0) {
-          const validIds = new Set(accounts.map((a) => a.id));
-          return parsed.map((s) => {
-            if (validIds.has(s.linkedAccountId)) return s;
-            const fallback =
-              s.label.toLowerCase().includes('digikhata')
-                ? findDefaultDigikhataAccountId(accounts)
-                : findDefaultUpiAccountId(accounts);
-            return { ...s, linkedAccountId: fallback };
-          });
-        }
-        return parsed;
+        return normalizeScannersWithAccounts(parsed, accounts);
       }
     }
   } catch {
@@ -97,6 +122,49 @@ export function saveStoredScanners(scanners: ShopQrScanner[]): void {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(scanners));
   } catch {
     // ignore storage errors
+  }
+}
+
+export function parseScannerVaultRow(row: PendingAlert): ShopQrScanner[] | null {
+  if (row.status !== SCANNER_VAULT_STATUS && row.source_app !== SCANNER_VAULT_SOURCE_APP) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(row.raw_text || '[]');
+    return Array.isArray(parsed) ? (parsed as ShopQrScanner[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncScannersToSupabase(scanners: ShopQrScanner[]): Promise<void> {
+  const payload = JSON.stringify(scanners);
+  const { data: existing } = await supabase
+    .from('pending_alerts')
+    .select('id')
+    .eq('shop_id', SHOP_ID)
+    .eq('status', SCANNER_VAULT_STATUS)
+    .order('id', { ascending: false })
+    .limit(1);
+
+  if (existing && existing.length > 0) {
+    const id = (existing[0] as { id: number }).id;
+    await supabase
+      .from('pending_alerts')
+      .update({ raw_text: payload })
+      .eq('id', id)
+      .eq('shop_id', SHOP_ID);
+  } else {
+    await supabase.from('pending_alerts').insert({
+      shop_id: SHOP_ID,
+      source_app: SCANNER_VAULT_SOURCE_APP,
+      raw_text: payload,
+      detected_type: 'SCANNER_CONFIG',
+      detected_amount: 0,
+      suggested_from_account: null,
+      suggested_to_account: 'scanners_v1',
+      status: SCANNER_VAULT_STATUS,
+    });
   }
 }
 

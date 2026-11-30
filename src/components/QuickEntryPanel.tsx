@@ -22,8 +22,10 @@ import type {
   ItrClass,
   KycPrefillEntryPayload,
   PendingScannerConfirm,
+  PostEntrySectionRequest,
   ShopAccount,
   ShopQrScanner,
+  ShopTransaction,
   StaffMember,
   WalkInCustomer,
 } from '../types/hisab';
@@ -34,6 +36,7 @@ import {
   formatRawBalance,
   getAccountBucket,
   getAccountVisualMeta,
+  getBaseCategory,
   getDisplayBalance,
 } from '../lib/accounting';
 import {
@@ -42,6 +45,8 @@ import {
   resolveAmbiguousCreditOrDebitSuggestion,
 } from '../lib/greenDebitRules';
 import { deriveAadhaarLast4, formatAadhaarDisplay, searchKycCustomers } from '../lib/kycVault';
+import { sortAccountsForScannerReceive } from '../lib/scanners';
+import { findMatchingRecentTransactions } from '../lib/txDedup';
 
 export type KioskPresetId =
   | 'aeps_sbi'
@@ -52,6 +57,7 @@ export type KioskPresetId =
 
 interface QuickEntryPanelProps {
   accounts: ShopAccount[];
+  transactions?: ShopTransaction[];
   scanners: ShopQrScanner[];
   walkInCustomers?: WalkInCustomer[];
   staff: StaffMember;
@@ -61,6 +67,11 @@ interface QuickEntryPanelProps {
   onOpenScannersModal: () => void;
   onOpenKycVault?: () => void;
   onTriggerScannerConfirm: (confirmData: PendingScannerConfirm) => void;
+  onRequestPostSectionUpdate?: (req: PostEntrySectionRequest) => void;
+  onAttachKycToExistingTx?: (
+    tx: ShopTransaction,
+    kycCustomer: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string }
+  ) => Promise<WalkInCustomer>;
   onPostEntry: (payload: {
     mode: EntryMode;
     amount: number;
@@ -82,6 +93,7 @@ const FEE_CHIPS = [0, 10, 20, 30, 50, 100];
 
 export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   accounts,
+  transactions = [],
   scanners,
   walkInCustomers = [],
   staff,
@@ -91,6 +103,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   onOpenScannersModal,
   onOpenKycVault,
   onTriggerScannerConfirm,
+  onRequestPostSectionUpdate,
+  onAttachKycToExistingTx,
   onPostEntry,
 }) => {
   const defaultCashAcc = useMemo(
@@ -158,6 +172,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   // Scanner Auto-Credit & UPI Transfer Auto-Debit Quick Action Drawer
   const [upiQuickMode, setUpiQuickMode] = useState<'none' | 'scanner_credit' | 'upi_debit'>('none');
   const [selectedScannerId, setSelectedScannerId] = useState('');
+  const [upiQuickCreditToAcc, setUpiQuickCreditToAcc] = useState('');
+  const [upiQuickDeductGalla, setUpiQuickDeductGalla] = useState(false);
   const [upiQuickAmt, setUpiQuickAmt] = useState('');
   const [upiQuickFromAcc, setUpiQuickFromAcc] = useState('');
   const [upiQuickToAcc, setUpiQuickToAcc] = useState('');
@@ -166,6 +182,12 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
   const receiptInputRef = useRef<HTMLInputElement>(null);
   const kycPhotoRef = useRef<HTMLInputElement>(null);
+  const submitLockRef = useRef(false);
+
+  const sortedScannerReceiveAccounts = useMemo(
+    () => sortAccountsForScannerReceive(accounts),
+    [accounts]
+  );
 
   const effectiveFrom =
     fromAcc || (mode === 'aeps' || mode === 'debit' || mode === 'credit' ? defaultCash : defaultPortal);
@@ -174,6 +196,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const effectiveLoanLiability = loanLiabilityAcc || defaultLoanAcc;
   const activeScanner =
     scanners.find((s) => s.id === selectedScannerId) || scanners[0] || null;
+  const effectiveScannerCreditDest =
+    upiQuickCreditToAcc || activeScanner?.linkedAccountId || defaultPortal;
   const effectiveUpiDebitFrom =
     upiQuickFromAcc ||
     accounts.find((a) => a.name.toLowerCase().includes('upi bank'))?.id ||
@@ -371,6 +395,63 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     learnedReason: string | null;
   } | null>(null);
 
+  const [pendingDuplicateGuard, setPendingDuplicateGuard] = useState<{
+    existingMatches: ShopTransaction[];
+    resolvedMode: EntryMode;
+    finalAmt: number;
+    parsedFee: number;
+    pPrincipal: number;
+    pInterest: number;
+    combinedNote: string;
+    hasKyc: boolean;
+    cleanFullAadhaar: string;
+  } | null>(null);
+
+  const buildKycPayload = (
+    finalAmt: number,
+    combinedNote: string,
+    cleanFullAadhaar: string
+  ): Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string } => ({
+    id: loadedKycId,
+    supabaseId: loadedKycSupabaseId,
+    name: custName.trim() || customerQuickInfo.trim() || 'Walk-In Customer',
+    fatherOrHusbandName: custFather.trim() || undefined,
+    phone: custPhone.trim(),
+    aadhaarNumber: cleanFullAadhaar || undefined,
+    aadhaarLast4: deriveAadhaarLast4(cleanFullAadhaar, custAadhaar4),
+    villageOrAddress: custVillage.trim() || undefined,
+    pan: custPan.trim().toUpperCase(),
+    janAadhaarOrAccount: custJanAadhaar.trim() || undefined,
+    serviceType: custService,
+    amount: finalAmt,
+    photoDataUrl: custPhoto,
+    docPhotoDataUrl: custDocPhoto || undefined,
+    note: combinedNote,
+    staff,
+    accountId: effectiveTo,
+  });
+
+  const clearFormFieldsAfterSuccess = () => {
+    setAmount('');
+    setFee('');
+    setLoanPrincipal('');
+    setLoanInterest('');
+    setNote('');
+    setCustomerQuickInfo('');
+    setLoadedKycId(undefined);
+    setLoadedKycSupabaseId(undefined);
+    setCustName('');
+    setCustFather('');
+    setCustPhone('');
+    setCustAadhaarFull('');
+    setCustAadhaar4('');
+    setCustVillage('');
+    setCustPan('');
+    setCustJanAadhaar('');
+    setCustPhoto('');
+    setCustDocPhoto('');
+  };
+
   const executePostEntry = async (
     resolvedMode: EntryMode,
     finalAmt: number,
@@ -381,6 +462,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     hasKyc: boolean,
     cleanFullAadhaar: string
   ) => {
+    if (submitLockRef.current || submitting) return;
+    submitLockRef.current = true;
     setSubmitting(true);
     try {
       const sourceMap: Record<EntryMode, string> = {
@@ -411,27 +494,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         paidFromAccountId: effectivePaidFrom,
         note: combinedNote,
         source: sourceMap[resolvedMode],
-        kycCustomer: hasKyc
-          ? {
-              id: loadedKycId,
-              supabaseId: loadedKycSupabaseId,
-              name: custName.trim() || customerQuickInfo.trim() || 'Walk-In Customer',
-              fatherOrHusbandName: custFather.trim() || undefined,
-              phone: custPhone.trim(),
-              aadhaarNumber: cleanFullAadhaar || undefined,
-              aadhaarLast4: deriveAadhaarLast4(cleanFullAadhaar, custAadhaar4),
-              villageOrAddress: custVillage.trim() || undefined,
-              pan: custPan.trim().toUpperCase(),
-              janAadhaarOrAccount: custJanAadhaar.trim() || undefined,
-              serviceType: custService,
-              amount: finalAmt,
-              photoDataUrl: custPhoto,
-              docPhotoDataUrl: custDocPhoto || undefined,
-              note: combinedNote,
-              staff,
-              accountId: effectiveTo,
-            }
-          : undefined,
+        kycCustomer: hasKyc ? buildKycPayload(finalAmt, combinedNote, cleanFullAadhaar) : undefined,
       });
 
       if (resolvedMode === 'debit') {
@@ -453,24 +516,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       if (savedKyc) {
         setLastSavedKyc(savedKyc);
       }
-      setAmount('');
-      setFee('');
-      setLoanPrincipal('');
-      setLoanInterest('');
-      setNote('');
-      setCustomerQuickInfo('');
-      setLoadedKycId(undefined);
-      setLoadedKycSupabaseId(undefined);
-      setCustName('');
-      setCustFather('');
-      setCustPhone('');
-      setCustAadhaarFull('');
-      setCustAadhaar4('');
-      setCustVillage('');
-      setCustPan('');
-      setCustJanAadhaar('');
-      setCustPhoto('');
-      setCustDocPhoto('');
+      clearFormFieldsAfterSuccess();
       const changeStr = changes
         .map((c) => `Updated ${c.accountName}: ${c.beforeLabel} → ${c.afterLabel}`)
         .join(' | ');
@@ -480,6 +526,60 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           ? `${changeStr} (Saved by ${staff})`
           : `Entry posted (${formatINR(finalAmt)}) by ${staff}.`,
       });
+
+      if (onRequestPostSectionUpdate) {
+        const fromAccObj = accounts.find((a) => a.id === effectiveFrom);
+        const toAccObj = accounts.find((a) => a.id === effectiveTo);
+        const partyLabel =
+          custName.trim() ||
+          customerQuickInfo.trim() ||
+          (resolvedMode === 'debit' || resolvedMode === 'credit'
+            ? fromAccObj?.name
+            : toAccObj?.name) ||
+          'Shop Entry';
+        const fromBucket = fromAccObj ? getAccountBucket(fromAccObj) : 'bucket1';
+        const dir: 'outgoing' | 'incoming' | 'transfer' =
+          resolvedMode === 'aeps' || resolvedMode === 'dmt' || resolvedMode === 'transfer'
+            ? 'transfer'
+            : resolvedMode === 'debit'
+            ? itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch' || itrClass === 'loan_emi'
+              ? 'outgoing'
+              : 'incoming'
+            : fromBucket === 'bucket1'
+            ? 'outgoing'
+            : 'incoming';
+
+        const suggestedSec =
+          itrClass === 'loan_emi'
+            ? 'loan'
+            : itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch'
+            ? 'vyapar_kharch'
+            : fromBucket === 'bucket2'
+            ? 'udhari'
+            : fromBucket === 'bucket3'
+            ? 'loan'
+            : 'vyapar_kharch';
+
+        onRequestPostSectionUpdate({
+          id: `manual_sec_${Date.now()}`,
+          origin: 'manual',
+          title: `Manual Entry: ${partyLabel} · ${formatINR(finalAmt)}`,
+          direction: dir,
+          directionLabel: sourceMap[resolvedMode],
+          partyName: partyLabel,
+          amount: finalAmt,
+          fee: parsedFee,
+          date: new Date().toISOString().slice(0, 10),
+          note: combinedNote || sourceMap[resolvedMode],
+          staff,
+          suggestedSection: suggestedSec,
+          suggestedVyaparKind:
+            itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch' || dir === 'outgoing'
+              ? 'kharcha'
+              : 'vyapar',
+          primaryChanges: changes,
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -487,11 +587,43 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       });
     } finally {
       setSubmitting(false);
+      submitLockRef.current = false;
     }
+  };
+
+  const checkDuplicateBeforePost = (
+    resolvedMode: EntryMode,
+    finalAmt: number,
+    parsedFee: number,
+    pPrincipal: number,
+    pInterest: number,
+    combinedNote: string,
+    hasKyc: boolean,
+    cleanFullAadhaar: string
+  ): boolean => {
+    const matches = findMatchingRecentTransactions(transactions, {
+      amount: finalAmt,
+      windowMinutes: hasKyc ? 15 : 1.5,
+      accountIds: [effectiveFrom, effectiveTo],
+    });
+    if (matches.length === 0) return false;
+    setPendingDuplicateGuard({
+      existingMatches: matches,
+      resolvedMode,
+      finalAmt,
+      parsedFee,
+      pPrincipal,
+      pInterest,
+      combinedNote,
+      hasKyc,
+      cleanFullAadhaar,
+    });
+    return true;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || submitting) return;
     setFeedback(null);
 
     const parsedAmt = Number(amount);
@@ -510,7 +642,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     }
 
     const combinedNote = [customerQuickInfo.trim(), note.trim()].filter(Boolean).join(' · ');
-    const hasKyc = Boolean(custName.trim() || custPhone.trim() || custPhoto);
+    const hasKyc = Boolean(custName.trim() || custPhone.trim() || custPhoto || loadedKycId);
     const cleanFullAadhaar = custAadhaarFull.replace(/\D/g, '').slice(0, 12);
 
     if ((mode === 'debit' || mode === 'credit') && !(mode === 'debit' && itrClass === 'loan_emi')) {
@@ -527,6 +659,21 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         cleanFullAadhaar,
         learnedReason: suggestion.learnedMatch.reason,
       });
+      return;
+    }
+
+    if (
+      checkDuplicateBeforePost(
+        mode,
+        finalAmt,
+        parsedFee,
+        pPrincipal,
+        pInterest,
+        combinedNote,
+        hasKyc,
+        cleanFullAadhaar
+      )
+    ) {
       return;
     }
 
@@ -860,25 +1007,52 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
             {upiQuickMode === 'scanner_credit' ? (
-              <div>
-                <label className="mb-1 block font-semibold text-slate-700">
-                  Select QR Scanner
-                </label>
-                <select
-                  value={activeScanner?.id || ''}
-                  onChange={(e) => setSelectedScannerId(e.target.value)}
-                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
-                >
-                  {scanners.map((sc) => {
-                    const acc = accounts.find((a) => a.id === sc.linkedAccountId);
-                    return (
-                      <option key={sc.id} value={sc.id}>
-                        {sc.label} → {acc?.name || sc.linkedAccountId}
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
+              <>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">
+                    Credit To (All Portals / Banks / Accounts — +Dr.)
+                  </label>
+                  <select
+                    value={effectiveScannerCreditDest}
+                    onChange={(e) => setUpiQuickCreditToAcc(e.target.value)}
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
+                  >
+                    {sortedScannerReceiveAccounts.map((a) => {
+                      const d = getDisplayBalance(a);
+                      return (
+                        <option key={a.id} value={a.id}>
+                          {getBaseCategory(a.category)}: {a.name} ({formatINR(d.absAmount)} {d.side})
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+                {scanners.length > 0 && (
+                  <div>
+                    <label className="mb-1 block font-semibold text-slate-700">
+                      QR Scanner Preset
+                    </label>
+                    <select
+                      value={activeScanner?.id || ''}
+                      onChange={(e) => {
+                        const sc = scanners.find((x) => x.id === e.target.value);
+                        setSelectedScannerId(e.target.value);
+                        if (sc?.linkedAccountId) setUpiQuickCreditToAcc(sc.linkedAccountId);
+                      }}
+                      className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
+                    >
+                      {scanners.map((sc) => {
+                        const acc = accounts.find((a) => a.id === sc.linkedAccountId);
+                        return (
+                          <option key={sc.id} value={sc.id}>
+                            {sc.label} → {acc?.name || sc.linkedAccountId}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
+              </>
             ) : (
               <div>
                 <label className="mb-1 block font-semibold text-slate-700">
@@ -904,12 +1078,12 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 step="any"
                 value={upiQuickAmt}
                 onChange={(e) => setUpiQuickAmt(e.target.value)}
-                placeholder="e.g. 500"
+                placeholder="e.g. 9000"
                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm font-bold"
               />
             </div>
 
-            {upiQuickMode === 'upi_debit' ? (
+            {upiQuickMode === 'upi_debit' && (
               <div>
                 <label className="mb-1 block font-semibold text-slate-700">
                   To / Reason / Khata
@@ -939,26 +1113,6 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     ))}
                 </select>
               </div>
-            ) : (
-              <div>
-                <label className="mb-1 block font-semibold text-slate-700">
-                  Counterparty (Optional)
-                </label>
-                <select
-                  value={upiQuickToAcc}
-                  onChange={(e) => setUpiQuickToAcc(e.target.value)}
-                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-                >
-                  <option value="">General Customer / Sales</option>
-                  {accounts
-                    .filter((a) => a.id !== activeScanner?.linkedAccountId)
-                    .map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                </select>
-              </div>
             )}
 
             <div>
@@ -979,6 +1133,61 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             </div>
           </div>
 
+          {upiQuickMode === 'scanner_credit' && (() => {
+            const destAcc = accounts.find((a) => a.id === effectiveScannerCreditDest);
+            const parsedAmt = Number(upiQuickAmt || 0);
+            const canDeductCash = Boolean(defaultCashAcc && defaultCashAcc.id !== effectiveScannerCreditDest);
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  {destAcc && (
+                    <span className="font-mono">
+                      <strong className="font-sans text-slate-800">{destAcc.name} (+Dr.):</strong>{' '}
+                      {formatRawBalance(Number(destAcc.balance || 0))}
+                      {parsedAmt > 0 && (
+                        <>
+                          {' '}→{' '}
+                          <strong className="text-blue-800">
+                            {formatRawBalance(Number(destAcc.balance || 0) - parsedAmt)}
+                          </strong>
+                        </>
+                      )}
+                    </span>
+                  )}
+                  {canDeductCash && defaultCashAcc && (
+                    <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={upiQuickDeductGalla}
+                        onChange={(e) => setUpiQuickDeductGalla(e.target.checked)}
+                      />
+                      <span>
+                        Cash Galla se Cash Diya? (−{defaultCashAcc.name})
+                      </span>
+                    </label>
+                  )}
+                </div>
+                {!upiQuickDeductGalla && (
+                  <select
+                    value={upiQuickToAcc}
+                    onChange={(e) => setUpiQuickToAcc(e.target.value)}
+                    className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-[11px]"
+                    aria-label="Optional Counterparty Khata"
+                  >
+                    <option value="">General Customer / Sales (+Asset Dr. Only)</option>
+                    {accounts
+                      .filter((a) => a.id !== effectiveScannerCreditDest)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          From Khata: {a.name}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </div>
+            );
+          })()}
+
           <div className="flex justify-end">
             <button
               type="button"
@@ -989,18 +1198,24 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   return;
                 }
                 if (upiQuickMode === 'scanner_credit') {
-                  const targetAccId = activeScanner?.linkedAccountId || defaultPortal;
+                  const targetAccId = effectiveScannerCreditDest;
+                  const gallaId =
+                    upiQuickDeductGalla && defaultCashAcc && defaultCashAcc.id !== targetAccId
+                      ? defaultCashAcc.id
+                      : undefined;
+                  const destName = accounts.find((a) => a.id === targetAccId)?.name || targetAccId;
                   onTriggerScannerConfirm({
                     id: `manual_scan_${Date.now()}`,
                     flow: 'scanner_credit',
                     scannerId: activeScanner?.id,
-                    scannerName: activeScanner?.label || 'Digikhata Scanner',
+                    scannerName: activeScanner?.label || destName,
                     linkedAccountId: targetAccId,
-                    counterpartyAccountId: upiQuickToAcc || undefined,
+                    counterpartyAccountId: gallaId || upiQuickToAcc || undefined,
+                    purposeType: gallaId ? 'scanner_galla_deduct' : undefined,
                     amount: amt,
                     note:
                       upiQuickNote.trim() ||
-                      `QR Payment received on ${activeScanner?.label || 'Scanner'}`,
+                      `QR Payment received → ${destName}${gallaId ? ` (Cash Galla Deducted −₹${amt})` : ''}`,
                     timestamp: new Date().toISOString(),
                   });
                 } else {
@@ -1826,32 +2041,51 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPendingSingleConfirm({ ...pendingSingleConfirm, chosenMode: 'debit' })
-                    }
-                    className={`min-h-[40px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
-                      pendingSingleConfirm.chosenMode === 'debit'
-                        ? 'border-blue-700 bg-blue-700 text-white'
-                        : 'border-blue-200 bg-white text-blue-800 hover:bg-blue-50'
-                    }`}
-                  >
-                    🔵 DEBIT (Green Debit / Dr.)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPendingSingleConfirm({ ...pendingSingleConfirm, chosenMode: 'credit' })
-                    }
-                    className={`min-h-[40px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
-                      pendingSingleConfirm.chosenMode === 'credit'
-                        ? 'border-emerald-700 bg-emerald-700 text-white'
-                        : 'border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-50'
-                    }`}
-                  >
-                    🟢 CREDIT (Received / Cr.)
-                  </button>
+                  {(() => {
+                    const bkt = targetAcc ? getAccountBucket(targetAcc) : 'bucket1';
+                    const debLbl =
+                      bkt === 'bucket1'
+                        ? '🔵 DEBIT (+Asset Dr. · Aaya)'
+                        : bkt === 'bucket3'
+                        ? '🔵 DEBIT (−Loan Dr. · Chuka)'
+                        : '🔴 DEBIT (+Udhari Dr. · Diya)';
+                    const credLbl =
+                      bkt === 'bucket1'
+                        ? '🔴 CREDIT (−Asset Cr. · Gaya)'
+                        : bkt === 'bucket3'
+                        ? '🟢 CREDIT (+Loan Cr. · Liya)'
+                        : '🟢 CREDIT (−Udhari Cr. · Jama)';
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingSingleConfirm({ ...pendingSingleConfirm, chosenMode: 'debit' })
+                          }
+                          className={`min-h-[40px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                            pendingSingleConfirm.chosenMode === 'debit'
+                              ? 'border-blue-700 bg-blue-700 text-white'
+                              : 'border-blue-200 bg-white text-blue-800 hover:bg-blue-50'
+                          }`}
+                        >
+                          {debLbl}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingSingleConfirm({ ...pendingSingleConfirm, chosenMode: 'credit' })
+                          }
+                          className={`min-h-[40px] rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                            pendingSingleConfirm.chosenMode === 'credit'
+                              ? 'border-emerald-700 bg-emerald-700 text-white'
+                              : 'border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-50'
+                          }`}
+                        >
+                          {credLbl}
+                        </button>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1887,6 +2121,20 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   onClick={async () => {
                     const snap = pendingSingleConfirm;
                     setPendingSingleConfirm(null);
+                    if (
+                      checkDuplicateBeforePost(
+                        snap.chosenMode,
+                        snap.finalAmt,
+                        snap.parsedFee,
+                        snap.pPrincipal,
+                        snap.pInterest,
+                        snap.combinedNote,
+                        snap.hasKyc,
+                        snap.cleanFullAadhaar
+                      )
+                    ) {
+                      return;
+                    }
                     await executePostEntry(
                       snap.chosenMode,
                       snap.finalAmt,
@@ -1907,6 +2155,128 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
                   Haan, Sahi Hai (Save Entry)
                 </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Duplicate Entry Prevention & KYC Link-to-Existing Guard Modal */}
+      {pendingDuplicateGuard && (() => {
+        const latestMatch = pendingDuplicateGuard.existingMatches[0];
+        const fromAccName =
+          accounts.find((a) => a.id === latestMatch.from_account_id)?.name ||
+          latestMatch.from_account_id;
+        const toAccName =
+          accounts.find((a) => a.id === latestMatch.to_account_id)?.name ||
+          latestMatch.to_account_id;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+            <div className="w-full max-w-lg rounded-2xl border border-amber-300 bg-white p-5 shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold text-amber-950">
+                    Double Entry Guard — Same {formatINR(pendingDuplicateGuard.finalAmt)} Entry Already Exists!
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {pendingDuplicateGuard.hasKyc
+                      ? 'Attach Customer KYC directly to this existing transaction so balance is NOT counted twice.'
+                      : 'A matching entry was just posted. Confirm whether to attach or save separately.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingDuplicateGuard(null)}
+                  disabled={submitting}
+                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs space-y-1">
+                <div className="font-bold text-slate-900">
+                  Existing Entry #{latestMatch.id}: {fromAccName}
+                  {latestMatch.to_account_id !== latestMatch.from_account_id ? ` → ${toAccName}` : ''}
+                </div>
+                <div className="font-mono font-bold text-amber-900">
+                  {formatINR(latestMatch.amount)} · {latestMatch.source} ·{' '}
+                  {new Date(latestMatch.created_at).toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </div>
+                <div className="text-slate-600 break-words">{latestMatch.note || '-'}</div>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                {pendingDuplicateGuard.hasKyc && onAttachKycToExistingTx && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={async () => {
+                      const guard = pendingDuplicateGuard;
+                      setSubmitting(true);
+                      try {
+                        const savedKyc = await onAttachKycToExistingTx(
+                          latestMatch,
+                          buildKycPayload(guard.finalAmt, guard.combinedNote, guard.cleanFullAadhaar)
+                        );
+                        setLastSavedKyc(savedKyc);
+                        clearFormFieldsAfterSuccess();
+                        setPendingDuplicateGuard(null);
+                        setFeedback({
+                          type: 'ok',
+                          msg: `Customer KYC "${savedKyc.name}" linked to Entry #${latestMatch.id} (${formatINR(latestMatch.amount)}) — No duplicate balance change!`,
+                        });
+                      } catch (err) {
+                        setFeedback({
+                          type: 'err',
+                          msg: err instanceof Error ? err.message : 'Failed to link KYC to existing entry',
+                        });
+                      } finally {
+                        setSubmitting(false);
+                      }
+                    }}
+                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Attach Customer KYC to Existing Entry #{latestMatch.id} (Prevent Double Count)
+                  </button>
+                )}
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => setPendingDuplicateGuard(null)}
+                    className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel (Don&apos;t Save)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={async () => {
+                      const guard = pendingDuplicateGuard;
+                      setPendingDuplicateGuard(null);
+                      await executePostEntry(
+                        guard.resolvedMode,
+                        guard.finalAmt,
+                        guard.parsedFee,
+                        guard.pPrincipal,
+                        guard.pInterest,
+                        guard.combinedNote,
+                        guard.hasKyc,
+                        guard.cleanFullAadhaar
+                      );
+                    }}
+                    className="min-h-[38px] rounded-xl border border-amber-300 bg-amber-50 px-4 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                  >
+                    Save as New Separate Entry
+                  </button>
+                </div>
               </div>
             </div>
           </div>

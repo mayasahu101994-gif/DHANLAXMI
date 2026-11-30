@@ -20,8 +20,8 @@ import {
   Loader2,
   Maximize2,
 } from 'lucide-react';
-import type { ShopAccount, StaffMember, WalkInCustomer } from '../types/hisab';
-import { formatINR, formatRawBalance, getAccountVisualMeta, getDisplayBalance } from '../lib/accounting';
+import type { ShopAccount, ShopTransaction, StaffMember, WalkInCustomer } from '../types/hisab';
+import { formatINR, formatRawBalance, getAccountVisualMeta, getDisplayBalance, isZeroImpactVerification } from '../lib/accounting';
 import {
   compressImageTo150KB,
   downloadKycProofSlipPdf,
@@ -38,6 +38,7 @@ import {
 interface CustomerKycVaultProps {
   customers: WalkInCustomer[];
   accounts: ShopAccount[];
+  transactions?: ShopTransaction[];
   staff: StaffMember;
   externalSearch?: string;
   focusTrigger?: number;
@@ -58,6 +59,7 @@ const FILTER_TABS: { id: KycSearchFieldFilter; label: string }[] = [
 export const CustomerKycVault: React.FC<CustomerKycVaultProps> = ({
   customers,
   accounts,
+  transactions = [],
   staff,
   externalSearch = '',
   focusTrigger = 0,
@@ -90,6 +92,7 @@ export const CustomerKycVault: React.FC<CustomerKycVaultProps> = ({
   const [fJanAadhaar, setFJanAadhaar] = useState('');
   const [fService, setFService] = useState('AEPS / CSC Walk-In');
   const [fAccountId, setFAccountId] = useState('');
+  const [fTxId, setFTxId] = useState<number | undefined>(undefined);
   const [fNote, setFNote] = useState('');
   const [fPhoto, setFPhoto] = useState('');
   const [fDocPhoto, setFDocPhoto] = useState('');
@@ -161,6 +164,7 @@ export const CustomerKycVault: React.FC<CustomerKycVaultProps> = ({
     setFJanAadhaar('');
     setFService('AEPS / CSC Walk-In');
     setFAccountId('');
+    setFTxId(undefined);
     setFNote('');
     setFPhoto('');
     setFDocPhoto('');
@@ -180,6 +184,7 @@ export const CustomerKycVault: React.FC<CustomerKycVaultProps> = ({
     setFJanAadhaar(c.janAadhaarOrAccount || '');
     setFService(c.serviceType || 'AEPS / CSC Walk-In');
     setFAccountId(c.accountId || '');
+    setFTxId(c.txId);
     setFNote(c.note || '');
     setFPhoto(c.photoDataUrl || '');
     setFDocPhoto(c.docPhotoDataUrl || '');
@@ -238,7 +243,7 @@ export const CustomerKycVault: React.FC<CustomerKycVaultProps> = ({
       note: fNote.trim(),
       staff: editingCustomer?.staff || staff,
       accountId: fAccountId || undefined,
-      txId: editingCustomer?.txId,
+      txId: fTxId || editingCustomer?.txId,
       supabaseId: editingCustomer?.supabaseId,
       createdAt: editingCustomer?.createdAt || nowIso,
       updatedAt: nowIso,
@@ -948,6 +953,34 @@ export const CustomerKycVault: React.FC<CustomerKycVaultProps> = ({
                 </select>
               </div>
             </div>
+
+            {transactions.length > 0 && (
+              <div className="text-xs">
+                <label className="mb-1 block font-semibold text-slate-700">
+                  Link Existing Recent Transaction (No Double Count — Optional)
+                </label>
+                <select
+                  value={fTxId ? String(fTxId) : ''}
+                  onChange={(e) => setFTxId(e.target.value ? Number(e.target.value) : undefined)}
+                  className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs"
+                >
+                  <option value="">No Transaction Linked (KYC Profile Only)</option>
+                  {transactions
+                    .filter((t) => !isZeroImpactVerification(t))
+                    .slice(0, 25)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        #{t.id} · {formatINR(t.amount)} · {t.note || t.source} (
+                        {new Date(t.created_at).toLocaleTimeString('en-IN', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                        )
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
 
             <div className="text-xs">
               <label className="mb-1 block font-semibold text-slate-700">Remark / Note</label>
