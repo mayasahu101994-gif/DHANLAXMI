@@ -176,6 +176,19 @@ async function callGeminiWithFallback(
   const triedModels: string[] = [];
   let lastStatus = 500;
   let lastMsg = 'No Gemini model succeeded';
+  let bestStatus = 0;
+  let bestMsg = '';
+  const recordErr = (status: number, msg: string) => {
+    lastStatus = status;
+    lastMsg = msg;
+    // Prefer preserving explicit rate-limit (429), timeout (504), bad request (400), or auth (401/403) over secondary 404
+    const priority = (s: number) =>
+      s === 401 || s === 403 ? 5 : s === 429 ? 4 : s === 504 ? 3 : s === 400 || s === 502 ? 2 : 1;
+    if (!bestStatus || priority(status) >= priority(bestStatus)) {
+      bestStatus = status;
+      bestMsg = msg;
+    }
+  };
   const perModelTimeoutMs = options.timeoutMs
     ? Math.max(15000, Math.min(85000, Math.round(options.timeoutMs * 0.72)))
     : options.fastOcr
@@ -225,8 +238,7 @@ async function callGeminiWithFallback(
         return { text: response.text || '', modelUsed: model };
       } catch (err: unknown) {
         const parsed = parseServerGeminiErr(err);
-        lastStatus = parsed.status;
-        lastMsg = parsed.message;
+        recordErr(parsed.status, parsed.message);
         if (isInvalidKeyMessage(parsed.status, parsed.message)) {
           throw new GeminiFallbackError(
             `Gemini API Key अमान्य या restricted है (HTTP ${parsed.status}): ${parsed.message}`,
@@ -235,7 +247,8 @@ async function callGeminiWithFallback(
           );
         }
         if (isFallbackWorthyError(err)) {
-          await new Promise((r) => setTimeout(r, 80));
+          const delayMs = parsed.status === 429 ? 650 : 150;
+          await new Promise((r) => setTimeout(r, delayMs));
           continue;
         }
         throw new GeminiFallbackError(
@@ -269,6 +282,7 @@ async function callGeminiWithFallback(
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(perModelTimeoutMs),
           body: JSON.stringify({
             contents: [
               {
@@ -287,23 +301,33 @@ async function callGeminiWithFallback(
           data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
         return { text, modelUsed: `${model} (v1)` };
       }
-      lastStatus = resp.status;
       const errText = await resp.text().catch(() => resp.statusText);
-      lastMsg = parseServerGeminiErr(errText).message;
+      const parsedRestErr = parseServerGeminiErr(errText);
+      recordErr(resp.status || parsedRestErr.status, parsedRestErr.message || resp.statusText);
+      if (resp.status === 429) {
+        await new Promise((r) => setTimeout(r, 650));
+      }
     } catch (restErr) {
-      lastMsg = restErr instanceof Error ? restErr.message : 'REST fallback failed';
+      const msg = restErr instanceof Error ? restErr.message : 'REST fallback failed';
+      const status = msg.toLowerCase().includes('timeout') || msg.toLowerCase().includes('abort') ? 504 : 502;
+      recordErr(status, msg);
     }
   }
 
+  const finalStatus = bestStatus || lastStatus;
+  const finalMsg = bestMsg || lastMsg;
   throw new GeminiFallbackError(
-    `Gemini API error (HTTP ${lastStatus}): ${lastMsg} [Tried: ${triedModels.slice(0, 6).join(', ')}]`,
-    lastStatus,
+    `Gemini API error (HTTP ${finalStatus}): ${finalMsg} [Tried: ${triedModels.slice(0, 6).join(', ')}]`,
+    finalStatus,
     triedModels
   );
 }
 
 function parseJsonWithRecovery(rawText: string): unknown {
-  const cleaned = rawText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+  const cleaned = (rawText || '').replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+  if (!cleaned) {
+    throw new Error('502 Empty response from Gemini (content blocked or empty output).');
+  }
   try {
     return JSON.parse(cleaned);
   } catch {
@@ -368,7 +392,7 @@ function parseJsonWithRecovery(rawText: string): unknown {
         }
       }
     }
-    throw new Error('Gemini returned malformed JSON. Splitting or retrying page may resolve this.');
+    throw new Error('502 Gemini returned malformed JSON. Splitting or retrying page may resolve this.');
   }
 }
 

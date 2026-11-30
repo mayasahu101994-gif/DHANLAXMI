@@ -52,6 +52,7 @@ import {
   extractPartyHintFromFileName,
   findAccountMatchCandidates,
   formatSignedDr,
+  formatSplitFailureMessage,
   isNoiseSummaryRow,
   mergeBandPayloads,
   normalizeBahiKhataRows,
@@ -59,6 +60,7 @@ import {
   normalizePartyKey,
   parseBalanceSide,
   parseNumericAmount,
+  summarizeScanError,
   toSignedDr,
   verifyMathRunningBalances,
   type GroupManualOverride,
@@ -394,6 +396,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   const [pdfEndPage, setPdfEndPage] = useState<string>('20');
   const [pdfAllPages, setPdfAllPages] = useState<boolean>(false);
   const cancelScanRef = useRef(false);
+  const rateLimitDetectedRef = useRef(false);
   const scanAbortControllerRef = useRef<AbortController | null>(null);
   const retryScanFnRef = useRef<(() => void) | null>(null);
   const [canRetryScan, setCanRetryScan] = useState(false);
@@ -530,20 +533,33 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     signal?: AbortSignal;
     onStatus?: (msg: string) => void;
   }): Promise<{ payload: PageExtractPayload; partialNote?: string }> => {
+    const sleepMs = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (cancelScanRef.current || params.signal?.aborted) {
+          resolve();
+          return;
+        }
+        const t = setTimeout(resolve, ms);
+        params.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(t);
+            resolve();
+          },
+          { once: true }
+        );
+      });
+
     const isNonRetryableError = (err: unknown): boolean => {
       if (cancelScanRef.current || params.signal?.aborted) return true;
       if (err instanceof Error && err.name === 'AbortError') return true;
+      const info = summarizeScanError(err);
+      if (info.isAuthOrMissingKey) return true;
       const msg = err instanceof Error ? err.message : String(err || '');
       return (
-        msg.includes('API Key') ||
-        msg.includes('सेट नहीं') ||
         msg.includes('(400)') ||
-        msg.includes('(401)') ||
-        msg.includes('(403)') ||
         msg.includes('(404)') ||
         msg.includes('HTTP 400') ||
-        msg.includes('HTTP 401') ||
-        msg.includes('HTTP 403') ||
         msg.includes('HTTP 404')
       );
     };
@@ -582,37 +598,55 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       return res.data || {};
     };
 
+    const basePrompt = `Fast Concise OCR Page ${params.pageNumber} (mixed Hindi Devanagari, Gujarati, English handwriting & digits ०-९ / ૦-૯). ${params.contextHint} Keep JSON concise (short 2-6 word particulars, optional rawText, omit empty utr). Pair side/top Khatedar names with amounts in front or below and normalize numeric Debit/Credit/Balance.`;
+
     const runSplitBandScan = async (
       bandCount: 2 | 3,
-      reasonLabel: string
+      reasonLabel: string,
+      allowFullPageFallback: boolean,
+      priorFullPageErr?: unknown
     ): Promise<{ payload: PageExtractPayload; partialNote?: string }> => {
       if (!params.dataUrl) {
-        throw new Error(`Page ${params.pageNumber} could not be split for recovery`);
+        if (priorFullPageErr instanceof Error) throw priorFullPageErr;
+        throw new Error(`Page ${params.pageNumber} could not be split (missing image preview data).`);
       }
       params.onStatus?.(
-        `Page ${params.pageNumber}: ${reasonLabel} — splitting into ${bandCount} halves for fast scan...`
+        `Page ${params.pageNumber}: ${reasonLabel} — splitting into ${bandCount} sections for fast scan...`
       );
       const bands = await cropImageIntoHorizontalBands(params.dataUrl, bandCount, 1360, 0.72);
       if (bands.length === 0) {
-        throw new Error(`Page ${params.pageNumber} band crop failed`);
+        if (priorFullPageErr instanceof Error) throw priorFullPageErr;
+        throw new Error(`Page ${params.pageNumber}: Unable to crop image into horizontal sections.`);
       }
 
       const okPayloads: PageExtractPayload[] = [];
       let carriedParty = '';
       let carriedHint = '';
-      const failedBandLabels: string[] = [];
+      const bandErrors: Array<{
+        label: string;
+        summary: string;
+        isRateLimit: boolean;
+        isTimeout: boolean;
+      }> = [];
 
       for (const band of bands) {
         if (cancelScanRef.current || params.signal?.aborted) {
           if (okPayloads.length > 0) {
+            const merged = mergeBandPayloads(okPayloads);
             return {
-              payload: mergeBandPayloads(okPayloads),
-              partialNote: `Page ${params.pageNumber}: kept ${okPayloads.length}/${bands.length} scanned section(s) before pause`,
+              payload: merged,
+              partialNote: `Page ${params.pageNumber}: kept ${merged.rows?.length || 0} entries from ${okPayloads.length}/${bands.length} section(s) before pause`,
             };
           }
           const stopErr = new Error('Scan stopped by user');
           stopErr.name = 'AbortError';
           throw stopErr;
+        }
+
+        // Gently space consecutive section calls to avoid bursting free/rate-limited API keys
+        if (band.bandIndex > 1) {
+          const hadTransientFail = bandErrors.length > 0 || rateLimitDetectedRef.current;
+          await sleepMs(hadTransientFail ? 1600 : 550);
         }
 
         params.onStatus?.(
@@ -641,28 +675,85 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           }
           if (!carriedParty && hint) carriedParty = hint;
         } catch (bandErr) {
-          if (isNonRetryableError(bandErr) && !(bandErr instanceof Error && bandErr.name === 'AbortError')) {
+          if (
+            cancelScanRef.current ||
+            params.signal?.aborted ||
+            (bandErr instanceof Error && bandErr.name === 'AbortError')
+          ) {
+            if (okPayloads.length > 0) {
+              const merged = mergeBandPayloads(okPayloads);
+              return {
+                payload: merged,
+                partialNote: `Page ${params.pageNumber}: kept ${merged.rows?.length || 0} entries from ${okPayloads.length}/${bands.length} section(s) before pause`,
+              };
+            }
+            throw bandErr;
+          }
+
+          const info = summarizeScanError(bandErr);
+          if (info.isRateLimit) {
+            rateLimitDetectedRef.current = true;
+          }
+          if (info.isAuthOrMissingKey) {
             if (okPayloads.length === 0) throw bandErr;
+            bandErrors.push({
+              label: band.label,
+              summary: info.summary,
+              isRateLimit: info.isRateLimit,
+              isTimeout: info.isTimeout,
+            });
+            break;
           }
-          failedBandLabels.push(band.label);
-          if (okPayloads.length === 0 && band.bandIndex === 1) {
-            // If even Top Half fails immediately, abort split unless user wants remaining half
-            if (isNonRetryableError(bandErr)) throw bandErr;
-          }
+          bandErrors.push({
+            label: band.label,
+            summary: info.summary,
+            isRateLimit: info.isRateLimit,
+            isTimeout: info.isTimeout,
+          });
         }
       }
 
-      if (okPayloads.length === 0) {
-        throw new Error(`Page ${params.pageNumber} split scan failed across all sections`);
+      // Keep any entries extracted from succeeded section(s), even if another section failed
+      if (okPayloads.length > 0) {
+        const merged = mergeBandPayloads(okPayloads);
+        const partialNote =
+          bandErrors.length > 0
+            ? `Page ${params.pageNumber}: kept ${merged.rows?.length || 0} entries from ${okPayloads.length}/${bands.length} sections (${bandErrors
+                .map((b) => `${b.label}: ${b.summary}`)
+                .join('; ')})`
+            : `Page ${params.pageNumber}: scanned in ${bands.length} sections (${merged.rows?.length || 0} entries merged)`;
+        return { payload: merged, partialNote };
       }
 
-      const merged = mergeBandPayloads(okPayloads);
-      const partialNote =
-        failedBandLabels.length > 0
-          ? `Page ${params.pageNumber}: extracted ${merged.rows?.length || 0} entries from ${okPayloads.length}/${bands.length} sections (${failedBandLabels.join(', ')} timed out — earlier entries kept)`
-          : `Page ${params.pageNumber}: scanned in ${bands.length} sections (${merged.rows?.length || 0} entries merged)`;
+      // All split sections returned nothing: attempt a clean resized single full-page pass as fallback
+      if (allowFullPageFallback && params.dataUrl && !cancelScanRef.current && !params.signal?.aborted) {
+        const anyRateLimit = rateLimitDetectedRef.current || bandErrors.some((b) => b.isRateLimit);
+        const shortCause = bandErrors[0]?.summary || 'Split failed';
+        params.onStatus?.(
+          `Page ${params.pageNumber}: Split sections failed (${shortCause}) — cooling down & trying single resized page pass...`
+        );
+        await sleepMs(anyRateLimit ? 1800 : 700);
+        try {
+          const singleResized = await compressImageDataUrl(params.dataUrl, 1200, 0.68);
+          const fallbackPayload = await callOnce(
+            singleResized.base64 || params.base64,
+            singleResized.mimeType || params.mimeType,
+            basePrompt,
+            65000
+          );
+          return {
+            payload: fallbackPayload,
+            partialNote: `Page ${params.pageNumber}: recovered via resized single-page pass (${fallbackPayload.rows?.length || 0} entries)`,
+          };
+        } catch (fallbackErr) {
+          if (summarizeScanError(fallbackErr).isRateLimit) {
+            rateLimitDetectedRef.current = true;
+          }
+          throw new Error(formatSplitFailureMessage(params.pageNumber, bandErrors, fallbackErr));
+        }
+      }
 
-      return { payload: merged, partialNote };
+      throw new Error(formatSplitFailureMessage(params.pageNumber, bandErrors, priorFullPageErr));
     };
 
     const aspectRatio =
@@ -671,10 +762,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     // Proactively split very tall/dense bahi-khata sheets into overlapping horizontal bands
     if (params.dataUrl && aspectRatio >= 1.65) {
       const bandCount: 2 | 3 = aspectRatio >= 2.25 ? 3 : 2;
-      return runSplitBandScan(bandCount, 'Dense/tall ledger page');
+      return runSplitBandScan(bandCount, 'Dense/tall ledger page', true);
     }
-
-    const basePrompt = `Fast Concise OCR Page ${params.pageNumber} (mixed Hindi Devanagari, Gujarati, English handwriting & digits ०-९ / ૦-૯). ${params.contextHint} Keep JSON concise (short 2-6 word particulars, optional rawText, omit empty utr). Pair side/top Khatedar names with amounts in front or below and normalize numeric Debit/Credit/Balance.`;
 
     let lastErr: unknown = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -685,25 +774,34 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       }
       const attemptStarted = Date.now();
       try {
-        const fullTimeout = params.dataUrl ? 42000 : 70000;
+        const fullTimeout = params.dataUrl ? 45000 : 70000;
         const payload = await callOnce(params.base64, params.mimeType, basePrompt, fullTimeout);
         return { payload };
       } catch (err) {
         lastErr = err;
+        const info = summarizeScanError(err);
+        if (info.isRateLimit) {
+          rateLimitDetectedRef.current = true;
+        }
         const elapsedMs = Date.now() - attemptStarted;
         if (isNonRetryableError(err)) {
           throw err;
         }
-        // If full-page scan timed out or truncated on a dense page, immediately split into Top & Bottom halves instead of retrying full-page
-        if (params.dataUrl && (isTimeoutOrTruncated(err) || elapsedMs > 15000 || attempt === 2)) {
-          return runSplitBandScan(2, 'Dense page split');
+        // Wait briefly before fallback if rate-limited, then try split halves on dense pages
+        if (params.dataUrl && (isTimeoutOrTruncated(err) || info.isRateLimit || elapsedMs > 15000 || attempt === 2)) {
+          if (info.isRateLimit) {
+            await sleepMs(1500);
+          }
+          return runSplitBandScan(2, 'Dense page split', false, err);
         }
         if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 250));
+          await sleepMs(450);
         }
       }
     }
-    throw lastErr instanceof Error ? lastErr : new Error(`Page ${params.pageNumber} extraction failed`);
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error(`Page ${params.pageNumber}: ${summarizeScanError(lastErr).summary}`);
   };
 
   const ingestExtractedPage = (
@@ -810,6 +908,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     setScanning(true);
     setFeedback(null);
     cancelScanRef.current = false;
+    rateLimitDetectedRef.current = false;
     scanAbortControllerRef.current?.abort();
     const abortCtrl = new AbortController();
     scanAbortControllerRef.current = abortCtrl;
@@ -968,99 +1067,110 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           : '';
 
         const hasLocalKey = Boolean(getStoredGeminiApiKey() || hasApiKey);
+        const batchHasTallPage = batchPages.some(
+          (pg) => pg.width > 0 && pg.height / pg.width >= 1.65
+        );
+        const runPdfPage = async (pg: (typeof batchPages)[number], delayMs = 0) => {
+          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+          try {
+            let payload: PageExtractPayload | null = null;
+            let usedLocalFallback = false;
 
-        await Promise.allSettled(
-          batchPages.map(async (pg) => {
-            try {
-              let payload: PageExtractPayload | null = null;
-              let usedLocalFallback = false;
-
-              if (!hasLocalKey && (pg.localPayload.rows?.length || 0) > 0) {
-                payload = pg.localPayload;
-                usedLocalFallback = true;
-              } else {
-                try {
-                  if (!pg.base64) {
-                    throw new Error(pg.renderErr || `Could not render PDF page ${pg.pageNumber}`);
-                  }
-                  const extracted = await extractPageWithRetry({
-                    pageNumber: pg.pageNumber,
-                    base64: pg.base64,
-                    mimeType: 'image/jpeg',
-                    dataUrl: pg.dataUrl,
-                    width: pg.width,
-                    height: pg.height,
-                    contextHint,
-                    signal: abortCtrl.signal,
-                    onStatus: (msg) => setScanProgress(msg),
-                  });
-                  payload = extracted.payload;
-                  if (extracted.partialNote) {
-                    partialNotes.push(extracted.partialNote);
-                  }
-                  if ((!payload.rows || payload.rows.length === 0) && (pg.localPayload.rows?.length || 0) > 0) {
-                    payload = pg.localPayload;
-                    usedLocalFallback = true;
-                  }
-                } catch (visionErr) {
-                  if ((pg.localPayload.rows?.length || 0) > 0) {
-                    payload = pg.localPayload;
-                    usedLocalFallback = true;
-                  } else {
-                    throw visionErr;
-                  }
+            if (!hasLocalKey && (pg.localPayload.rows?.length || 0) > 0) {
+              payload = pg.localPayload;
+              usedLocalFallback = true;
+            } else {
+              try {
+                if (!pg.base64) {
+                  throw new Error(pg.renderErr || `Could not render PDF page ${pg.pageNumber}`);
+                }
+                const extracted = await extractPageWithRetry({
+                  pageNumber: pg.pageNumber,
+                  base64: pg.base64,
+                  mimeType: 'image/jpeg',
+                  dataUrl: pg.dataUrl,
+                  width: pg.width,
+                  height: pg.height,
+                  contextHint,
+                  signal: abortCtrl.signal,
+                  onStatus: (msg) => setScanProgress(msg),
+                });
+                payload = extracted.payload;
+                if (extracted.partialNote) {
+                  partialNotes.push(extracted.partialNote);
+                }
+                if ((!payload.rows || payload.rows.length === 0) && (pg.localPayload.rows?.length || 0) > 0) {
+                  payload = pg.localPayload;
+                  usedLocalFallback = true;
+                }
+              } catch (visionErr) {
+                if ((pg.localPayload.rows?.length || 0) > 0) {
+                  payload = pg.localPayload;
+                  usedLocalFallback = true;
+                } else {
+                  throw visionErr;
                 }
               }
+            }
 
-              if (usedLocalFallback) localFallbackPages++;
-              if (payload) {
-                ingestExtractedPage(
-                  pg.pageNumber,
-                  payload,
-                  hints,
-                  repTypes,
-                  allExtracted,
-                  summaryAcc,
-                  stateMeta,
-                  fileNamePartyHint
-                );
-              }
-            } catch (pageErr) {
-              failedPages.push(pg.pageNumber);
-              if (!firstErrorMessage) {
-                firstErrorMessage =
-                  pageErr instanceof Error ? pageErr.message : String(pageErr || 'Scan failed');
-              }
-            } finally {
-              doneCount++;
-              backfillMissingPartyNames(allExtracted, hints, fileNamePartyHint);
-              const finalHints =
-                hints.length > 0 ? [...hints] : fileNamePartyHint ? [fileNamePartyHint] : [];
-              // Update UI immediately as EACH page finishes so progress never hangs at 0%
-              setThumbnails([...thumbAcc]);
-              setRows(verifyMathRunningBalances([...allExtracted]));
-              setPageAccountHints(finalHints);
-              setPageReportTypes([...repTypes]);
-              setPartySummaryMap({ ...summaryAcc });
-              setFirstPageOpeningSignedDr(stateMeta.openingSigned);
-              setLastReportedClosingSignedDr(stateMeta.closingSigned);
-              setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
-              setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
-              setProgressStats({
-                done: doneCount,
-                total: pagesToScanCount,
-                rowsFound: allExtracted.length,
-                startedAt: scanStartedAt,
-              });
-              const elapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
-              setScanProgress(
-                `Page ${doneCount} / ${pagesToScanCount} (${elapsedSec}s) — ${allExtracted.length} entries extracted`
+            if (usedLocalFallback) localFallbackPages++;
+            if (payload) {
+              ingestExtractedPage(
+                pg.pageNumber,
+                payload,
+                hints,
+                repTypes,
+                allExtracted,
+                summaryAcc,
+                stateMeta,
+                fileNamePartyHint
               );
             }
-          })
-        );
+          } catch (pageErr) {
+            failedPages.push(pg.pageNumber);
+            if (!firstErrorMessage) {
+              firstErrorMessage =
+                pageErr instanceof Error ? pageErr.message : String(pageErr || 'Scan failed');
+            }
+          } finally {
+            doneCount++;
+            backfillMissingPartyNames(allExtracted, hints, fileNamePartyHint);
+            const finalHints =
+              hints.length > 0 ? [...hints] : fileNamePartyHint ? [fileNamePartyHint] : [];
+            setThumbnails([...thumbAcc]);
+            setRows(verifyMathRunningBalances([...allExtracted]));
+            setPageAccountHints(finalHints);
+            setPageReportTypes([...repTypes]);
+            setPartySummaryMap({ ...summaryAcc });
+            setFirstPageOpeningSignedDr(stateMeta.openingSigned);
+            setLastReportedClosingSignedDr(stateMeta.closingSigned);
+            setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
+            setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
+            setProgressStats({
+              done: doneCount,
+              total: pagesToScanCount,
+              rowsFound: allExtracted.length,
+              startedAt: scanStartedAt,
+            });
+            const elapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
+            setScanProgress(
+              `Page ${doneCount} / ${pagesToScanCount} (${elapsedSec}s) — ${allExtracted.length} entries extracted`
+            );
+          }
+        };
 
-        await new Promise((r) => setTimeout(r, 20));
+        if (rateLimitDetectedRef.current || batchHasTallPage) {
+          for (let b = 0; b < batchPages.length; b++) {
+            if (cancelScanRef.current) break;
+            await runPdfPage(batchPages[b], b > 0 ? 500 : 0);
+          }
+        } else {
+          await Promise.allSettled(
+            batchPages.map((pg, idx) => runPdfPage(pg, idx * 400))
+          );
+        }
+
+        await new Promise((r) => setTimeout(r, rateLimitDetectedRef.current ? 800 : 120));
       }
 
       if (hints.length === 0 && fileNamePartyHint) {
@@ -1139,6 +1249,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     setScanning(true);
     setFeedback(null);
     cancelScanRef.current = false;
+    rateLimitDetectedRef.current = false;
     scanAbortControllerRef.current?.abort();
     const abortCtrl = new AbortController();
     scanAbortControllerRef.current = abortCtrl;
@@ -1199,51 +1310,66 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           ? `Previous page context: primaryParty="${activeHint}". Keep partyName consistent unless a new Khatedar appears.`
           : '';
 
-        const batchResults = await Promise.all(
-          batchSlice.map(async (img, offset) => {
-            const idx = batchStart + offset;
-            try {
-              const extracted = await extractPageWithRetry({
-                pageNumber: idx + 1,
-                base64: img.base64,
-                mimeType: img.mimeType,
-                dataUrl: img.dataUrl,
-                width: img.width,
-                height: img.height,
-                contextHint,
-                signal: abortCtrl.signal,
-                onStatus: (msg) => setScanProgress(msg),
-              });
-              return {
-                idx,
-                img,
-                payload: extracted.payload,
-                partialNote: extracted.partialNote,
-                err: null as unknown,
-              };
-            } catch (err) {
-              return {
-                idx,
-                img,
-                payload: null as PageExtractPayload | null,
-                partialNote: undefined,
-                err,
-              };
-            } finally {
-              doneCount++;
-              const elapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
-              setProgressStats({
-                done: doneCount,
-                total: items.length,
-                rowsFound: existingRows.length,
-                startedAt: scanStartedAt,
-              });
-              setScanProgress(
-                `Page ${doneCount} / ${items.length} (${elapsedSec}s) — scanning...`
-              );
-            }
-          })
+        const batchHasTallPhoto = batchSlice.some(
+          (img) => img.width && img.width > 0 && img.height && img.height / img.width >= 1.65
         );
+        const runPhotoItem = async (img: (typeof batchSlice)[number], offset: number, delayMs = 0) => {
+          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+          const idx = batchStart + offset;
+          try {
+            const extracted = await extractPageWithRetry({
+              pageNumber: idx + 1,
+              base64: img.base64,
+              mimeType: img.mimeType,
+              dataUrl: img.dataUrl,
+              width: img.width,
+              height: img.height,
+              contextHint,
+              signal: abortCtrl.signal,
+              onStatus: (msg) => setScanProgress(msg),
+            });
+            return {
+              idx,
+              img,
+              payload: extracted.payload,
+              partialNote: extracted.partialNote,
+              err: null as unknown,
+            };
+          } catch (err) {
+            return {
+              idx,
+              img,
+              payload: null as PageExtractPayload | null,
+              partialNote: undefined,
+              err,
+            };
+          } finally {
+            doneCount++;
+            const elapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
+            setProgressStats({
+              done: doneCount,
+              total: items.length,
+              rowsFound: existingRows.length,
+              startedAt: scanStartedAt,
+            });
+            setScanProgress(
+              `Page ${doneCount} / ${items.length} (${elapsedSec}s) — scanning...`
+            );
+          }
+        };
+
+        type PhotoBatchRes = Awaited<ReturnType<typeof runPhotoItem>>;
+        let batchResults: PhotoBatchRes[] = [];
+        if (rateLimitDetectedRef.current || batchHasTallPhoto) {
+          for (let offset = 0; offset < batchSlice.length; offset++) {
+            if (cancelScanRef.current) break;
+            batchResults.push(await runPhotoItem(batchSlice[offset], offset, offset > 0 ? 500 : 0));
+          }
+        } else {
+          batchResults = await Promise.all(
+            batchSlice.map((img, offset) => runPhotoItem(img, offset, offset * 400))
+          );
+        }
 
         for (const res of batchResults) {
           if (res.partialNote) {

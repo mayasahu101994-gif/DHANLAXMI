@@ -2278,3 +2278,127 @@ export function extractDigitalKhatabookPageFromTextContent(
   };
 }
 
+export interface ScanErrorSummary {
+  codeTag: string;
+  summary: string;
+  isRateLimit: boolean;
+  isTimeout: boolean;
+  isAuthOrMissingKey: boolean;
+}
+
+export function summarizeScanError(err: unknown): ScanErrorSummary {
+  const raw = (err instanceof Error ? err.message : String(err || 'Unknown scan error'))
+    .replace(/\s+/g, ' ')
+    .trim();
+  const lower = raw.toLowerCase();
+
+  const isAuthOrMissingKey =
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('अमान्य') ||
+    lower.includes('सेट नहीं') ||
+    lower.includes('no api key');
+
+  const isRateLimit =
+    !isAuthOrMissingKey &&
+    (lower.includes('429') ||
+      lower.includes('quota') ||
+      lower.includes('rate limit') ||
+      lower.includes('rate-limit') ||
+      lower.includes('resource_exhausted') ||
+      lower.includes('too many requests'));
+
+  const isTimeout =
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('http 504') ||
+    /\b504\b/.test(lower);
+
+  const isJsonOrEmpty =
+    lower.includes('empty response') ||
+    lower.includes('malformed json') ||
+    lower.includes('invalid json') ||
+    lower.includes('unexpected end') ||
+    lower.includes('http 502') ||
+    /\b502\b/.test(lower);
+
+  const isNetworkOrCors =
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('network error') ||
+    lower.includes('unable to reach') ||
+    lower.includes('cors') ||
+    lower.includes('net::');
+
+  const httpMatch = raw.match(/(?:HTTP\s*|\b)(400|401|403|404|429|500|502|503|504)\b/i);
+  const httpCode = httpMatch ? httpMatch[1] : '';
+
+  let codeTag = 'Scan Error';
+  if (isAuthOrMissingKey) {
+    codeTag = `API Key / Permission (${httpCode || '401/403'})`;
+  } else if (isRateLimit) {
+    codeTag = 'Quota / Rate-Limit (429)';
+  } else if (isTimeout) {
+    codeTag = `Timeout (${httpCode || '504'})`;
+  } else if (isJsonOrEmpty) {
+    codeTag = 'Empty / Invalid JSON (502)';
+  } else if (isNetworkOrCors) {
+    codeTag = 'Network / CORS Error';
+  } else if (httpCode) {
+    codeTag = `HTTP ${httpCode}`;
+  }
+
+  // Strip generic trailing instructions so the actual root cause fits cleanly in error banners
+  const concise = raw
+    .replace(/—\s*Excel\/CSV Import.*$/i, '')
+    .replace(/।\s*थोड़ी देर बाद Retry करें.*$/i, '')
+    .replace(/\s+at\s+\/.*$/i, '')
+    .trim();
+
+  const summary = concise
+    ? concise.toLowerCase().includes(codeTag.toLowerCase()) ||
+      (httpCode && concise.includes(httpCode))
+      ? concise.slice(0, 170)
+      : `${codeTag}: ${concise.slice(0, 140)}`
+    : codeTag;
+
+  return {
+    codeTag,
+    summary,
+    isRateLimit,
+    isTimeout,
+    isAuthOrMissingKey,
+  };
+}
+
+export function formatSplitFailureMessage(
+  pageNumber: number,
+  bandErrors: Array<{ label: string; summary: string }>,
+  fullPageError?: unknown
+): string {
+  const parts: string[] = [];
+  if (bandErrors.length > 0) {
+    const uniqueSummaries = Array.from(new Set(bandErrors.map((b) => b.summary).filter(Boolean)));
+    if (uniqueSummaries.length === 1) {
+      const labels = bandErrors.map((b) => b.label).join(', ');
+      parts.push(`Sections (${labels}): ${uniqueSummaries[0]}`);
+    } else {
+      parts.push(bandErrors.map((b) => `${b.label}: ${b.summary}`).join(' | '));
+    }
+  }
+  if (fullPageError) {
+    const fullSum = summarizeScanError(fullPageError).summary;
+    if (fullSum && !parts.some((p) => p.includes(fullSum))) {
+      parts.push(`Full-page fallback: ${fullSum}`);
+    }
+  }
+  if (parts.length === 0) {
+    return `Page ${pageNumber} scan failed (no response from Gemini Vision).`;
+  }
+  return `Page ${pageNumber} scan failed — ${parts.join(' · ')}`;
+}
+

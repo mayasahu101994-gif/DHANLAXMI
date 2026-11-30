@@ -341,6 +341,21 @@ async function directGeminiGenerate<T>(
 
   let lastStatus = 0;
   let lastErrMsg = 'Gemini request failed';
+  let bestStatus = 0;
+  let bestErrMsg = '';
+  const recordDirectErr = (status: number, msg: string) => {
+    lastStatus = status;
+    lastErrMsg = msg;
+    const priority = (s: number) =>
+      s === 401 || s === 403 ? 5 : s === 429 ? 4 : s === 504 ? 3 : s === 400 || s === 502 ? 2 : s === 0 ? 1 : 2;
+    if (!bestStatus && status === 0) {
+      bestStatus = 0;
+      bestErrMsg = msg;
+    } else if (!bestErrMsg || priority(status) >= priority(bestStatus)) {
+      bestStatus = status;
+      bestErrMsg = msg;
+    }
+  };
   const triedModels: string[] = [];
   const attemptedSignatures = new Set<string>();
 
@@ -404,17 +419,16 @@ async function directGeminiGenerate<T>(
         if (previewErr.toLowerCase().includes('thinking')) {
           resp = await sendFetch(buildPayload(false));
         } else {
-          lastStatus = resp.status;
-          lastErrMsg = previewErr;
+          recordDirectErr(resp.status, previewErr);
           return null;
         }
       }
 
       if (!resp.ok) {
-        lastStatus = resp.status;
-        lastErrMsg = await resp.text().catch(() => resp.statusText);
-        if (isInvalidKeyError(resp.status, lastErrMsg)) {
-          throw new Error(formatGeminiHttpError(resp.status, lastErrMsg, triedModels));
+        const errBodyText = await resp.text().catch(() => resp.statusText);
+        recordDirectErr(resp.status, errBodyText);
+        if (isInvalidKeyError(resp.status, errBodyText)) {
+          throw new Error(formatGeminiHttpError(resp.status, errBodyText, triedModels));
         }
         // Retry next model/version on 404, 400 (model/schema unsupported), 429, or 5xx
         if (
@@ -423,9 +437,12 @@ async function directGeminiGenerate<T>(
           resp.status === 429 ||
           resp.status >= 500
         ) {
+          if (resp.status === 429 && !signal?.aborted) {
+            await new Promise((r) => setTimeout(r, 650));
+          }
           return null;
         }
-        throw new Error(formatGeminiHttpError(resp.status, lastErrMsg, triedModels));
+        throw new Error(formatGeminiHttpError(resp.status, errBodyText, triedModels));
       }
 
       const json = (await resp.json()) as {
@@ -437,6 +454,10 @@ async function directGeminiGenerate<T>(
         return { text, modelUsed: `${cleanModel} (${apiVersion})` };
       }
       const cleaned = text.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+      if (!cleaned) {
+        recordDirectErr(502, 'Empty response from Gemini (content blocked or empty output)');
+        return null;
+      }
       let parsedJson: unknown;
       try {
         parsedJson = JSON.parse(cleaned);
@@ -524,11 +545,9 @@ async function directGeminiGenerate<T>(
         throw err;
       }
       if (err instanceof SyntaxError) {
-        lastStatus = 502;
-        lastErrMsg = 'Model returned invalid JSON format';
+        recordDirectErr(502, 'Model returned invalid JSON format');
       } else {
-        lastStatus = 0;
-        lastErrMsg = err instanceof Error ? err.message : 'Network error calling Gemini API';
+        recordDirectErr(0, err instanceof Error ? err.message : 'Network error calling Gemini API');
       }
       return null;
     }
@@ -576,7 +595,7 @@ async function directGeminiGenerate<T>(
     if (out) return out;
   }
 
-  throw new Error(formatGeminiHttpError(lastStatus, lastErrMsg, triedModels));
+  throw new Error(formatGeminiHttpError(bestStatus || lastStatus, bestErrMsg || lastErrMsg, triedModels));
 }
 
 export async function callGeminiExtract<T = unknown>(params: {
@@ -609,14 +628,49 @@ export async function callGeminiExtract<T = unknown>(params: {
     controller.abort();
   }, timeoutMs);
 
+  const tryDirectBrowserCall = async () => {
+    const key = getStoredGeminiApiKey();
+    if (!key) return null;
+    const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+    if (params.imageBase64 && params.mimeType) {
+      parts.push({ inlineData: { mimeType: params.mimeType, data: params.imageBase64 } });
+    }
+    if (params.audioBase64 && params.audioMimeType) {
+      parts.push({ inlineData: { mimeType: params.audioMimeType, data: params.audioBase64 } });
+    }
+    parts.push({ text: params.text || 'Extract the structured financial JSON data carefully.' });
+    const sys = buildDirectExtractSystemPrompt(
+      params.task,
+      params.accountsContext || [],
+      params.systemPrompt
+    );
+    const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal);
+    return {
+      data: direct.parsed as T,
+      rawText: direct.text,
+      modelUsed: direct.modelUsed,
+    };
+  };
+
   try {
     const { signal: _s, ...payloadBody } = params;
-    const res = await fetch('/api/gemini/extract', {
-      method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify({ ...payloadBody, timeoutMs }),
-      signal: controller.signal,
-    });
+    let res: Response;
+    try {
+      res = await fetch('/api/gemini/extract', {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({ ...payloadBody, timeoutMs }),
+        signal: controller.signal,
+      });
+    } catch (fetchErr) {
+      if (fetchErr instanceof Error && fetchErr.name === 'AbortError') throw fetchErr;
+      // Only try direct browser call when local backend endpoint is unreachable (static build / network error)
+      const directRes = await tryDirectBrowserCall();
+      if (directRes) return directRes;
+      throw new Error(
+        `Network / Backend Error: ${fetchErr instanceof Error ? fetchErr.message : 'Unable to reach Gemini proxy'}`
+      );
+    }
 
     if (res.ok) {
       return (await res.json()) as { data: T; rawText: string; modelUsed: string };
@@ -628,40 +682,14 @@ export async function callGeminiExtract<T = unknown>(params: {
       triedModels?: string[];
     } | null;
 
-    const shouldTryDirectClientFallback =
-      res.status === 404 ||
-      res.status === 502 ||
-      res.status === 503 ||
-      errBody?.upstreamStatus === 404;
-
-    if (shouldTryDirectClientFallback) {
-      const key = getStoredGeminiApiKey();
-      if (key) {
-        const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-        if (params.imageBase64 && params.mimeType) {
-          parts.push({ inlineData: { mimeType: params.mimeType, data: params.imageBase64 } });
-        }
-        if (params.audioBase64 && params.audioMimeType) {
-          parts.push({ inlineData: { mimeType: params.audioMimeType, data: params.audioBase64 } });
-        }
-        parts.push({ text: params.text || 'Extract the structured financial JSON data carefully.' });
-        const sys = buildDirectExtractSystemPrompt(
-          params.task,
-          params.accountsContext || [],
-          params.systemPrompt
-        );
-        const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal);
-        return {
-          data: direct.parsed as T,
-          rawText: direct.text,
-          modelUsed: direct.modelUsed,
-        };
-      }
-      if (!errBody?.error) {
-        throw new Error(
-          'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Excel/CSV Import, Digital PDF और Manual Khatabook चालू हैं।'
-        );
-      }
+    // Only invoke direct client fallback if /api/gemini/extract route itself returned 404 without upstream JSON
+    const endpointMissing = res.status === 404 && !errBody?.error && !errBody?.upstreamStatus;
+    if (endpointMissing) {
+      const directRes = await tryDirectBrowserCall();
+      if (directRes) return directRes;
+      throw new Error(
+        'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Excel/CSV Import, Digital PDF और Manual Khatabook चालू हैं।'
+      );
     }
 
     throw new Error(
