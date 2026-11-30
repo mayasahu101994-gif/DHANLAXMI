@@ -34,8 +34,11 @@ export interface AccountVisualMeta {
   cardAccentClass: string;
 }
 
-export function getDisplayBalance(account: Pick<ShopAccount, 'balance' | 'category'> & { name?: string }) {
-  const raw = Number(account.balance || 0);
+export function getDisplayBalance(
+  account?: (Partial<Pick<ShopAccount, 'balance' | 'category'>> & { name?: string | null }) | null
+) {
+  const rawNum = Number(account?.balance ?? 0);
+  const raw = Number.isFinite(rawNum) ? rawNum : 0;
   const bucket = getAccountBucket(account);
   const specialKind = getSpecialKhataKind(account);
   const isAssetNormal = bucket === 'bucket1' || bucket === 'bucket2';
@@ -60,7 +63,7 @@ export function getDisplayBalance(account: Pick<ShopAccount, 'balance' | 'catego
 }
 
 export function getAccountVisualMeta(
-  account: Pick<ShopAccount, 'balance' | 'category'> & { name?: string }
+  account?: (Partial<Pick<ShopAccount, 'balance' | 'category'>> & { name?: string | null }) | null
 ): AccountVisualMeta {
   const { raw, absAmount, side, isSettled, bucket, specialKind } = getDisplayBalance(account);
 

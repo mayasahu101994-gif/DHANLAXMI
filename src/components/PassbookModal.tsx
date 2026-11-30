@@ -13,6 +13,7 @@ import {
   Pencil,
   ArrowUpRight,
   ArrowLeftRight,
+  Phone,
 } from 'lucide-react';
 import type {
   MainHisabPushRequest,
@@ -20,7 +21,11 @@ import type {
   ShopTransaction,
   StaffMember,
   SwipeConvertModalRequest,
+  WalkInCustomer,
 } from '../types/hisab';
+import { resolveAccountEffectiveMobile } from '../lib/accountSearch';
+import { extractMobileDigits } from '../lib/accountMetaVault';
+import { AccountMobileModal } from './AccountMobileModal';
 import {
   formatINR,
   formatRawBalance,
@@ -41,6 +46,8 @@ interface PassbookModalProps {
   account: ShopAccount | null;
   transactions: ShopTransaction[];
   accounts: ShopAccount[];
+  accountMobiles?: Record<string, string>;
+  walkInCustomers?: WalkInCustomer[];
   onClose: () => void;
   onRequestTxAction?: (
     mode: 'undo' | 'delete',
@@ -50,17 +57,21 @@ interface PassbookModalProps {
   onEditTx?: (tx: ShopTransaction) => void;
   onRequestMainPush?: (req: MainHisabPushRequest) => void;
   onOpenSwipeConvert?: (req: SwipeConvertModalRequest) => void;
+  onUpdateAccountMobile?: (account: ShopAccount, nextMobile: string) => Promise<void>;
 }
 
 export const PassbookModal: React.FC<PassbookModalProps> = ({
   account,
   transactions,
   accounts,
+  accountMobiles = {},
+  walkInCustomers = [],
   onClose,
   onRequestTxAction,
   onEditTx,
   onRequestMainPush,
   onOpenSwipeConvert,
+  onUpdateAccountMobile,
 }) => {
   const [reconciledIds, setReconciledIds] = useState<Record<number, boolean>>(() => {
     try {
@@ -71,6 +82,7 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
     }
   });
   const [selectedIds, setSelectedIds] = useState<Record<number, boolean>>({});
+  const [mobileModalOpen, setMobileModalOpen] = useState(false);
   const printRef = useRef<HTMLDivElement>(null);
 
   const accountNameMap = useMemo(() => {
@@ -162,6 +174,7 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
   const disp = getDisplayBalance(account);
   const visual = getAccountVisualMeta(account);
   const specialKind = getSpecialKhataKind(account);
+  const effectiveMobile = resolveAccountEffectiveMobile(account, accountMobiles, walkInCustomers);
   const latestReversibleTx =
     [...relatedTxs].reverse().find((t) => !isZeroImpactVerification(t)) || null;
   const selectedTxs = relatedTxs.filter((t) => selectedIds[t.id]);
@@ -191,7 +204,13 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
 
   const handleWhatsAppReminder = () => {
     const msg = `Namaste! Dhanlaxmi CSC / Sewa Kendra Account Statement:\n*Account:* ${account.name}\n*Current Balance:* ${formatRawBalance(visual.raw)}\n*Recent Entries:* ${rows.length} transactions.\nKripya milan kar lein.`;
-    window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+    const digits = extractMobileDigits(effectiveMobile);
+    const waTarget = digits.length === 10 ? `91${digits}` : '';
+    window.open(
+      `https://wa.me/${waTarget}?text=${encodeURIComponent(msg)}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
   };
 
   return (
@@ -212,6 +231,28 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
               </span>{' '}
               · {rows.length} entries
             </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${
+                  effectiveMobile
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 font-mono'
+                    : 'border-slate-200 bg-slate-50 text-slate-500'
+                }`}
+              >
+                <Phone className="h-3 w-3" />
+                {effectiveMobile ? `📱 ${effectiveMobile}` : 'No Mobile Saved'}
+              </span>
+              {onUpdateAccountMobile && (
+                <button
+                  type="button"
+                  onClick={() => setMobileModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-800 hover:bg-blue-100"
+                >
+                  <Pencil className="h-3 w-3" />
+                  {effectiveMobile ? 'Edit / Update Mobile' : '+ Add Mobile'}
+                </button>
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {onRequestTxAction && latestReversibleTx && (
@@ -554,6 +595,14 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
           )}
         </div>
       </div>
+      {onUpdateAccountMobile && (
+        <AccountMobileModal
+          account={mobileModalOpen ? account : null}
+          currentMobile={effectiveMobile}
+          onClose={() => setMobileModalOpen(false)}
+          onSaveMobile={onUpdateAccountMobile}
+        />
+      )}
     </div>
   );
 };

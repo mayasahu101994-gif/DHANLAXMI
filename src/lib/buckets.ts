@@ -1,16 +1,17 @@
 import type { BucketType, ShopAccount, SpecialKhataKind } from '../types/hisab';
 
-export function getBaseCategory(category: string): string {
-  return (category || 'Cash').split('::')[0].trim();
+export function getBaseCategory(category?: string | null): string {
+  return String(category || 'Cash').split('::')[0].trim() || 'Cash';
 }
 
 export function getSpecialKhataKind(
-  account: Pick<ShopAccount, 'category'> & { name?: string }
+  account?: (Partial<Pick<ShopAccount, 'category'>> & { name?: string | null }) | null
 ): SpecialKhataKind | null {
-  const cat = (account.category || '').trim();
+  if (!account) return null;
+  const cat = String(account.category || '').trim();
   const lower = cat.toLowerCase();
   const baseLower = getBaseCategory(cat).toLowerCase();
-  const nameLower = (account.name || '').trim().toLowerCase();
+  const nameLower = String(account.name || '').trim().toLowerCase();
 
   if (lower.endsWith('::vyapar')) return 'vyapar';
   if (lower.endsWith('::kharcha') || lower.endsWith('::kharch')) return 'kharcha';
@@ -68,10 +69,13 @@ export function getSpecialKhataKind(
   return null;
 }
 
-export function getAccountBucket(account: Pick<ShopAccount, 'category'> & { name?: string }): BucketType {
-  const cat = (account.category || '').trim();
+export function getAccountBucket(
+  account?: (Partial<Pick<ShopAccount, 'category'>> & { name?: string | null }) | null
+): BucketType {
+  if (!account) return 'bucket1';
+  const cat = String(account.category || '').trim();
   const lower = cat.toLowerCase();
-  const nameLower = (account.name || '').toLowerCase();
+  const nameLower = String(account.name || '').toLowerCase();
 
   if (lower.endsWith('::liability')) return 'bucket3';
   if (lower.endsWith('::udhari') || lower.endsWith('::working')) return 'bucket2';
@@ -126,9 +130,11 @@ export function withSpecialKhataSuffix(category: string, kind: SpecialKhataKind)
  * - Special Khatas (Vyapar, Kharcha, Mal): Non-intrusive standalone signed value (-raw)
  */
 export function getEffectiveBucketBalance(
-  account: Pick<ShopAccount, 'balance' | 'category'> & { name?: string }
+  account?: (Partial<Pick<ShopAccount, 'balance' | 'category'>> & { name?: string | null }) | null
 ): number {
-  const raw = Number(account.balance || 0);
+  if (!account) return 0;
+  const rawNum = Number(account.balance ?? 0);
+  const raw = Number.isFinite(rawNum) ? rawNum : 0;
   const specialKind = getSpecialKhataKind(account);
   if (specialKind) {
     return -raw;
@@ -167,19 +173,22 @@ export function computeBucketTotals(accounts: ShopAccount[]) {
   let malKhataTotal = 0;
   let malCount = 0;
 
-  for (const acc of accounts) {
+  for (const acc of Array.isArray(accounts) ? accounts : []) {
+    if (!acc) continue;
     const specialKind = getSpecialKhataKind(acc);
+    const balNum = Number(acc.balance ?? 0);
+    const safeBal = Number.isFinite(balNum) ? balNum : 0;
     if (specialKind) {
       const effectiveSpecial = getEffectiveBucketBalance(acc);
       if (specialKind === 'vyapar') {
         vyaparCount++;
-        vyaparKhataTotal += Math.abs(Number(acc.balance || 0)) > 0.005 ? effectiveSpecial : 0;
+        vyaparKhataTotal += Math.abs(safeBal) > 0.005 ? effectiveSpecial : 0;
       } else if (specialKind === 'kharcha') {
         kharchaCount++;
-        kharchaKhataTotal += Math.abs(Number(acc.balance || 0));
+        kharchaKhataTotal += Math.abs(safeBal);
       } else if (specialKind === 'mal') {
         malCount++;
-        malKhataTotal += Math.abs(Number(acc.balance || 0));
+        malKhataTotal += Math.abs(safeBal);
       }
       // NON-INTRUSIVE BALANCE MODE:
       // Entries in Vyapar Khata, Kharcha Khata, and Mal Khata MUST NOT alter main Credit, Debit, Assets, Udhari, or Loan totals.
@@ -189,6 +198,7 @@ export function computeBucketTotals(accounts: ShopAccount[]) {
     const bucket = getAccountBucket(acc);
     const effective = getEffectiveBucketBalance(acc);
     const baseLower = getBaseCategory(acc.category).toLowerCase();
+    const accNameLower = String(acc.name || '').toLowerCase();
 
     if (bucket === 'bucket1') {
       b1Count++;
@@ -215,7 +225,7 @@ export function computeBucketTotals(accounts: ShopAccount[]) {
     } else {
       b3Count++;
       totalLiabilities += effective;
-      if (baseLower.includes('credit card') || acc.name.toLowerCase().includes('card') || acc.name.toLowerCase().includes('bharat pay')) {
+      if (baseLower.includes('credit card') || accNameLower.includes('card') || accNameLower.includes('bharat pay')) {
         cardsTotal += effective;
       } else {
         loansTotal += effective;

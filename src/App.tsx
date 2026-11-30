@@ -112,6 +112,26 @@ import {
   saveLocalKhatabookEntries,
   upsertKhatabookEntryToSupabase,
 } from './lib/khatabookVault';
+import {
+  ACCOUNT_META_VAULT_SOURCE_APP,
+  ACCOUNT_META_VAULT_STATUS,
+  loadLocalAccountMobiles,
+  normalizeMobileNumber,
+  parseAccountMetaVaultRow,
+  saveLocalAccountMobiles,
+  syncAccountMobilesToSupabase,
+} from './lib/accountMetaVault';
+import {
+  loadLocalAccountsCache,
+  loadLocalTransactionsCache,
+  mergeAccountsSafely,
+  mergeTransactionsSafely,
+  overwriteLocalAccountsCache,
+  sanitizeShopAccount,
+  sanitizeShopTransaction,
+  saveLocalAccountsCache,
+  saveLocalTransactionsCache,
+} from './lib/accountsCache';
 import { getStoredGeminiApiKey } from './lib/geminiClient';
 import { computeCaItrSummary } from './lib/exportUtils';
 import { ApiKeyModal } from './components/ApiKeyModal';
@@ -175,10 +195,12 @@ export default function App() {
   const [customStart, setCustomStart] = useState(() => new Date().toISOString().slice(0, 10));
   const [customEnd, setCustomEnd] = useState(() => new Date().toISOString().slice(0, 10));
 
-  const [accounts, setAccounts] = useState<ShopAccount[]>([]);
-  const [transactions, setTransactions] = useState<ShopTransaction[]>([]);
+  const [accounts, setAccounts] = useState<ShopAccount[]>(() => loadLocalAccountsCache());
+  const [transactions, setTransactions] = useState<ShopTransaction[]>(() =>
+    loadLocalTransactionsCache()
+  );
   const [alerts, setAlerts] = useState<PendingAlert[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(() => loadLocalAccountsCache().length === 0);
   const [bgSyncing, setBgSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'live' | 'polling'>('connecting');
@@ -186,6 +208,9 @@ export default function App() {
 
   const [walkInCustomers, setWalkInCustomers] = useState<WalkInCustomer[]>(() =>
     loadLocalKycCustomers()
+  );
+  const [accountMobiles, setAccountMobiles] = useState<Record<string, string>>(() =>
+    loadLocalAccountMobiles()
   );
   const [standaloneKhatabookEntries, setStandaloneKhatabookEntries] = useState<StandaloneKhatabookEntry[]>(() =>
     loadLocalKhatabookEntries()
@@ -298,6 +323,9 @@ export default function App() {
   const workspaceAnchorRef = useRef<HTMLDivElement>(null);
   const migratedLocalKycIdsRef = useRef<Set<string>>(new Set());
   const migratedLocalKhatabookIdsRef = useRef<Set<string>>(new Set());
+  const deletedAccountIdsRef = useRef<Set<string>>(new Set());
+  const knownRemoteAccountIdsRef = useRef<Set<string>>(new Set());
+  const deletedTxIdsRef = useRef<Set<number>>(new Set());
   const autoPostedAlertIdsRef = useRef<Set<number>>(new Set());
   const soundEnabledRef = useRef(soundAlertEnabled);
   const voiceEnabledRef = useRef(voiceAlertEnabled);
@@ -315,6 +343,18 @@ export default function App() {
   accountsRef.current = accounts;
   scannersRef.current = scanners;
   autoPostRef.current = autoPostEnabled;
+
+  useEffect(() => {
+    if (accounts.length > 0) {
+      saveLocalAccountsCache(accounts);
+    }
+  }, [accounts]);
+
+  useEffect(() => {
+    if (transactions.length > 0) {
+      saveLocalTransactionsCache(transactions);
+    }
+  }, [transactions]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -363,9 +403,11 @@ export default function App() {
       }
     }
     if (opts?.accountsCategory) {
+      setAccountsBucketReq(null);
       setAccountsCategoryReq({ category: opts.accountsCategory, nonce: Date.now() });
     }
     if (opts?.accountsBucket) {
+      setAccountsCategoryReq(null);
       setAccountsBucketReq({ bucket: opts.accountsBucket, nonce: Date.now() });
     }
     if (opts?.closingSub) setClosingSubTab(opts.closingSub);
@@ -463,7 +505,7 @@ export default function App() {
       else if (silent) setBgSyncing(true);
 
       try {
-        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes] = await Promise.all([
+        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes] = await Promise.all([
           supabase
             .from('shop_accounts')
             .select('*')
@@ -482,7 +524,7 @@ export default function App() {
             .not(
               'status',
               'in',
-              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${SCANNER_VAULT_STATUS})`
+              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${SCANNER_VAULT_STATUS},${ACCOUNT_META_VAULT_STATUS})`
             )
             .order('created_at', { ascending: false })
             .limit(200),
@@ -507,16 +549,70 @@ export default function App() {
             .eq('status', SCANNER_VAULT_STATUS)
             .order('id', { ascending: false })
             .limit(1),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .eq('status', ACCOUNT_META_VAULT_STATUS)
+            .order('id', { ascending: false })
+            .limit(1),
         ]);
 
-        if (accRes.error) throw new Error(accRes.error.message);
-        if (txRes.error) throw new Error(txRes.error.message);
-        if (alertRes.error) throw new Error(alertRes.error.message);
+        const errors: string[] = [];
 
-        const nextAccounts = (accRes.data || []) as ShopAccount[];
-        setAccounts(nextAccounts);
-        setTransactions((txRes.data || []) as ShopTransaction[]);
-        setAlerts((alertRes.data || []) as PendingAlert[]);
+        let nextAccounts: ShopAccount[] = accountsRef.current;
+        if (accRes.error) {
+          errors.push(accRes.error.message);
+        } else {
+          const rawRemote = Array.isArray(accRes.data) ? accRes.data : [];
+          const cached = loadLocalAccountsCache();
+          const baseline = accountsRef.current.length > 0 ? accountsRef.current : cached;
+          const mergedAccs = mergeAccountsSafely(rawRemote, baseline, {
+            deletedIds: deletedAccountIdsRef.current,
+            knownRemoteIds: knownRemoteAccountIdsRef.current,
+          });
+          if (rawRemote.length > 0) {
+            for (const item of rawRemote) {
+              const s = sanitizeShopAccount(item);
+              if (s) knownRemoteAccountIdsRef.current.add(s.id);
+            }
+          }
+          nextAccounts = mergedAccs;
+          setAccounts(mergedAccs);
+          saveLocalAccountsCache(mergedAccs);
+        }
+
+        if (txRes.error) {
+          errors.push(txRes.error.message);
+        } else {
+          const rawTxs = Array.isArray(txRes.data) ? txRes.data : [];
+          const cachedTxs = loadLocalTransactionsCache();
+          const txBaseline = cachedTxs;
+          setTransactions((prev) => {
+            const base = prev.length > 0 ? prev : txBaseline;
+            const mergedTxs = mergeTransactionsSafely(rawTxs, base, deletedTxIdsRef.current);
+            saveLocalTransactionsCache(mergedTxs);
+            return mergedTxs;
+          });
+        }
+
+        if (alertRes.error) {
+          errors.push(alertRes.error.message);
+        } else {
+          setAlerts((alertRes.data || []) as PendingAlert[]);
+        }
+
+        if (errors.length > 0 && !silent) {
+          setDbError(errors[0]);
+        }
+
+        if (!metaRes.error && metaRes.data && metaRes.data.length > 0) {
+          const parsedMobiles = parseAccountMetaVaultRow(metaRes.data[0] as PendingAlert);
+          if (parsedMobiles) {
+            setAccountMobiles(parsedMobiles);
+            saveLocalAccountMobiles(parsedMobiles);
+          }
+        }
 
         if (!scannerRes.error && scannerRes.data && scannerRes.data.length > 0) {
           const parsedScanners = parseScannerVaultRow(scannerRes.data[0] as PendingAlert);
@@ -592,10 +688,10 @@ export default function App() {
         const nowIso = new Date().toISOString();
         setLastSyncedAt(nowIso);
         lastSyncMsRef.current = Date.now();
-        if (!silent) setDbError('');
+        if (!silent && errors.length === 0) setDbError('');
 
-        if (manualRefresh) {
-          showToast('Live Supabase data refreshed!');
+        if (manualRefresh && errors.length === 0) {
+          showToast(`Live Supabase data refreshed! (${nextAccounts.length} accounts)`);
         }
       } catch (err) {
         if (!silent) {
@@ -629,14 +725,25 @@ export default function App() {
         (payload) => {
           markRealtimePulse();
           if (payload.eventType === 'INSERT') {
-            const row = payload.new as ShopAccount;
+            const row = sanitizeShopAccount(payload.new);
+            if (!row) return;
+            deletedAccountIdsRef.current.delete(row.id);
+            knownRemoteAccountIdsRef.current.add(row.id);
             setAccounts((prev) => (prev.some((a) => a.id === row.id) ? prev : [...prev, row]));
           } else if (payload.eventType === 'UPDATE') {
-            const row = payload.new as ShopAccount;
+            const row = sanitizeShopAccount(payload.new);
+            if (!row) return;
+            knownRemoteAccountIdsRef.current.add(row.id);
             setAccounts((prev) => prev.map((a) => (a.id === row.id ? row : a)));
           } else if (payload.eventType === 'DELETE') {
             const row = payload.old as { id: string };
-            setAccounts((prev) => prev.filter((a) => a.id !== row.id));
+            if (!row?.id) return;
+            deletedAccountIdsRef.current.add(row.id);
+            setAccounts((prev) => {
+              const next = prev.filter((a) => a.id !== row.id);
+              overwriteLocalAccountsCache(next);
+              return next;
+            });
           }
         }
       )
@@ -646,13 +753,17 @@ export default function App() {
         (payload) => {
           markRealtimePulse();
           if (payload.eventType === 'INSERT') {
-            const row = payload.new as ShopTransaction;
+            const row = sanitizeShopTransaction(payload.new);
+            if (!row) return;
             setTransactions((prev) => (prev.some((t) => t.id === row.id) ? prev : [row, ...prev]));
           } else if (payload.eventType === 'UPDATE') {
-            const row = payload.new as ShopTransaction;
+            const row = sanitizeShopTransaction(payload.new);
+            if (!row) return;
             setTransactions((prev) => prev.map((t) => (t.id === row.id ? row : t)));
           } else if (payload.eventType === 'DELETE') {
             const row = payload.old as { id: number };
+            if (!row?.id) return;
+            deletedTxIdsRef.current.add(row.id);
             setTransactions((prev) => prev.filter((t) => t.id !== row.id));
           }
         }
@@ -693,6 +804,14 @@ export default function App() {
                   saveLocalKhatabookEntries(next);
                   return next;
                 });
+              }
+              return;
+            }
+            if (row.status === ACCOUNT_META_VAULT_STATUS || row.source_app === ACCOUNT_META_VAULT_SOURCE_APP) {
+              const parsedMobiles = parseAccountMetaVaultRow(row);
+              if (parsedMobiles) {
+                setAccountMobiles(parsedMobiles);
+                saveLocalAccountMobiles(parsedMobiles);
               }
               return;
             }
@@ -827,10 +946,18 @@ export default function App() {
     }
   };
 
+  const hydratedAccounts = useMemo(
+    () =>
+      accounts.map((a) =>
+        accountMobiles[a.id] ? { ...a, mobile: accountMobiles[a.id] } : a
+      ),
+    [accounts, accountMobiles]
+  );
+
   const livePassbookAccount = useMemo(() => {
     if (!passbookAccount) return null;
-    return accounts.find((a) => a.id === passbookAccount.id) || passbookAccount;
-  }, [passbookAccount, accounts]);
+    return hydratedAccounts.find((a) => a.id === passbookAccount.id) || passbookAccount;
+  }, [passbookAccount, hydratedAccounts]);
 
   const accMap = useMemo(() => {
     const m: Record<string, ShopAccount> = {};
@@ -1590,11 +1717,51 @@ export default function App() {
     }
   };
 
+  const handleUpdateAccountMobile = async (account: ShopAccount, nextMobile: string) => {
+    const cleaned = nextMobile.trim() ? normalizeMobileNumber(nextMobile) : '';
+    const nextMap = { ...accountMobiles };
+    if (cleaned) {
+      nextMap[account.id] = cleaned;
+    } else {
+      delete nextMap[account.id];
+    }
+    setAccountMobiles(nextMap);
+    saveLocalAccountMobiles(nextMap);
+
+    await syncAccountMobilesToSupabase(nextMap);
+
+    if (cleaned) {
+      const linkedKycs = walkInCustomers.filter((c) => c.accountId === account.id);
+      for (const kyc of linkedKycs) {
+        if ((kyc.phone || '').trim() !== cleaned) {
+          const updatedKyc: WalkInCustomer = {
+            ...kyc,
+            phone: cleaned,
+            updatedAt: new Date().toISOString(),
+          };
+          setWalkInCustomers((prev) => {
+            const nextKycs = mergeKycCustomers([updatedKyc], prev);
+            saveLocalKycCustomers(nextKycs);
+            return nextKycs;
+          });
+          upsertKycCustomerToSupabase(updatedKyc).catch(() => {});
+        }
+      }
+    }
+
+    showToast(
+      cleaned
+        ? `📱 Mobile updated for "${account.name}": ${cleaned}`
+        : `📱 Mobile removed for "${account.name}"`
+    );
+  };
+
   const handleCreateAccount = async (
     name: string,
     category: string,
     bucket: BucketType,
-    opening: number
+    opening: number,
+    mobile?: string
   ) => {
     const hasSpecialSuffix =
       category.toLowerCase().endsWith('::vyapar') ||
@@ -1619,7 +1786,15 @@ export default function App() {
 
     if (error) throw new Error(error.message);
     if (data) {
-      setAccounts((prev) => [...prev, data as ShopAccount]);
+      const created = data as ShopAccount;
+      setAccounts((prev) => [...prev, created]);
+      const cleanedMobile = mobile?.trim() ? normalizeMobileNumber(mobile) : '';
+      if (cleanedMobile) {
+        const nextMap = { ...accountMobiles, [created.id]: cleanedMobile };
+        setAccountMobiles(nextMap);
+        saveLocalAccountMobiles(nextMap);
+        syncAccountMobilesToSupabase(nextMap).catch(() => {});
+      }
     }
   };
 
@@ -1714,7 +1889,12 @@ export default function App() {
       .eq('shop_id', SHOP_ID);
 
     if (error) throw new Error(error.message);
-    setAccounts((prev) => prev.filter((a) => a.id !== account.id));
+    deletedAccountIdsRef.current.add(account.id);
+    setAccounts((prev) => {
+      const next = prev.filter((a) => a.id !== account.id);
+      overwriteLocalAccountsCache(next);
+      return next;
+    });
   };
 
   const handleApproveAlert = async (
@@ -4290,21 +4470,25 @@ Period: ${dateRange.label} | Staff: ${staff}
 
         {activeTab === 'accounts' && (
           <AccountsDirectory
-            accounts={accounts}
+            accounts={hydratedAccounts}
             transactions={transactions}
             walkInCustomers={walkInCustomers}
+            accountMobiles={accountMobiles}
+            loadingAccounts={loading || bgSyncing}
             staff={staff}
             initialSubTab={accountsSubTab}
             categoryFilterReq={accountsCategoryReq}
             bucketFilterReq={accountsBucketReq}
             kycFocusTrigger={kycFocusTrigger}
             prefillNewAccount={prefillNewAccount}
+            onForceReload={() => fetchAllData(true, false)}
             onQuickAdjust={handleQuickAdjust}
             onBulkUpdateAccounts={handleBulkUpdateAccounts}
             onRequestTxAction={requestTxAction}
             onSwitchBucket={handleSwitchBucket}
             onCreateAccount={handleCreateAccount}
             onEditAccount={handleEditAccount}
+            onUpdateAccountMobile={handleUpdateAccountMobile}
             onDeleteAccount={handleDeleteAccount}
             onOpenPassbook={setPassbookAccount}
             onOpenSwipeConvert={setSwipeConvertRequest}
@@ -4507,12 +4691,15 @@ Period: ${dateRange.label} | Staff: ${staff}
       <PassbookModal
         account={livePassbookAccount}
         transactions={transactions}
-        accounts={accounts}
+        accounts={hydratedAccounts}
+        accountMobiles={accountMobiles}
+        walkInCustomers={walkInCustomers}
         onClose={() => setPassbookAccount(null)}
         onRequestTxAction={requestTxAction}
         onEditTx={setEditingTx}
         onRequestMainPush={setPushModalRequest}
         onOpenSwipeConvert={setSwipeConvertRequest}
+        onUpdateAccountMobile={handleUpdateAccountMobile}
       />
 
       <SwipeConvertModal

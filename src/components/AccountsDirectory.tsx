@@ -15,6 +15,8 @@ import {
   ArrowUpRight,
   Sparkles,
   Undo2,
+  Phone,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   BalanceChangeRecord,
@@ -48,6 +50,12 @@ import {
   resolveAmbiguousCreditOrDebitSuggestion,
 } from '../lib/greenDebitRules';
 import { findAccountMatchCandidates } from '../lib/khatabookReconcile';
+import {
+  matchesAccountMultiFieldQuery,
+  resolveAccountEffectiveMobile,
+} from '../lib/accountSearch';
+import { normalizeMobileNumber } from '../lib/accountMetaVault';
+import { AccountMobileModal } from './AccountMobileModal';
 import { CustomerKycVault } from './CustomerKycVault';
 import { MultiPortalBulkModal } from './MultiPortalBulkModal';
 
@@ -70,16 +78,60 @@ export type CategoryFilter =
   | 'Kharcha Khata'
   | 'Mal Khata';
 
+interface AccountsErrorBoundaryState {
+  hasError: boolean;
+  errorMsg: string;
+}
+
+class AccountsErrorBoundary extends React.Component<
+  { children: React.ReactNode; onReset: () => void },
+  AccountsErrorBoundaryState
+> {
+  state: AccountsErrorBoundaryState = { hasError: false, errorMsg: '' };
+
+  static getDerivedStateFromError(error: Error): AccountsErrorBoundaryState {
+    return { hasError: true, errorMsg: error?.message || 'Unexpected display error' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center space-y-3">
+          <p className="text-sm font-bold text-rose-900">
+            Accounts view recovered from a record formatting issue.
+          </p>
+          <p className="text-xs text-rose-700">{this.state.errorMsg}</p>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false, errorMsg: '' });
+              this.props.onReset();
+            }}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Reset Filters &amp; Reload
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 interface AccountsDirectoryProps {
   accounts: ShopAccount[];
   transactions?: ShopTransaction[];
   walkInCustomers: WalkInCustomer[];
+  accountMobiles?: Record<string, string>;
+  loadingAccounts?: boolean;
   staff: StaffMember;
   initialSubTab?: 'buckets' | 'kyc';
   categoryFilterReq?: { category: CategoryFilter; nonce: number } | null;
   bucketFilterReq?: { bucket: 'all' | BucketType; nonce: number } | null;
   kycFocusTrigger?: number;
   prefillNewAccount?: PrefillNewAccountDraft | null;
+  onForceReload?: () => Promise<void> | void;
   onQuickAdjust: (
     account: ShopAccount,
     type: 'credit' | 'debit',
@@ -96,13 +148,20 @@ interface AccountsDirectoryProps {
     onCompleted?: () => void
   ) => void;
   onSwitchBucket: (account: ShopAccount, targetBucket: BucketType) => Promise<void>;
-  onCreateAccount: (name: string, category: string, bucket: BucketType, opening: number) => Promise<void>;
+  onCreateAccount: (
+    name: string,
+    category: string,
+    bucket: BucketType,
+    opening: number,
+    mobile?: string
+  ) => Promise<void>;
   onEditAccount: (
     account: ShopAccount,
     name: string,
     category: string,
     nextRawBalance?: number
   ) => Promise<BalanceChangeRecord | void>;
+  onUpdateAccountMobile?: (account: ShopAccount, nextMobile: string) => Promise<void>;
   onDeleteAccount: (account: ShopAccount) => Promise<void>;
   onOpenPassbook: (account: ShopAccount) => void;
   onOpenSwipeConvert?: (req: SwipeConvertModalRequest) => void;
@@ -118,18 +177,22 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   accounts,
   transactions = [],
   walkInCustomers,
+  accountMobiles = {},
+  loadingAccounts = false,
   staff,
   initialSubTab = 'buckets',
   categoryFilterReq,
   bucketFilterReq,
   kycFocusTrigger = 0,
   prefillNewAccount,
+  onForceReload,
   onQuickAdjust,
   onBulkUpdateAccounts,
   onRequestTxAction,
   onSwitchBucket,
   onCreateAccount,
   onEditAccount,
+  onUpdateAccountMobile,
   onDeleteAccount,
   onOpenPassbook,
   onOpenSwipeConvert,
@@ -213,7 +276,9 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   const [editBucket, setEditBucket] = useState<BucketType>('bucket1');
   const [editBalAmount, setEditBalAmount] = useState('');
   const [editBalSide, setEditBalSide] = useState<'Dr.' | 'Cr.' | 'Settled'>('Dr.');
+  const [editMobile, setEditMobile] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [mobileEditTarget, setMobileEditTarget] = useState<ShopAccount | null>(null);
   const [dirFeedback, setDirFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
   const [deleteConfirm, setDeleteConfirm] = useState<ShopAccount | null>(null);
@@ -224,9 +289,11 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   const [newCat, setNewCat] = useState('Portal');
   const [newBucket, setNewBucket] = useState<BucketType>('bucket1');
   const [newOpening, setNewOpening] = useState('0');
+  const [newMobile, setNewMobile] = useState('');
   const [confirmDuplicateCreate, setConfirmDuplicateCreate] = useState(false);
   const [creating, setCreating] = useState(false);
   const newAccFormRef = useRef<HTMLFormElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!prefillNewAccount?.name) return;
@@ -242,17 +309,31 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
     });
   }, [prefillNewAccount?.nonce, prefillNewAccount?.name, prefillNewAccount?.category, prefillNewAccount?.bucket, prefillNewAccount?.opening]);
 
+  const safeAccounts = useMemo(
+    () =>
+      (Array.isArray(accounts) ? accounts : [])
+        .filter((a): a is ShopAccount => Boolean(a && a.id))
+        .map((a) => ({
+          ...a,
+          name: String(a.name || a.id || 'Unnamed Account'),
+          category: String(a.category || 'Cash'),
+          opening: Number.isFinite(Number(a.opening)) ? Number(a.opening) : 0,
+          balance: Number.isFinite(Number(a.balance)) ? Number(a.balance) : 0,
+        })),
+    [accounts]
+  );
+
   const duplicateCandidates = useMemo(() => {
     const trimmed = newName.trim();
     if (!trimmed) return [];
-    return findAccountMatchCandidates(trimmed, accounts);
-  }, [newName, accounts]);
+    return findAccountMatchCandidates(trimmed, safeAccounts);
+  }, [newName, safeAccounts]);
 
-  const totals = useMemo(() => computeBucketTotals(accounts), [accounts]);
+  const totals = useMemo(() => computeBucketTotals(safeAccounts), [safeAccounts]);
 
   const catCounts = useMemo(() => {
     const counts: Record<CategoryFilter, number> = {
-      All: accounts.length,
+      All: safeAccounts.length,
       Cash: 0,
       Portal: 0,
       Bank: 0,
@@ -262,7 +343,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
       'Kharcha Khata': 0,
       'Mal Khata': 0,
     };
-    for (const acc of accounts) {
+    for (const acc of safeAccounts) {
       const specialKind = getSpecialKhataKind(acc);
       if (specialKind === 'vyapar') {
         counts['Vyapar Khata']++;
@@ -284,11 +365,11 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
       else counts.Cash++;
     }
     return counts;
-  }, [accounts]);
+  }, [safeAccounts]);
 
   const filteredAccounts = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return accounts
+    const q = String(search || '').trim();
+    return safeAccounts
       .filter((acc) => {
         const specialKind = getSpecialKhataKind(acc);
         if (bucketFilter === 'vyapar' || bucketFilter === 'kharcha' || bucketFilter === 'mal') {
@@ -318,30 +399,30 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
             return false;
           }
         }
-        if (q && !acc.name.toLowerCase().includes(q) && !acc.category.toLowerCase().includes(q)) {
+        if (q && !matchesAccountMultiFieldQuery(acc, q, accountMobiles, walkInCustomers)) {
           return false;
         }
         return true;
       })
-      .sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance));
-  }, [accounts, bucketFilter, categoryFilter, search]);
+      .sort((a, b) => Math.abs(Number(b?.balance || 0)) - Math.abs(Number(a?.balance || 0)));
+  }, [safeAccounts, bucketFilter, categoryFilter, search, accountMobiles, walkInCustomers]);
 
   const portalAccounts = useMemo(
-    () => accounts.filter((a) => getBaseCategory(a.category).toLowerCase().includes('portal')),
-    [accounts]
+    () => safeAccounts.filter((a) => getBaseCategory(a.category).toLowerCase().includes('portal')),
+    [safeAccounts]
   );
 
   const bucket1CrAccounts = useMemo(
     () =>
-      accounts.filter(
+      safeAccounts.filter(
         (a) => getAccountBucket(a) === 'bucket1' && Number(a.balance || 0) > 0.01
       ),
-    [accounts]
+    [safeAccounts]
   );
 
   const selectedAccountsList = useMemo(
-    () => accounts.filter((a) => selectedIds[a.id]),
-    [accounts, selectedIds]
+    () => safeAccounts.filter((a) => selectedIds[a.id]),
+    [safeAccounts, selectedIds]
   );
 
   const seedPerPortalDefaults = (targetAccounts: ShopAccount[]) => {
@@ -676,13 +757,21 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
         effectiveBucket = 'bucket2';
       }
 
-      await onCreateAccount(newName.trim(), effectiveCat, effectiveBucket, Number(newOpening || 0));
+      const cleanedMobile = newMobile.trim() ? normalizeMobileNumber(newMobile) : '';
+      await onCreateAccount(
+        newName.trim(),
+        effectiveCat,
+        effectiveBucket,
+        Number(newOpening || 0),
+        cleanedMobile || undefined
+      );
       setDirFeedback({
         type: 'ok',
-        msg: `Created account "${newName.trim()}" successfully.`,
+        msg: `Created account "${newName.trim()}"${cleanedMobile ? ` (📱 ${cleanedMobile})` : ''} successfully.`,
       });
       setNewName('');
       setNewOpening('0');
+      setNewMobile('');
       setConfirmDuplicateCreate(false);
       setNewAccOpen(false);
     } catch (err) {
@@ -721,6 +810,14 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
       }
 
       const change = await onEditAccount(editModal, editName.trim(), nextCategory, nextRaw);
+      const prevMobile = resolveAccountEffectiveMobile(editModal, accountMobiles, walkInCustomers);
+      const nextMobile = editMobile.trim() ? normalizeMobileNumber(editMobile) : '';
+      if (onUpdateAccountMobile && nextMobile !== prevMobile) {
+        await onUpdateAccountMobile(
+          { ...editModal, name: editName.trim(), category: nextCategory },
+          nextMobile
+        );
+      }
       if (change) {
         setDirFeedback({
           type: 'ok',
@@ -758,6 +855,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
     const visual = getAccountVisualMeta(acc);
     const baseCat = getBaseCategory(acc.category);
     const isSelected = Boolean(selectedIds[acc.id]);
+    const effectiveMobile = resolveAccountEffectiveMobile(acc, accountMobiles, walkInCustomers);
     const greenRule = matchesLearnedGreenDebitRule({
       id: acc.id,
       name: acc.name,
@@ -839,6 +937,29 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 <p className="text-xs text-slate-500 mt-0.5">
                   {baseCat} · ID: {acc.id}
                 </p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                      effectiveMobile
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800 font-mono'
+                        : 'border-slate-200 bg-slate-50 text-slate-500'
+                    }`}
+                  >
+                    <Phone className="h-3 w-3" />
+                    {effectiveMobile ? `📱 ${effectiveMobile}` : 'No Mobile'}
+                  </span>
+                  {onUpdateAccountMobile && (
+                    <button
+                      type="button"
+                      onClick={() => setMobileEditTarget(acc)}
+                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-800 hover:bg-blue-100"
+                      title="Edit or update mobile number with confirmation"
+                    >
+                      <Pencil className="h-2.5 w-2.5" />
+                      {effectiveMobile ? 'Edit / Update Mobile' : '+ Add Mobile'}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -869,6 +990,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                   setEditBucket(d.bucket);
                   setEditBalAmount(String(d.absAmount));
                   setEditBalSide(d.side);
+                  setEditMobile(effectiveMobile);
                 }}
                 className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 title="Edit Account & Balance"
@@ -1243,16 +1365,88 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter accounts or KYC..."
-                className="h-10 w-56 rounded-xl border border-slate-300 pl-9 pr-3 text-sm"
-              />
-            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                searchInputRef.current?.focus();
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <span className="text-xs font-extrabold text-slate-800 whitespace-nowrap">
+                Search Accounts
+              </span>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Name, mobile (+91), or type..."
+                  aria-label="Search Accounts by Name, Mobile Number, or Account Type"
+                  className="h-10 w-60 sm:w-64 rounded-xl border border-slate-300 pl-9 pr-8 text-sm focus:border-blue-600 focus:outline-none"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      searchInputRef.current?.focus();
+                    }}
+                    aria-label="Clear search"
+                    title="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <Search className="h-3.5 w-3.5" />
+                Search
+              </button>
+              {subTab === 'buckets' && (
+                <select
+                  aria-label="Filter by Account Type"
+                  value={
+                    categoryFilter !== 'All'
+                      ? `cat:${categoryFilter}`
+                      : bucketFilter !== 'all'
+                      ? `bucket:${bucketFilter}`
+                      : 'all'
+                  }
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'all') {
+                      setBucketFilter('all');
+                      setCategoryFilter('All');
+                    } else if (v.startsWith('bucket:')) {
+                      setCategoryFilter('All');
+                      setBucketFilter(v.slice(7) as BucketFilter);
+                    } else if (v.startsWith('cat:')) {
+                      setBucketFilter('all');
+                      setCategoryFilter(v.slice(4) as CategoryFilter);
+                    }
+                  }}
+                  className="h-10 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700"
+                >
+                  <option value="all">All Types ({accounts.length})</option>
+                  <option value="bucket:bucket1">🔵 Assets ({totals.b1Count})</option>
+                  <option value="cat:Cash">Cash ({catCounts.Cash})</option>
+                  <option value="cat:Bank">Bank ({catCounts.Bank})</option>
+                  <option value="cat:Portal">Portal ({catCounts.Portal})</option>
+                  <option value="bucket:bucket2">🔴 Udhari / Customer ({totals.b2Count})</option>
+                  <option value="bucket:bucket3">🟢 Finance / Loan / Dena ({totals.b3Count})</option>
+                  <option value="cat:Credit Card">🟢 Credit Card ({catCounts['Credit Card']})</option>
+                  <option value="bucket:vyapar">🟢 Vyapar Khata ({totals.vyaparCount})</option>
+                  <option value="bucket:kharcha">🔴 Kharcha Khata ({totals.kharchaCount})</option>
+                  <option value="bucket:mal">🟡 Mal Khata ({totals.malCount})</option>
+                </select>
+              )}
+            </form>
 
             <button
               type="button"
@@ -1267,11 +1461,45 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
 
         {subTab === 'buckets' && (
           <div className="space-y-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-600">
+                Showing <span className="font-bold text-slate-900">{filteredAccounts.length}</span> of{' '}
+                <span className="font-bold text-slate-900">{safeAccounts.length}</span> accounts
+                {search.trim() ? ` matching "${search.trim()}"` : ''}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(search.trim() || bucketFilter !== 'all' || categoryFilter !== 'All') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setBucketFilter('all');
+                      setCategoryFilter('All');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    <X className="h-3 w-3" />
+                    Reset Filters
+                  </button>
+                )}
+                {onForceReload && (
+                  <button
+                    type="button"
+                    disabled={loadingAccounts}
+                    onClick={() => onForceReload()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${loadingAccounts ? 'animate-spin' : ''}`} />
+                    {loadingAccounts ? 'Reloading...' : 'Force Reload'}
+                  </button>
+                )}
+              </div>
+            </div>
             {/* Bucket Filter Pills */}
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: 'all' as const, label: `All Accounts (${accounts.length} total)` },
+                  { id: 'all' as const, label: `All Accounts (${safeAccounts.length} total)` },
                   { id: 'bucket1' as const, label: `🔵 24×7 Assets (${totals.b1Count})` },
                   { id: 'bucket2' as const, label: `🔴 Udhari (${totals.b2Count})` },
                   { id: 'bucket3' as const, label: `🟢 Finance & Dena (${totals.b3Count})` },
@@ -1283,7 +1511,10 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 <button
                   key={f.id}
                   type="button"
-                  onClick={() => setBucketFilter(f.id)}
+                  onClick={() => {
+                    setBucketFilter(f.id);
+                    setCategoryFilter('All');
+                  }}
                   className={`min-h-[34px] rounded-xl border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                     bucketFilter === f.id
                       ? 'border-slate-900 bg-slate-900 text-white'
@@ -1314,7 +1545,10 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                   <button
                     key={c.id}
                     type="button"
-                    onClick={() => setCategoryFilter(c.id)}
+                    onClick={() => {
+                      setCategoryFilter(c.id);
+                      setBucketFilter('all');
+                    }}
                     className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                       categoryFilter === c.id
                         ? 'border-blue-600 bg-blue-50 text-blue-800 font-semibold'
@@ -1800,7 +2034,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
           onSubmit={handleCreate}
           className="rounded-2xl border border-blue-200 bg-blue-50/40 p-4 space-y-3"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+          <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
             <div className="sm:col-span-2">
               <label className="mb-1 block text-xs font-medium text-slate-700">Account Name</label>
               <input
@@ -1813,6 +2047,16 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 }}
                 placeholder="e.g. Ramesh Udhari / Spice Money"
                 className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">Mobile (Optional)</label>
+              <input
+                type="tel"
+                value={newMobile}
+                onChange={(e) => setNewMobile(e.target.value)}
+                placeholder="e.g. 9876543210"
+                className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm"
               />
             </div>
             <div>
@@ -1912,30 +2156,73 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
         </form>
       )}
 
-      {subTab === 'buckets' ? (
-        filteredAccounts.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center text-xs text-slate-500">
-            No matching accounts found for selected filters.
-          </div>
+      <AccountsErrorBoundary
+        onReset={() => {
+          setSearch('');
+          setBucketFilter('all');
+          setCategoryFilter('All');
+          onForceReload?.();
+        }}
+      >
+        {subTab === 'buckets' ? (
+          filteredAccounts.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 px-4 text-center space-y-3">
+              <p className="text-sm font-semibold text-slate-700">
+                {safeAccounts.length === 0
+                  ? 'No accounts loaded yet from cache or Supabase.'
+                  : `No matching accounts found${search.trim() ? ` for "${search.trim()}"` : ' for selected filters'}.`}
+              </p>
+              <p className="text-xs text-slate-500">
+                {safeAccounts.length === 0
+                  ? 'Click Force Reload from Supabase to fetch live shop accounts.'
+                  : `Total ${safeAccounts.length} accounts available. Try resetting filters or searching by name, mobile, or account type.`}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setBucketFilter('all');
+                    setCategoryFilter('All');
+                  }}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Reset Filters / Clear Search
+                </button>
+                {onForceReload && (
+                  <button
+                    type="button"
+                    disabled={loadingAccounts}
+                    onClick={() => onForceReload()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingAccounts ? 'animate-spin' : ''}`} />
+                    {loadingAccounts ? 'Reloading from Supabase...' : 'Force Reload from Supabase'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredAccounts.map(renderAccountCard)}
+            </div>
+          )
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {filteredAccounts.map(renderAccountCard)}
-          </div>
-        )
-      ) : (
-        <CustomerKycVault
-          customers={walkInCustomers}
-          accounts={accounts}
-          transactions={transactions}
-          staff={staff}
-          externalSearch={search}
-          focusTrigger={kycFocusTrigger}
-          onSaveCustomer={onSaveKycCustomer}
-          onDeleteCustomer={onDeleteKycCustomer}
-          onUseInCurrentEntry={onUseKycInCurrentEntry}
-          onOpenPassbook={onOpenPassbook}
-        />
-      )}
+          <CustomerKycVault
+            customers={walkInCustomers}
+            accounts={safeAccounts}
+            transactions={transactions}
+            staff={staff}
+            externalSearch={search}
+            focusTrigger={kycFocusTrigger}
+            onSaveCustomer={onSaveKycCustomer}
+            onDeleteCustomer={onDeleteKycCustomer}
+            onUseInCurrentEntry={onUseKycInCurrentEntry}
+            onOpenPassbook={onOpenPassbook}
+          />
+        )}
+      </AccountsErrorBoundary>
 
       {/* Quick Adjust Modal with Unified CREDIT/DEBIT Confirmation */}
       {adjustModal && (
@@ -2135,6 +2422,19 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
                 className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm font-semibold"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                Mobile Number (Optional)
+              </label>
+              <input
+                type="tel"
+                value={editMobile}
+                onChange={(e) => setEditMobile(e.target.value)}
+                placeholder="e.g. 9876543210"
+                className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm"
               />
             </div>
 
@@ -2338,6 +2638,19 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
           else setBulkConfirmOpen(false);
         }}
       />
+
+      {onUpdateAccountMobile && (
+        <AccountMobileModal
+          account={mobileEditTarget}
+          currentMobile={
+            mobileEditTarget
+              ? resolveAccountEffectiveMobile(mobileEditTarget, accountMobiles, walkInCustomers)
+              : ''
+          }
+          onClose={() => setMobileEditTarget(null)}
+          onSaveMobile={onUpdateAccountMobile}
+        />
+      )}
     </div>
   );
 };

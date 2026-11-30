@@ -15,6 +15,7 @@ export interface ShopAccount {
   category: string;
   opening: number;
   balance: number;
+  mobile?: string;
 }
 
 export interface ShopTransaction {
