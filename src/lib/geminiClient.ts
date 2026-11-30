@@ -3,10 +3,7 @@ export const GEMINI_KEY_STORAGE_KEY = 'dhanlaxmi_gemini_api_key';
 const DIRECT_FALLBACK_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite',
+  'gemini-2.0-flash',
   'gemini-flash-latest',
 ];
 
@@ -183,10 +180,8 @@ async function fetchModelsFromEndpoint(
     const score = (n: string) =>
       (n.includes('2.5-flash') && !n.includes('lite') ? 120 : 0) +
       (n.includes('2.5-flash-lite') ? 115 : 0) +
-      (n.includes('3.5-flash') ? 105 : 0) +
-      (n.includes('4-hydrogen') ? 100 : 0) +
+      (n.includes('2.0-flash') ? 105 : 0) +
       (n.includes('flash-latest') ? 95 : 0) +
-      (n.includes('3.1-flash-lite') ? 90 : 0) +
       (n.includes('flash') ? 60 : 0) -
       (n.includes('thinking') || n.includes('exp') ? 25 : 0);
     return score(b) - score(a);
@@ -309,14 +304,16 @@ function buildDirectExtractSystemPrompt(
   if (customPrompt) return customPrompt;
   const accList = accountsContext.map((a) => `${a.id}: ${a.name} (${a.category})`).join('\n');
   if (task === 'scanner_page' || task === 'khatabook') {
-    return `You are a precision Indian Hindi (Devanagari) + English/Hinglish Khatabook, Bank Statement, and Handwritten Register OCR extractor.
+    return `You are a fast, precision Indian Hindi (Devanagari), Gujarati (ગુજરાતી), and English/Hinglish Khatabook, Bank Statement, and Traditional Hindu Bahi-Khata / Handwritten Register OCR extractor.
 Existing Shop Accounts:
 ${accList || '(none)'}
-CRITICAL PARTY NAME RULES:
-1. ALWAYS read the top/header/title/customer-phone block of the page to set "accountHint" (the customer, party, or account name, e.g. "Ramesh Kirana", "माया विश्वकर्मा", "Suraj").
-2. If it is a single-customer statement/ledger and rows don't repeat the name, copy that header customer name into EVERY row's "partyName" as well!
-3. If multiple parties/accounts appear on a page, extract each row's exact customer/party/account name from its party column, heading, or remark/description into "partyName" AND into "partySummaries[]".
-Extract rows[] with { date: "YYYY-MM-DD", partyName, particulars, debit, credit, balance, balanceSide: "Dr"|"Cr"|null, utr } plus accountHint, reportType, openingBalance, openingBalanceSide, closingBalance, closingBalanceSide, partySummaries[]. Return valid JSON only.`;
+CRITICAL HANDWRITING, MULTILINGUAL & BAHI-KHATA RULES:
+1. Read rough/mixed Hindi (Devanagari), Gujarati (ગુજરાતી), and English/Hinglish handwriting + handwritten Devanagari (०-९) & Gujarati (૦-૯) digits accurately.
+2. Normalize all numeric fields (debit, credit, balance, openingBalance, closingBalance) to clean ASCII numbers, AND keep the verbatim original handwritten line in "rawText" so nothing is lost.
+3. BAHI-KHATA SPATIAL PARSING: When a Khatedar/Party name is written on the side (left/heading) with amounts right in front OR directly below on stacked/indented lines, ALWAYS pair every amount below/beside it with that "partyName".
+4. ALWAYS read the top/header/customer-phone block for "accountHint". For single-customer ledgers, copy "accountHint" into every row's "partyName". Never leave "partyName" empty if any party/khatedar/header name is visible.
+5. Hindi/Gujarati column alignment: "Diya/दिया/उधार/नाम/खर्च/ઉધાર/આપ્યા/નામે/ખર્ચ/You Gave/Dr" -> debit; "Mila/मिला/लिया/जमा/આવ્યા/જમા/મેળવ્યા/You Got/Cr" -> credit.
+Extract rows[] with { date: "YYYY-MM-DD", partyName, particulars, rawText, debit, credit, balance, balanceSide: "Dr"|"Cr"|null, utr } plus accountHint, reportType, openingBalance, openingBalanceSide, closingBalance, closingBalanceSide, partySummaries[]. Return valid JSON only.`;
   }
   return `You are Dhanlaxmi Smart Hisab AI for an Indian CSC / E-Mitra shop.
 Available Shop Accounts:
@@ -363,12 +360,19 @@ async function directGeminiGenerate<T>(
       throw abortErr;
     }
 
-    const bodyPayload =
+    const useZeroThinking = jsonMode && cleanModel.includes('2.5');
+    const buildPayload = (includeZeroThinking: boolean) =>
       apiVersion === 'v1beta'
         ? {
             systemInstruction: { parts: [{ text: systemInstruction }] },
             contents: [{ role: 'user', parts }],
-            generationConfig: jsonMode ? { responseMimeType: 'application/json' } : undefined,
+            generationConfig: jsonMode
+              ? {
+                  responseMimeType: 'application/json',
+                  temperature: 0.1,
+                  ...(includeZeroThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+                }
+              : undefined,
           }
         : {
             contents: [
@@ -380,17 +384,30 @@ async function directGeminiGenerate<T>(
           };
 
     try {
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/${apiVersion}/models/${encodeURIComponent(
-          cleanModel
-        )}:generateContent?key=${encodeURIComponent(cleanKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify(bodyPayload),
+      const sendFetch = (payload: unknown) =>
+        fetch(
+          `https://generativelanguage.googleapis.com/${apiVersion}/models/${encodeURIComponent(
+            cleanModel
+          )}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal,
+            body: JSON.stringify(payload),
+          }
+        );
+
+      let resp = await sendFetch(buildPayload(useZeroThinking));
+      if (!resp.ok && resp.status === 400 && useZeroThinking) {
+        const previewErr = await resp.text().catch(() => '');
+        if (previewErr.toLowerCase().includes('thinking')) {
+          resp = await sendFetch(buildPayload(false));
+        } else {
+          lastStatus = resp.status;
+          lastErrMsg = previewErr;
+          return null;
         }
-      );
+      }
 
       if (!resp.ok) {
         lastStatus = resp.status;
@@ -464,7 +481,7 @@ async function directGeminiGenerate<T>(
       throw new Error(formatGeminiHttpError(discBeta.status, discBeta.rawErr, triedModels));
     }
     if (discBeta.ok && discBeta.models.length > 0) {
-      for (const m of discBeta.models.slice(0, 6)) {
+      for (const m of discBeta.models.slice(0, 4)) {
         const out = await runCandidate(m, 'v1beta');
         if (out) return out;
       }
@@ -472,7 +489,7 @@ async function directGeminiGenerate<T>(
 
     const discV1 = await fetchModelsFromEndpoint(cleanKey, 'v1', signal);
     if (discV1.ok && discV1.models.length > 0) {
-      for (const m of discV1.models.slice(0, 4)) {
+      for (const m of discV1.models.slice(0, 3)) {
         const out = await runCandidate(m, 'v1');
         if (out) return out;
       }
@@ -509,7 +526,7 @@ export async function callGeminiExtract<T = unknown>(params: {
   timeoutMs?: number;
 }): Promise<{ data: T; rawText: string; modelUsed: string }> {
   const controller = new AbortController();
-  const timeoutMs = params.timeoutMs ?? 28000;
+  const timeoutMs = params.timeoutMs ?? 24000;
   let timedOut = false;
 
   const onExternalAbort = () => controller.abort();

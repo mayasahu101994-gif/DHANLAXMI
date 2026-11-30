@@ -81,6 +81,7 @@ export interface ParsedScannerRow {
   date: string;
   partyName?: string;
   particulars: string;
+  rawText?: string;
   debit: number;
   credit: number;
   balance: number | null;

@@ -53,6 +53,7 @@ import {
   findAccountMatchCandidates,
   formatSignedDr,
   isNoiseSummaryRow,
+  normalizeBahiKhataRows,
   normalizeDateStr,
   normalizePartyKey,
   parseBalanceSide,
@@ -87,8 +88,8 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 
 async function compressImageDataUrl(
   dataUrl: string,
-  maxDim = 1440,
-  quality = 0.75
+  maxDim = 1500,
+  quality = 0.78
 ): Promise<{ dataUrl: string; base64: string; mimeType: string }> {
   if (typeof window === 'undefined' || !dataUrl.startsWith('data:image/')) {
     return {
@@ -298,6 +299,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     done: number;
     total: number;
     rowsFound: number;
+    startedAt?: number;
   } | null>(null);
   const [scanning, setScanning] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -390,14 +392,14 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     const video = videoRef.current;
     if (!video || !video.videoWidth) return;
     const canvas = document.createElement('canvas');
-    const maxDim = 1440;
+    const maxDim = 1500;
     const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
     canvas.width = Math.round(video.videoWidth * scale);
     canvas.height = Math.round(video.videoHeight * scale);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
     canvas.width = 0;
     canvas.height = 0;
     setCameraPhotos((prev) => [
@@ -443,25 +445,29 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         stopErr.name = 'AbortError';
         throw stopErr;
       }
+      const attemptStarted = Date.now();
       try {
         const res = await callGeminiExtract<PageExtractPayload>({
           task: scannerMode === 'khatabook' ? 'khatabook' : 'scanner_page',
           imageBase64: params.base64,
           mimeType: params.mimeType,
           accountsContext: accounts.map((a) => ({ id: a.id, name: a.name, category: a.category })),
-          text: `Scan Page ${params.pageNumber} row-by-row (Hindi Devanagari & English). ${params.contextHint} Preserve exact Debit, Credit, Running Balance, and Party Name with zero column shift. Skip Opening/Closing/Total/B/F/C/F summary lines from rows[].`,
+          text: `Fast OCR Page ${params.pageNumber} (mixed Hindi Devanagari, Gujarati, English handwriting & digits ०-९ / ૦-૯). ${params.contextHint} Pair side/top Khatedar names with amounts in front or directly below. Keep rawText verbatim and normalize numeric Debit/Credit/Balance with zero column shift.`,
           signal: params.signal,
-          timeoutMs: 28000,
+          timeoutMs: 24000,
         });
         return res.data || {};
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err || '');
-        // Never waste time retrying if user stopped scan or API key/400/401/403/404 already failed across fallbacks
+        const elapsedMs = Date.now() - attemptStarted;
+        // Never waste time retrying if user stopped, already timed out (>15s), or API key/400/401/403/404 already failed across fallbacks
         if (
           cancelScanRef.current ||
           params.signal?.aborted ||
           (err instanceof Error && err.name === 'AbortError') ||
+          elapsedMs > 15000 ||
+          msg.includes('timed out') ||
           msg.includes('API Key') ||
           msg.includes('सेट नहीं') ||
           msg.includes('(400)') ||
@@ -476,7 +482,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           throw err;
         }
         if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 400));
+          await new Promise((r) => setTimeout(r, 250));
         }
       }
     }
@@ -547,42 +553,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     }
 
     const fallbackParty = cleanHint || accHints[0] || cleanPartyName(fileFallbackHint || '') || '';
-    const rawRows = Array.isArray(payload.rows) ? payload.rows : [];
-
-    for (let rIdx = 0; rIdx < rawRows.length; rIdx++) {
-      const r = rawRows[rIdx];
-      const debit = Math.abs(parseNumericAmount(r.debit));
-      const credit = Math.abs(parseNumericAmount(r.credit));
-      const particulars = String(r.particulars || '').trim() || 'Entry';
-
-      if (isNoiseSummaryRow(particulars, debit, credit)) continue;
-
-      const balRaw =
-        r.balance !== null && r.balance !== undefined && String(r.balance).trim() !== ''
-          ? parseNumericAmount(r.balance)
-          : null;
-      const balSide = parseBalanceSide(r.balanceSide);
-
-      const extractedFromRow = cleanPartyName(r.partyName) || extractPartyFromParticulars(particulars);
-      const rowParty =
-        payload.reportType === 'single_customer'
-          ? fallbackParty || extractedFromRow
-          : extractedFromRow || fallbackParty;
-
-      collectedRows.push({
-        id: `pg${pageNumber}_r${rIdx}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        date: normalizeDateStr(r.date),
-        partyName: rowParty,
-        particulars,
-        debit,
-        credit,
-        balance: balRaw,
-        balanceSide: balSide,
-        utr: String(r.utr || '').trim(),
-        selected: true,
-        pageNumber,
-      });
-    }
+    const normalizedRows = normalizeBahiKhataRows(payload.rows, {
+      accountHint: fallbackParty,
+      reportType: payload.reportType,
+      fileFallbackHint,
+      pageNumber,
+    });
+    collectedRows.push(...normalizedRows);
   };
 
   const backfillMissingPartyNames = (
@@ -634,7 +611,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           : Math.max(requestedStart, Math.min(totalPdfPages, Number(pdfEndPage) || 20));
       const pagesToScanCount = requestedEnd - requestedStart + 1;
 
-      setProgressStats({ done: 0, total: pagesToScanCount, rowsFound: 0 });
+      const scanStartedAt = Date.now();
+      setProgressStats({ done: 0, total: pagesToScanCount, rowsFound: 0, startedAt: scanStartedAt });
 
       const fileNamePartyHint = extractPartyHintFromFileName(file.name);
       const allExtracted: ParsedScannerRow[] = [];
@@ -698,8 +676,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
             const baseVp = page.getViewport({ scale: 1 });
             const renderScale = Math.min(
-              1.6,
-              Math.max(1.0, 1440 / Math.max(1, baseVp.width, baseVp.height))
+              1.65,
+              Math.max(1.0, 1500 / Math.max(1, baseVp.width, baseVp.height))
             );
             const viewport = page.getViewport({ scale: renderScale });
             const canvas = document.createElement('canvas');
@@ -714,7 +692,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                 15000,
                 `Page ${p} render`
               );
-              const fullDataUrl = canvas.toDataURL('image/jpeg', 0.75);
+              const fullDataUrl = canvas.toDataURL('image/jpeg', 0.78);
               base64 = fullDataUrl.split(',')[1] || '';
 
               if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
@@ -829,9 +807,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                 done: doneCount,
                 total: pagesToScanCount,
                 rowsFound: allExtracted.length,
+                startedAt: scanStartedAt,
               });
+              const elapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
               setScanProgress(
-                `Processed Page ${doneCount} / ${pagesToScanCount} — ${allExtracted.length} transactions extracted`
+                `Page ${doneCount} / ${pagesToScanCount} (${elapsedSec}s) — ${allExtracted.length} entries extracted`
               );
             }
           })
@@ -943,78 +923,110 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       setThumbnails([...thumbAcc]);
     }
 
-    setProgressStats({ done: 0, total: items.length, rowsFound: existingRows.length });
+    const scanStartedAt = Date.now();
+    setProgressStats({ done: 0, total: items.length, rowsFound: existingRows.length, startedAt: scanStartedAt });
 
     let failedCount = 0;
     let firstErrMsg = '';
     let doneCount = 0;
 
     try {
-      for (let i = 0; i < items.length; i++) {
+      const PHOTO_BATCH_SIZE = 3;
+      for (let batchStart = 0; batchStart < items.length; batchStart += PHOTO_BATCH_SIZE) {
         if (cancelScanRef.current) break;
-        const img = items[i];
+        const batchSlice = items.slice(batchStart, batchStart + PHOTO_BATCH_SIZE);
+        const batchEnd = batchStart + batchSlice.length;
         setScanProgress(
-          `Scanning page ${i + 1} of ${items.length}: ${img.label} — AI पढ़ रहा है...`
+          batchSlice.length > 1
+            ? `Fast scanning Page ${batchStart + 1}–${batchEnd} of ${items.length}...`
+            : `Fast scanning Page ${batchStart + 1} of ${items.length}: ${batchSlice[0].label}...`
         );
 
         const activeHint = hints[0] || '';
         const contextHint = activeHint
-          ? `Previous image context: primaryParty="${activeHint}". Keep partyName consistent unless a new customer appears.`
+          ? `Previous page context: primaryParty="${activeHint}". Keep partyName consistent unless a new Khatedar appears.`
           : '';
 
-        try {
-          const payload = await extractPageWithRetry({
-            pageNumber: i + 1,
-            base64: img.base64,
-            mimeType: img.mimeType,
-            contextHint,
-            signal: abortCtrl.signal,
-          });
+        const batchResults = await Promise.all(
+          batchSlice.map(async (img, offset) => {
+            const idx = batchStart + offset;
+            try {
+              const payload = await extractPageWithRetry({
+                pageNumber: idx + 1,
+                base64: img.base64,
+                mimeType: img.mimeType,
+                contextHint,
+                signal: abortCtrl.signal,
+              });
+              return { idx, img, payload, err: null as unknown };
+            } catch (err) {
+              return { idx, img, payload: null as PageExtractPayload | null, err };
+            } finally {
+              doneCount++;
+              const elapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
+              setProgressStats({
+                done: doneCount,
+                total: items.length,
+                rowsFound: existingRows.length,
+                startedAt: scanStartedAt,
+              });
+              setScanProgress(
+                `Page ${doneCount} / ${items.length} (${elapsedSec}s) — scanning...`
+              );
+            }
+          })
+        );
 
-          ingestExtractedPage(
-            initialThumbs.length + i + 1,
-            payload,
-            hints,
-            repTypes,
-            existingRows,
-            summaryAcc,
-            stateMeta,
-            extractPartyHintFromFileName(img.label)
-          );
-        } catch (photoErr) {
-          if (cancelScanRef.current || (photoErr instanceof Error && photoErr.name === 'AbortError')) {
-            break;
+        for (const res of batchResults) {
+          if (res.payload) {
+            ingestExtractedPage(
+              initialThumbs.length + res.idx + 1,
+              res.payload,
+              hints,
+              repTypes,
+              existingRows,
+              summaryAcc,
+              stateMeta,
+              extractPartyHintFromFileName(res.img.label)
+            );
+          } else if (res.err) {
+            if (cancelScanRef.current || (res.err instanceof Error && res.err.name === 'AbortError')) {
+              continue;
+            }
+            failedCount++;
+            if (!firstErrMsg) {
+              firstErrMsg =
+                res.err instanceof Error ? res.err.message : String(res.err || 'Photo scan failed');
+            }
           }
-          failedCount++;
-          if (!firstErrMsg) {
-            firstErrMsg = photoErr instanceof Error ? photoErr.message : String(photoErr || 'Photo scan failed');
-          }
-        } finally {
-          doneCount++;
-          backfillMissingPartyNames(existingRows, hints, extractPartyHintFromFileName(img.label));
-          if (thumbAcc.length > 0) {
-            setThumbnails([...thumbAcc]);
-          }
-          setRows(verifyMathRunningBalances([...existingRows]));
-          setPageAccountHints([...hints]);
-          setPageReportTypes([...repTypes]);
-          setPartySummaryMap({ ...summaryAcc });
-          setFirstPageOpeningSignedDr(stateMeta.openingSigned);
-          setLastReportedClosingSignedDr(stateMeta.closingSigned);
-          setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
-          setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
-          setProgressStats({
-            done: doneCount,
-            total: items.length,
-            rowsFound: existingRows.length,
-          });
         }
+
+        const lastFileHint = extractPartyHintFromFileName(batchSlice[batchSlice.length - 1]?.label || '');
+        backfillMissingPartyNames(existingRows, hints, lastFileHint);
+        if (thumbAcc.length > 0) {
+          setThumbnails([...thumbAcc]);
+        }
+        setRows(verifyMathRunningBalances([...existingRows]));
+        setPageAccountHints([...hints]);
+        setPageReportTypes([...repTypes]);
+        setPartySummaryMap({ ...summaryAcc });
+        setFirstPageOpeningSignedDr(stateMeta.openingSigned);
+        setLastReportedClosingSignedDr(stateMeta.closingSigned);
+        setFirstPageOpeningRawSide(stateMeta.openingRawSide || null);
+        setLastReportedClosingRawSide(stateMeta.closingRawSide || null);
+        setProgressStats({
+          done: doneCount,
+          total: items.length,
+          rowsFound: existingRows.length,
+          startedAt: scanStartedAt,
+        });
       }
 
       if (stateMeta.closingSigned !== null) {
         setDetectedClosingInput(String(Math.abs(stateMeta.closingSigned)));
       }
 
+      const totalElapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
       const stoppedMsg = cancelScanRef.current ? ' (Stopped / Paused — extracted rows kept)' : '';
       if (failedCount > 0 && existingRows.length === 0) {
         setFeedback({
@@ -1026,12 +1038,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       } else if (failedCount > 0) {
         setFeedback({
           type: 'ok',
-          msg: `Scanned ${doneCount}/${items.length} photo(s) -> ${existingRows.length} transactions extracted (${failedCount} failed: ${firstErrMsg})${stoppedMsg}.`,
+          msg: `Scanned ${doneCount}/${items.length} photo(s) in ${totalElapsedSec}s -> ${existingRows.length} transactions extracted (${failedCount} failed: ${firstErrMsg})${stoppedMsg}.`,
         });
       } else {
         setFeedback({
           type: 'ok',
-          msg: `Scanned ${doneCount}/${items.length} photo(s) -> ${existingRows.length} transactions ready${stoppedMsg}. Confirm account match & Add/Minus/Replace below before saving.`,
+          msg: `Fast scan complete: ${doneCount}/${items.length} photo(s) in ${totalElapsedSec}s -> ${existingRows.length} entries ready${stoppedMsg}. Confirm account match & Add/Minus/Replace below before saving.`,
         });
       }
     } catch (err) {
@@ -1054,25 +1066,25 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     if (files.length === 0) return;
 
     setScanning(true);
-    setScanProgress(`Compressing ${files.length} photo(s) for fast AI scan...`);
+    setScanProgress(`Resizing & compressing ${files.length} photo(s) for fast AI scan...`);
     try {
-      const prepared: Array<{ label: string; dataUrl: string; base64: string; mimeType: string }> = [];
-      for (let i = 0; i < files.length; i++) {
-        const f = files[i];
-        const rawDataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error(`Photo "${f.name}" पढ़ी नहीं जा सकी`));
-          reader.readAsDataURL(f);
-        });
-        const compressed = await compressImageDataUrl(rawDataUrl, 1440, 0.75);
-        prepared.push({
-          label: f.name || `Photo ${i + 1}`,
-          dataUrl: compressed.dataUrl,
-          base64: compressed.base64,
-          mimeType: compressed.mimeType,
-        });
-      }
+      const prepared = await Promise.all(
+        files.map(async (f, i) => {
+          const rawDataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error(`Photo "${f.name}" पढ़ी नहीं जा सकी`));
+            reader.readAsDataURL(f);
+          });
+          const compressed = await compressImageDataUrl(rawDataUrl, 1500, 0.78);
+          return {
+            label: f.name || `Photo ${i + 1}`,
+            dataUrl: compressed.dataUrl,
+            base64: compressed.base64,
+            mimeType: compressed.mimeType,
+          };
+        })
+      );
       await scanImagePayloads(prepared, rows.length > 0);
     } catch (err) {
       setScanning(false);
@@ -1271,6 +1283,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       if (q) {
         const match =
           r.particulars.toLowerCase().includes(q) ||
+          (r.rawText || '').toLowerCase().includes(q) ||
           (r.partyName || '').toLowerCase().includes(q) ||
           r.date.includes(q) ||
           String(r.debit).includes(q) ||
@@ -2931,6 +2944,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           }}
                           className="w-full min-w-[180px] rounded border border-slate-200 px-2 py-1"
                         />
+                        {r.rawText && r.rawText !== r.particulars && (
+                          <div className="mt-0.5 text-[10px] text-slate-500 truncate max-w-[260px]" title={r.rawText}>
+                            Raw: {r.rawText}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-right font-mono">
                         <input

@@ -19,10 +19,7 @@ const supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const PRIMARY_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite',
+  'gemini-2.0-flash',
   'gemini-flash-latest',
 ];
 const discoveredModelsByKeyPrefix = new Map<string, { ts: number; models: string[] }>();
@@ -129,10 +126,8 @@ async function discoverModels(apiKey: string): Promise<string[]> {
         const score = (n: string) =>
           (n.includes('2.5-flash') && !n.includes('lite') ? 120 : 0) +
           (n.includes('2.5-flash-lite') ? 115 : 0) +
-          (n.includes('3.5-flash') ? 105 : 0) +
-          (n.includes('4-hydrogen') ? 100 : 0) +
+          (n.includes('2.0-flash') ? 105 : 0) +
           (n.includes('flash-latest') ? 95 : 0) +
-          (n.includes('3.1-flash-lite') ? 90 : 0) +
           (n.includes('flash') ? 60 : 0) -
           (n.includes('thinking') || n.includes('exp') ? 25 : 0);
         return score(b) - score(a);
@@ -145,7 +140,7 @@ async function discoverModels(apiKey: string): Promise<string[]> {
       // try next version
     }
   }
-  return ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
+  return ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-flash-latest'];
 }
 
 class GeminiFallbackError extends Error {
@@ -164,6 +159,7 @@ async function callGeminiWithFallback(
     systemInstruction: string;
     parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>;
     jsonMode?: boolean;
+    fastOcr?: boolean;
   }
 ): Promise<{ text: string; modelUsed: string }> {
   const cleanKey = sanitizeServerKey(apiKey);
@@ -179,26 +175,48 @@ async function callGeminiWithFallback(
   const triedModels: string[] = [];
   let lastStatus = 500;
   let lastMsg = 'No Gemini model succeeded';
+  const perModelTimeoutMs = options.fastOcr ? 15000 : 20000;
 
   const tryList = async (models: string[]): Promise<{ text: string; modelUsed: string } | null> => {
     for (const model of models) {
       if (triedModels.includes(model)) continue;
       triedModels.push(model);
+      const useZeroThinking = Boolean(options.fastOcr && model.includes('2.5'));
       try {
-        const generatePromise = ai.models.generateContent({
-          model,
-          contents: { parts: options.parts },
-          config: {
-            systemInstruction: options.systemInstruction,
-            ...(options.jsonMode ? { responseMimeType: 'application/json' } : {}),
-          },
-        });
-        const response = await Promise.race([
-          generatePromise,
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`504 Model ${model} timed out after 20s`)), 20000)
-          ),
-        ]);
+        const runCall = (withZeroThinking: boolean) =>
+          ai.models.generateContent({
+            model,
+            contents: { parts: options.parts },
+            config: {
+              systemInstruction: options.systemInstruction,
+              ...(options.fastOcr ? { temperature: 0.1 } : {}),
+              ...(options.jsonMode ? { responseMimeType: 'application/json' } : {}),
+              ...(withZeroThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            },
+          });
+
+        const raceTimeout = (p: ReturnType<typeof runCall>) =>
+          Promise.race([
+            p,
+            new Promise<never>((_, reject) =>
+              setTimeout(
+                () => reject(new Error(`504 Model ${model} timed out after ${Math.round(perModelTimeoutMs / 1000)}s`)),
+                perModelTimeoutMs
+              )
+            ),
+          ]);
+
+        let response;
+        try {
+          response = await raceTimeout(runCall(useZeroThinking));
+        } catch (innerErr) {
+          const parsedInner = parseServerGeminiErr(innerErr);
+          if (useZeroThinking && parsedInner.status === 400 && parsedInner.message.toLowerCase().includes('thinking')) {
+            response = await raceTimeout(runCall(false));
+          } else {
+            throw innerErr;
+          }
+        }
         return { text: response.text || '', modelUsed: model };
       } catch (err: unknown) {
         const parsed = parseServerGeminiErr(err);
@@ -212,7 +230,7 @@ async function callGeminiWithFallback(
           );
         }
         if (isFallbackWorthyError(err)) {
-          await new Promise((r) => setTimeout(r, 200));
+          await new Promise((r) => setTimeout(r, 80));
           continue;
         }
         throw new GeminiFallbackError(
@@ -229,7 +247,7 @@ async function callGeminiWithFallback(
   if (primaryRes) return primaryRes;
 
   const discovered = await discoverModels(cleanKey);
-  const remaining = discovered.filter((m) => !triedModels.includes(m)).slice(0, 5);
+  const remaining = discovered.filter((m) => !triedModels.includes(m)).slice(0, 3);
   if (remaining.length > 0) {
     const discRes = await tryList(remaining);
     if (discRes) return discRes;
@@ -634,40 +652,41 @@ async function startServer() {
       let sys = systemPrompt;
       if (!sys) {
         if (task === 'scanner_page' || task === 'khatabook') {
-          sys = `You are a precision Indian Hindi (Devanagari) + English/Hinglish Khatabook (single & multi-customer PDF), OkCredit, Vyapar, Bank Statement, and Hand-written Rojmel / Daily Register / Balance Sheet OCR extractor.
+          sys = `You are a high-speed, precision Indian Hindi (Devanagari), Gujarati (ગુજરાતી), and English/Hinglish Khatabook, OkCredit, Vyapar, Bank Statement, and Traditional Hindu Bahi-Khata / Handwritten Rojmel Register OCR extractor.
 Existing Shop Accounts (for reference only — keep extracted party/account names faithful to the document):
 ${accList || '(none)'}
 
-CRITICAL RULES:
-1. BILINGUAL HINDI + ENGLISH EXTRACTION + MANDATORY PARTY NAME:
-   - Read handwritten or printed Hindi (Devanagari e.g. "माया विश्वकर्मा", "माया", "सूरज", "गल्ला", "नकद", "उधारी") AND English/Hinglish accurately.
-   - ALWAYS check the top/header/title/customer-phone block for the customer or account name and put it in "accountHint". Never leave "accountHint" or "partyName" empty if any party/customer/account name is visible anywhere on the page header or row text!
-   - Keep each item/customer name faithful in "partyName" / "accountHint".
-2. HANDWRITTEN REGISTER / PORTAL / CARD / CASH LINE SPLITTING (CRITICAL):
+CRITICAL HANDWRITING, MULTILINGUAL & BAHI-KHATA SPATIAL RULES:
+1. MIXED HINDI + GUJARATI + ENGLISH HANDWRITING & DIGITS:
+   - Read rough, messy, cursive, or mixed handwriting in Hindi (Devanagari e.g. "रमेश भाई", "माया विश्वकर्मा", "सूरज", "गल्ला", "नकद", "उधारी"), Gujarati (ગુજરાતી e.g. "મહેશભાઈ", "સુરેશ", "રોકડ", "ઉધાર", "જમા", "બાકી", "ખાતે"), and English/Hinglish accurately.
+   - Read handwritten Devanagari digits (० १ २ ३ ४ ५ ६ ७ ८ ९), Gujarati digits (૦ ૧ ૨ ૩ ૪ ૫ ૬ ૭ ૮ ૯), and messy handwritten English digits (0-9) carefully, handling Indian commas and "/-" suffixes.
+   - ALWAYS normalize numeric fields ("debit", "credit", "balance", "openingBalance", "closingBalance") to clean ASCII numbers (no symbols), AND preserve the verbatim original handwritten line text in "rawText" so nothing handwritten is ever lost!
+2. TRADITIONAL INDIAN / HINDU BAHI-KHATA SPATIAL PARSING (SIDE NAME + FRONT / BELOW AMOUNT):
+   - Many handwritten registers & Bahi-Khata pages write a Khatedar / Party / Account name on the SIDE (left margin or row heading) with the amount written EITHER:
+     (a) Right in FRONT of the name on the same line, OR
+     (b) Directly BELOW the name on subsequent indented/stacked lines under that khatedar block!
+   - When multiple amounts/entries appear directly below a Khatedar / Party name before the next Khatedar begins, REPEAT that Khatedar name in EVERY row's "partyName" below it!
+   - Pair EVERY extracted amount with its matching "partyName" (check side/left text, same-row text, nearest above khatedar heading, or page top/header "accountHint"). NEVER leave "partyName" empty if any party/khatedar/header name is visible!
+3. HANDWRITTEN REGISTER / PORTAL / CARD / CASH LINE SPLITTING:
    - Extract EVERY individual account, portal, bank, cash line, or credit card sub-item as its OWN separate row with its OWN "partyName":
-     * Cash / Galla lines ("Cash", "Cash Galla", "गल्ला", "नकद") -> partyName: "Cash Galla" (or exact label).
+     * Cash / Galla ("Cash", "Cash Galla", "गल्ला", "नकद", "રોકડ") -> partyName: "Cash Galla" (or exact label).
      * Banks / FD ("SBI", "AU Bank", "BOB", "FD") -> separate row per bank.
-     * Portals SEPARATELY ("Airtel", "DigiPay", "A2Z", "CMS E-Stamp", "Digikhata", "PayPoint", "e-Mitra", "Spice Money", "Fino") -> NEVER merge different portals into one combined row!
-     * Credit Cards SEPARATELY ("HDFC Card", "Axis Card", "SBI Card", "BharatPe") -> NEVER merge distinct credit card lines together! Put Credit Card / Loan / Dena amounts in "credit" (and "balanceSide": "Cr"), or in "debit" if it is a repayment.
+     * Portals SEPARATELY ("Airtel", "DigiPay", "A2Z", "CMS E-Stamp", "Digikhata", "PayPoint", "e-Mitra", "Spice Money", "Fino") -> NEVER merge different portals!
+     * Credit Cards SEPARATELY ("HDFC Card", "Axis Card", "SBI Card", "BharatPe") -> NEVER merge distinct cards! Put Credit Card / Loan / Dena amounts in "credit" ("balanceSide": "Cr"), or "debit" if repayment.
      * Udhaar / Customers / Loans -> separate row per customer/party.
-   - INLINE BREAKDOWNS & CALCULATIONS:
-     * If a handwritten line shows inline breakdowns like "Airtel 14,500 (+2,000 +500)" or "Cash 45,000 (-3,000 kharch)" or "HDFC 18,000 (+1,200)":
-       preserve the full arithmetic breakdown in "particulars" (e.g. "Airtel 14,500 (+2,000 +500)") AND output the final/net line amount cleanly!
-3. SINGLE vs MULTI-PARTY IDENTIFICATION:
-   - If the entire page/statement belongs to ONE customer/party (e.g. "Suraj", "सूरज", "Maya Vishvkarma"), set "reportType": "single_customer", "accountHint" to that exact party name, and put that same party name in each row's "partyName".
-   - If the page lists MULTIPLE customers/parties OR multiple shop accounts/portals/cards on a handwritten Rojmel/register page, set "reportType": "rojmel" (or "multi_customer") and put each row's exact account/portal/party name in "partyName" (and any per-party header opening/closing in "partySummaries").
-   - If it is a Bank Passbook/Statement (SBI, HDFC, Axis, etc.), set "reportType": "bank_statement" and "accountHint" to the bank/account name.
-4. STRICT COLUMN ALIGNMENT (ZERO COLUMN SHIFT):
-   - In Khatabook / Rojmel: "You Gave" / "Diya" / "दिया" / "नाम" / "खर्च" / "Debit" / Asset balance => "debit" (set "credit": 0).
-   - "You Got" / "Mila" / "Jama" / "मिला" / "जमा" / "आया" / "Credit" / Liability / Credit Card / Dena => "credit" (set "debit": 0).
-   - In Bank Statement: "Withdrawal / Dr" => "debit", "Deposit / Cr" => "credit".
-   - For balance sides: "You will get" / "Lena" / "लेना" / "बाकी" / "Dr" => "Dr"; "You will give" / "Dena" / "देना" / "Cr" => "Cr".
-5. STRICT NOISE FILTERING:
-   - NEVER include non-transaction summary lines inside "rows": skip "Opening Balance", "Closing Balance", "Page Total", "Subtotal", "Sub Total", "Grand Total", "Total", "कुल योग", "योग", "पिछला बाकी", "अंतिम शेष", "Balance B/F", "Balance C/F", "Brought Forward", "Carried Forward", "T&C Apply", or "Statement Summary".
-   - Put statement/page Opening Balance into "openingBalance" + "openingBalanceSide", and statement Net/Closing Balance into "closingBalance" + "closingBalanceSide".
-6. OPENING BALANCE DATE PROTECTION:
-   - If a real transaction shares the SAME date as the Opening Balance line, KEEP that real transaction row and only skip the Opening Balance summary line itself.
-7. Preserve exact numeric amounts without altering digits.
+   - INLINE BREAKDOWNS: Preserve inline arithmetic breakdowns like "Airtel 14,500 (+2,000 +500)" in "particulars" and output the net final amount cleanly.
+4. SINGLE vs MULTI-PARTY IDENTIFICATION:
+   - If the entire page belongs to ONE customer/party, set "reportType": "single_customer", "accountHint" to that party name, and copy it into each row's "partyName".
+   - If the page lists MULTIPLE customers/khatedars OR multiple shop accounts/portals/cards, set "reportType": "rojmel" (or "multi_customer") and put each row's exact khatedar/account name in "partyName" (and per-party totals in "partySummaries").
+   - If Bank Passbook/Statement, set "reportType": "bank_statement" and "accountHint" to the bank name.
+5. STRICT COLUMN ALIGNMENT (HINDI + GUJARATI + ENGLISH):
+   - "You Gave" / "Diya" / "दिया" / "उधार" / "नाम" / "नामे" / "लेना" / "बाकी" / "खर्च" / "ઉધાર" / "આપ્યા" / "નામે" / "ખર્ચ" / "Debit" / Asset balance => "debit" ("credit": 0).
+   - "You Got" / "Mila" / "Liya" / "Jama" / "मिला" / "लिया" / "जमा" / "आया" / "देना" / "આવ્યા" / "જમા" / "મેળવ્યા" / "Credit" / Liability / Credit Card => "credit" ("debit": 0).
+   - Bank Statement: "Withdrawal / Dr" => "debit", "Deposit / Cr" => "credit".
+   - Balance side: "You will get" / "Lena" / "लेना" / "बाकी" / "લેવાના" / "Dr" => "Dr"; "You will give" / "Dena" / "देना" / "આપવાના" / "Cr" => "Cr".
+6. STRICT NOISE FILTERING:
+   - Skip non-transaction summary lines from "rows": "Opening Balance", "Closing Balance", "Page Total", "Subtotal", "Grand Total", "Total", "कुल योग", "योग", "કુલ સરવાળો", "સરવાળો", "पिछला बाकी", "अंतिम शेष", "Balance B/F", "Balance C/F", "T&C Apply". Put Opening/Closing into "openingBalance"/"closingBalance".
+   - If a real transaction shares the SAME date as Opening Balance, KEEP that real transaction row.
 
 Return valid JSON only:
 {
@@ -689,8 +708,9 @@ Return valid JSON only:
   "rows": [
     {
       "date": "YYYY-MM-DD",
-      "partyName": "string or empty",
-      "particulars": "string",
+      "partyName": "string",
+      "particulars": "clean summary in Hindi/Gujarati/English",
+      "rawText": "verbatim original handwritten/printed line text",
       "debit": number,
       "credit": number,
       "balance": number or null,
@@ -753,6 +773,7 @@ Return valid JSON only:
         systemInstruction: sys,
         parts,
         jsonMode: true,
+        fastOcr: true,
       });
 
       const cleaned = result.text.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
