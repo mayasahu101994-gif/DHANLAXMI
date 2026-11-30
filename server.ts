@@ -160,6 +160,7 @@ async function callGeminiWithFallback(
     parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>;
     jsonMode?: boolean;
     fastOcr?: boolean;
+    timeoutMs?: number;
   }
 ): Promise<{ text: string; modelUsed: string }> {
   const cleanKey = sanitizeServerKey(apiKey);
@@ -175,7 +176,11 @@ async function callGeminiWithFallback(
   const triedModels: string[] = [];
   let lastStatus = 500;
   let lastMsg = 'No Gemini model succeeded';
-  const perModelTimeoutMs = options.fastOcr ? 15000 : 20000;
+  const perModelTimeoutMs = options.timeoutMs
+    ? Math.max(15000, Math.min(85000, Math.round(options.timeoutMs * 0.72)))
+    : options.fastOcr
+    ? 50000
+    : 25000;
 
   const tryList = async (models: string[]): Promise<{ text: string; modelUsed: string } | null> => {
     for (const model of models) {
@@ -189,7 +194,7 @@ async function callGeminiWithFallback(
             contents: { parts: options.parts },
             config: {
               systemInstruction: options.systemInstruction,
-              ...(options.fastOcr ? { temperature: 0.1 } : {}),
+              ...(options.fastOcr ? { temperature: 0.1, maxOutputTokens: 8192 } : {}),
               ...(options.jsonMode ? { responseMimeType: 'application/json' } : {}),
               ...(withZeroThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
             },
@@ -295,6 +300,76 @@ async function callGeminiWithFallback(
     lastStatus,
     triedModels
   );
+}
+
+function parseJsonWithRecovery(rawText: string): unknown {
+  const cleaned = rawText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+      } catch {
+        // Attempt recovery of truncated rows array on huge dense pages
+      }
+    }
+    const rowsKeyIdx = cleaned.indexOf('"rows"');
+    if (rowsKeyIdx !== -1) {
+      const bracketIdx = cleaned.indexOf('[', rowsKeyIdx);
+      if (bracketIdx !== -1) {
+        const prefix = cleaned.slice(Math.max(0, firstBrace), bracketIdx);
+        const hintMatch = prefix.match(/"accountHint"\s*:\s*"([^"]*)"/);
+        const repMatch = prefix.match(/"reportType"\s*:\s*"([^"]*)"/);
+        const body = cleaned.slice(bracketIdx + 1);
+        const recoveredRows: unknown[] = [];
+        let depth = 0;
+        let inStr = false;
+        let escaped = false;
+        let objStart = -1;
+        for (let i = 0; i < body.length; i++) {
+          const ch = body[i];
+          if (escaped) {
+            escaped = false;
+            continue;
+          }
+          if (ch === '\\' && inStr) {
+            escaped = true;
+            continue;
+          }
+          if (ch === '"') {
+            inStr = !inStr;
+            continue;
+          }
+          if (inStr) continue;
+          if (ch === '{') {
+            if (depth === 0) objStart = i;
+            depth++;
+          } else if (ch === '}') {
+            depth--;
+            if (depth === 0 && objStart !== -1) {
+              try {
+                recoveredRows.push(JSON.parse(body.slice(objStart, i + 1)));
+              } catch {
+                // skip malformed object
+              }
+              objStart = -1;
+            }
+          }
+        }
+        if (recoveredRows.length > 0) {
+          return {
+            accountHint: hintMatch?.[1] || '',
+            reportType: repMatch?.[1] || 'multi_customer',
+            rows: recoveredRows,
+          };
+        }
+      }
+    }
+    throw new Error('Gemini returned malformed JSON. Splitting or retrying page may resolve this.');
+  }
 }
 
 function extractUtrFromText(text: string): string | null {
@@ -643,6 +718,7 @@ async function startServer() {
         audioMimeType,
         accountsContext = [],
         systemPrompt,
+        timeoutMs,
       } = req.body || {};
 
       const accList = (accountsContext as Array<{ id: string; name: string; category: string }>)
@@ -684,13 +760,14 @@ CRITICAL HANDWRITING, MULTILINGUAL & BAHI-KHATA SPATIAL RULES:
    - "You Got" / "Mila" / "Liya" / "Jama" / "मिला" / "लिया" / "जमा" / "आया" / "देना" / "આવ્યા" / "જમા" / "મેળવ્યા" / "Credit" / Liability / Credit Card => "credit" ("debit": 0).
    - Bank Statement: "Withdrawal / Dr" => "debit", "Deposit / Cr" => "credit".
    - Balance side: "You will get" / "Lena" / "लेना" / "बाकी" / "લેવાના" / "Dr" => "Dr"; "You will give" / "Dena" / "देना" / "આપવાના" / "Cr" => "Cr".
-6. STRICT NOISE FILTERING:
+6. CONCISE FAST OUTPUT & STRICT NOISE FILTERING:
+   - Keep JSON compact & fast: short 2–6 word "particulars", omit "rawText" when identical to "particulars" (use short handwritten snippet only if messy Hindi/Gujarati differs), omit empty "utr", omit "balance"/"balanceSide" if not printed.
    - Skip non-transaction summary lines from "rows": "Opening Balance", "Closing Balance", "Page Total", "Subtotal", "Grand Total", "Total", "कुल योग", "योग", "કુલ સરવાળો", "સરવાળો", "पिछला बाकी", "अंतिम शेष", "Balance B/F", "Balance C/F", "T&C Apply". Put Opening/Closing into "openingBalance"/"closingBalance".
    - If a real transaction shares the SAME date as Opening Balance, KEEP that real transaction row.
 
 Return valid JSON only:
 {
-  "accountHint": "string or empty",
+  "accountHint": "string",
   "reportType": "single_customer" | "multi_customer" | "bank_statement" | "rojmel",
   "openingBalance": number or null,
   "openingBalanceSide": "Dr" | "Cr" | null,
@@ -709,13 +786,13 @@ Return valid JSON only:
     {
       "date": "YYYY-MM-DD",
       "partyName": "string",
-      "particulars": "clean summary in Hindi/Gujarati/English",
-      "rawText": "verbatim original handwritten/printed line text",
+      "particulars": "concise summary",
+      "rawText": "optional short verbatim snippet if messy/Gujarati/Hindi",
       "debit": number,
       "credit": number,
       "balance": number or null,
       "balanceSide": "Dr" | "Cr" | null,
-      "utr": "12-digit UTR if present else empty string"
+      "utr": "12-digit UTR only if present"
     }
   ]
 }`;
@@ -774,21 +851,10 @@ Return valid JSON only:
         parts,
         jsonMode: true,
         fastOcr: true,
+        timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : undefined,
       });
 
-      const cleaned = result.text.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(cleaned);
-      } catch {
-        const firstBrace = cleaned.indexOf('{');
-        const lastBrace = cleaned.lastIndexOf('}');
-        if (firstBrace !== -1 && lastBrace > firstBrace) {
-          parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
-        } else {
-          throw new Error('Gemini returned malformed JSON. Retrying page may resolve this.');
-        }
-      }
+      const parsed = parseJsonWithRecovery(result.text);
       res.json({ data: parsed, rawText: result.text, modelUsed: result.modelUsed });
     } catch (err: unknown) {
       if (err instanceof GeminiFallbackError) {

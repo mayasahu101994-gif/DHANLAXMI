@@ -53,6 +53,7 @@ import {
   findAccountMatchCandidates,
   formatSignedDr,
   isNoiseSummaryRow,
+  mergeBandPayloads,
   normalizeBahiKhataRows,
   normalizeDateStr,
   normalizePartyKey,
@@ -88,23 +89,27 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 
 async function compressImageDataUrl(
   dataUrl: string,
-  maxDim = 1500,
-  quality = 0.78
-): Promise<{ dataUrl: string; base64: string; mimeType: string }> {
+  maxDim = 1360,
+  quality = 0.72
+): Promise<{ dataUrl: string; base64: string; mimeType: string; width: number; height: number }> {
   if (typeof window === 'undefined' || !dataUrl.startsWith('data:image/')) {
     return {
       dataUrl,
       base64: dataUrl.split(',')[1] || '',
       mimeType: 'image/jpeg',
+      width: 0,
+      height: 0,
     };
   }
   const fallback = {
     dataUrl,
     base64: dataUrl.split(',')[1] || '',
     mimeType: 'image/jpeg',
+    width: 0,
+    height: 0,
   };
   return withTimeout(
-    new Promise<{ dataUrl: string; base64: string; mimeType: string }>((resolve) => {
+    new Promise<{ dataUrl: string; base64: string; mimeType: string; width: number; height: number }>((resolve) => {
       const img = new Image();
       img.onload = () => {
         try {
@@ -122,6 +127,8 @@ async function compressImageDataUrl(
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const outW = canvas.width;
+          const outH = canvas.height;
           const compressedUrl = canvas.toDataURL('image/jpeg', quality);
           canvas.width = 0;
           canvas.height = 0;
@@ -129,6 +136,8 @@ async function compressImageDataUrl(
             dataUrl: compressedUrl,
             base64: compressedUrl.split(',')[1] || '',
             mimeType: 'image/jpeg',
+            width: outW,
+            height: outH,
           });
         } catch {
           resolve(fallback);
@@ -140,6 +149,79 @@ async function compressImageDataUrl(
     10000,
     'Image compression'
   ).catch(() => fallback);
+}
+
+interface HorizontalImageBand {
+  bandIndex: number;
+  totalBands: number;
+  label: string;
+  base64: string;
+  mimeType: string;
+}
+
+async function cropImageIntoHorizontalBands(
+  dataUrl: string,
+  bandCount: 2 | 3 = 2,
+  maxDim = 1360,
+  quality = 0.72
+): Promise<HorizontalImageBand[]> {
+  if (typeof window === 'undefined' || !dataUrl.startsWith('data:image/')) {
+    return [];
+  }
+  return withTimeout(
+    new Promise<HorizontalImageBand[]>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const natW = img.naturalWidth || img.width || 1200;
+          const natH = img.naturalHeight || img.height || 1600;
+          const sliceSpecs: Array<{ label: string; y0: number; y1: number }> =
+            bandCount === 3
+              ? [
+                  { label: 'Top Section', y0: 0, y1: 0.39 },
+                  { label: 'Middle Section', y0: 0.31, y1: 0.7 },
+                  { label: 'Bottom Section', y0: 0.62, y1: 1.0 },
+                ]
+              : [
+                  { label: 'Top Half', y0: 0, y1: 0.56 },
+                  { label: 'Bottom Half', y0: 0.44, y1: 1.0 },
+                ];
+
+          const bands: HorizontalImageBand[] = sliceSpecs.map((spec, idx) => {
+            const sy = Math.max(0, Math.floor(natH * spec.y0));
+            const sh = Math.max(1, Math.min(natH - sy, Math.ceil(natH * (spec.y1 - spec.y0))));
+            const scale = Math.min(1, maxDim / Math.max(1, natW, sh));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(natW * scale));
+            canvas.height = Math.max(1, Math.round(sh * scale));
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(img, 0, sy, natW, sh, 0, 0, canvas.width, canvas.height);
+            }
+            const bandUrl = canvas.toDataURL('image/jpeg', quality);
+            canvas.width = 0;
+            canvas.height = 0;
+            return {
+              bandIndex: idx + 1,
+              totalBands: sliceSpecs.length,
+              label: spec.label,
+              base64: bandUrl.split(',')[1] || '',
+              mimeType: 'image/jpeg',
+            };
+          });
+          resolve(bands.filter((b) => Boolean(b.base64)));
+        } catch {
+          resolve([]);
+        }
+      };
+      img.onerror = () => resolve([]);
+      img.src = dataUrl;
+    }),
+    10000,
+    'Image band split'
+  ).catch(() => []);
 }
 
 async function openPdfSafely(arrayBuffer: ArrayBuffer) {
@@ -238,11 +320,13 @@ interface CapturedCameraImage {
   id: string;
   dataUrl: string;
   base64: string;
+  width?: number;
+  height?: number;
 }
 
 type GroupOverrideMap = Record<string, GroupManualOverride>;
 
-const PDF_BATCH_SIZE = 3;
+const PDF_BATCH_SIZE = 2;
 const MAX_THUMBNAILS_IN_MEMORY = 24;
 const TABLE_PAGE_SIZE = 50;
 
@@ -392,14 +476,16 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     const video = videoRef.current;
     if (!video || !video.videoWidth) return;
     const canvas = document.createElement('canvas');
-    const maxDim = 1500;
+    const maxDim = 1360;
     const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
     canvas.width = Math.round(video.videoWidth * scale);
     canvas.height = Math.round(video.videoHeight * scale);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+    const outW = canvas.width;
+    const outH = canvas.height;
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
     canvas.width = 0;
     canvas.height = 0;
     setCameraPhotos((prev) => [
@@ -408,6 +494,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         id: `cam_${Date.now()}_${prev.length}`,
         dataUrl,
         base64: dataUrl.split(',')[1] || '',
+        width: outW,
+        height: outH,
       },
     ]);
   };
@@ -435,9 +523,159 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     pageNumber: number;
     base64: string;
     mimeType: string;
+    dataUrl?: string;
+    width?: number;
+    height?: number;
     contextHint: string;
     signal?: AbortSignal;
-  }): Promise<PageExtractPayload> => {
+    onStatus?: (msg: string) => void;
+  }): Promise<{ payload: PageExtractPayload; partialNote?: string }> => {
+    const isNonRetryableError = (err: unknown): boolean => {
+      if (cancelScanRef.current || params.signal?.aborted) return true;
+      if (err instanceof Error && err.name === 'AbortError') return true;
+      const msg = err instanceof Error ? err.message : String(err || '');
+      return (
+        msg.includes('API Key') ||
+        msg.includes('सेट नहीं') ||
+        msg.includes('(400)') ||
+        msg.includes('(401)') ||
+        msg.includes('(403)') ||
+        msg.includes('(404)') ||
+        msg.includes('HTTP 400') ||
+        msg.includes('HTTP 401') ||
+        msg.includes('HTTP 403') ||
+        msg.includes('HTTP 404')
+      );
+    };
+
+    const isTimeoutOrTruncated = (err: unknown): boolean => {
+      const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+      return (
+        msg.includes('timed out') ||
+        msg.includes('timeout') ||
+        msg.includes('json') ||
+        msg.includes('empty response') ||
+        msg.includes('unexpected end')
+      );
+    };
+
+    const callOnce = async (
+      base64: string,
+      mimeType: string,
+      promptText: string,
+      timeoutMs: number
+    ): Promise<PageExtractPayload> => {
+      if (cancelScanRef.current || params.signal?.aborted) {
+        const stopErr = new Error('Scan stopped by user');
+        stopErr.name = 'AbortError';
+        throw stopErr;
+      }
+      const res = await callGeminiExtract<PageExtractPayload>({
+        task: scannerMode === 'khatabook' ? 'khatabook' : 'scanner_page',
+        imageBase64: base64,
+        mimeType,
+        accountsContext: accounts.map((a) => ({ id: a.id, name: a.name, category: a.category })),
+        text: promptText,
+        signal: params.signal,
+        timeoutMs,
+      });
+      return res.data || {};
+    };
+
+    const runSplitBandScan = async (
+      bandCount: 2 | 3,
+      reasonLabel: string
+    ): Promise<{ payload: PageExtractPayload; partialNote?: string }> => {
+      if (!params.dataUrl) {
+        throw new Error(`Page ${params.pageNumber} could not be split for recovery`);
+      }
+      params.onStatus?.(
+        `Page ${params.pageNumber}: ${reasonLabel} — splitting into ${bandCount} halves for fast scan...`
+      );
+      const bands = await cropImageIntoHorizontalBands(params.dataUrl, bandCount, 1360, 0.72);
+      if (bands.length === 0) {
+        throw new Error(`Page ${params.pageNumber} band crop failed`);
+      }
+
+      const okPayloads: PageExtractPayload[] = [];
+      let carriedParty = '';
+      let carriedHint = '';
+      const failedBandLabels: string[] = [];
+
+      for (const band of bands) {
+        if (cancelScanRef.current || params.signal?.aborted) {
+          if (okPayloads.length > 0) {
+            return {
+              payload: mergeBandPayloads(okPayloads),
+              partialNote: `Page ${params.pageNumber}: kept ${okPayloads.length}/${bands.length} scanned section(s) before pause`,
+            };
+          }
+          const stopErr = new Error('Scan stopped by user');
+          stopErr.name = 'AbortError';
+          throw stopErr;
+        }
+
+        params.onStatus?.(
+          `Page ${params.pageNumber}: Scanning ${band.label} (${band.bandIndex}/${band.totalBands})...`
+        );
+
+        const carryContext = carriedParty
+          ? ` Previous band trailing Khatedar/party was "${carriedParty}"${carriedHint && carriedHint !== carriedParty ? ` (page header "${carriedHint}")` : ''}; assign top unlabelled rows of this band to "${carriedParty}" if they continue the same Khata.`
+          : '';
+
+        const bandPrompt = `Fast Concise OCR Page ${params.pageNumber} (${band.label} ${band.bandIndex}/${band.totalBands}, mixed Hindi/Gujarati/English handwriting & digits ०-९/૦-૯). ${params.contextHint}${carryContext} Keep JSON concise (short 2-6 word particulars, omit empty utr). Pair side/top Khatedar names with amounts cleanly.`;
+
+        try {
+          const bandPayload = await callOnce(band.base64, band.mimeType, bandPrompt, 65000);
+          okPayloads.push(bandPayload);
+          const hint = cleanPartyName(bandPayload.accountHint);
+          if (hint && !carriedHint) carriedHint = hint;
+          if (Array.isArray(bandPayload.rows) && bandPayload.rows.length > 0) {
+            for (let i = bandPayload.rows.length - 1; i >= 0; i--) {
+              const p = cleanPartyName(bandPayload.rows[i]?.partyName);
+              if (p) {
+                carriedParty = p;
+                break;
+              }
+            }
+          }
+          if (!carriedParty && hint) carriedParty = hint;
+        } catch (bandErr) {
+          if (isNonRetryableError(bandErr) && !(bandErr instanceof Error && bandErr.name === 'AbortError')) {
+            if (okPayloads.length === 0) throw bandErr;
+          }
+          failedBandLabels.push(band.label);
+          if (okPayloads.length === 0 && band.bandIndex === 1) {
+            // If even Top Half fails immediately, abort split unless user wants remaining half
+            if (isNonRetryableError(bandErr)) throw bandErr;
+          }
+        }
+      }
+
+      if (okPayloads.length === 0) {
+        throw new Error(`Page ${params.pageNumber} split scan failed across all sections`);
+      }
+
+      const merged = mergeBandPayloads(okPayloads);
+      const partialNote =
+        failedBandLabels.length > 0
+          ? `Page ${params.pageNumber}: extracted ${merged.rows?.length || 0} entries from ${okPayloads.length}/${bands.length} sections (${failedBandLabels.join(', ')} timed out — earlier entries kept)`
+          : `Page ${params.pageNumber}: scanned in ${bands.length} sections (${merged.rows?.length || 0} entries merged)`;
+
+      return { payload: merged, partialNote };
+    };
+
+    const aspectRatio =
+      params.width && params.height && params.width > 0 ? params.height / params.width : 0;
+
+    // Proactively split very tall/dense bahi-khata sheets into overlapping horizontal bands
+    if (params.dataUrl && aspectRatio >= 1.65) {
+      const bandCount: 2 | 3 = aspectRatio >= 2.25 ? 3 : 2;
+      return runSplitBandScan(bandCount, 'Dense/tall ledger page');
+    }
+
+    const basePrompt = `Fast Concise OCR Page ${params.pageNumber} (mixed Hindi Devanagari, Gujarati, English handwriting & digits ०-९ / ૦-૯). ${params.contextHint} Keep JSON concise (short 2-6 word particulars, optional rawText, omit empty utr). Pair side/top Khatedar names with amounts in front or below and normalize numeric Debit/Credit/Balance.`;
+
     let lastErr: unknown = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (cancelScanRef.current || params.signal?.aborted) {
@@ -447,39 +685,18 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       }
       const attemptStarted = Date.now();
       try {
-        const res = await callGeminiExtract<PageExtractPayload>({
-          task: scannerMode === 'khatabook' ? 'khatabook' : 'scanner_page',
-          imageBase64: params.base64,
-          mimeType: params.mimeType,
-          accountsContext: accounts.map((a) => ({ id: a.id, name: a.name, category: a.category })),
-          text: `Fast OCR Page ${params.pageNumber} (mixed Hindi Devanagari, Gujarati, English handwriting & digits ०-९ / ૦-૯). ${params.contextHint} Pair side/top Khatedar names with amounts in front or directly below. Keep rawText verbatim and normalize numeric Debit/Credit/Balance with zero column shift.`,
-          signal: params.signal,
-          timeoutMs: 24000,
-        });
-        return res.data || {};
+        const fullTimeout = params.dataUrl ? 42000 : 70000;
+        const payload = await callOnce(params.base64, params.mimeType, basePrompt, fullTimeout);
+        return { payload };
       } catch (err) {
         lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err || '');
         const elapsedMs = Date.now() - attemptStarted;
-        // Never waste time retrying if user stopped, already timed out (>15s), or API key/400/401/403/404 already failed across fallbacks
-        if (
-          cancelScanRef.current ||
-          params.signal?.aborted ||
-          (err instanceof Error && err.name === 'AbortError') ||
-          elapsedMs > 15000 ||
-          msg.includes('timed out') ||
-          msg.includes('API Key') ||
-          msg.includes('सेट नहीं') ||
-          msg.includes('(400)') ||
-          msg.includes('(401)') ||
-          msg.includes('(403)') ||
-          msg.includes('(404)') ||
-          msg.includes('HTTP 400') ||
-          msg.includes('HTTP 401') ||
-          msg.includes('HTTP 403') ||
-          msg.includes('HTTP 404')
-        ) {
+        if (isNonRetryableError(err)) {
           throw err;
+        }
+        // If full-page scan timed out or truncated on a dense page, immediately split into Top & Bottom halves instead of retrying full-page
+        if (params.dataUrl && (isTimeoutOrTruncated(err) || elapsedMs > 15000 || attempt === 2)) {
+          return runSplitBandScan(2, 'Dense page split');
         }
         if (attempt < 2) {
           await new Promise((r) => setTimeout(r, 250));
@@ -632,6 +849,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       };
       const thumbAcc: ThumbnailPreview[] = [];
       const failedPages: number[] = [];
+      const partialNotes: string[] = [];
       let localFallbackPages = 0;
       let firstErrorMessage = '';
       let doneCount = 0;
@@ -646,7 +864,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
         const batchPages: Array<{
           pageNumber: number;
+          dataUrl: string;
           base64: string;
+          width: number;
+          height: number;
           thumbUrl: string;
           localPayload: PageExtractPayload;
           renderErr?: string;
@@ -655,7 +876,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         for (let p = batchStart; p <= batchEnd; p++) {
           if (cancelScanRef.current) break;
           let localPayload: PageExtractPayload = { rows: [] };
+          let dataUrl = '';
           let base64 = '';
+          let width = 0;
+          let height = 0;
           let thumbUrl = '';
           let renderErr = '';
           try {
@@ -677,7 +901,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             const baseVp = page.getViewport({ scale: 1 });
             const renderScale = Math.min(
               1.65,
-              Math.max(1.0, 1500 / Math.max(1, baseVp.width, baseVp.height))
+              Math.max(1.0, 1360 / Math.max(1, baseVp.width, baseVp.height))
             );
             const viewport = page.getViewport({ scale: renderScale });
             const canvas = document.createElement('canvas');
@@ -692,8 +916,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                 15000,
                 `Page ${p} render`
               );
-              const fullDataUrl = canvas.toDataURL('image/jpeg', 0.78);
-              base64 = fullDataUrl.split(',')[1] || '';
+              width = canvas.width;
+              height = canvas.height;
+              dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+              base64 = dataUrl.split(',')[1] || '';
 
               if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
                 const thumbCanvas = document.createElement('canvas');
@@ -713,7 +939,16 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             renderErr = pgErr instanceof Error ? pgErr.message : `Failed to render page ${p}`;
           }
 
-          batchPages.push({ pageNumber: p, base64, thumbUrl, localPayload, renderErr });
+          batchPages.push({
+            pageNumber: p,
+            dataUrl,
+            base64,
+            width,
+            height,
+            thumbUrl,
+            localPayload,
+            renderErr,
+          });
           if (thumbUrl && thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY && !thumbAcc.some((t) => t.pageNumber === p)) {
             thumbAcc.push({ pageNumber: p, dataUrl: thumbUrl });
             setThumbnails([...thumbAcc]);
@@ -748,13 +983,21 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                   if (!pg.base64) {
                     throw new Error(pg.renderErr || `Could not render PDF page ${pg.pageNumber}`);
                   }
-                  payload = await extractPageWithRetry({
+                  const extracted = await extractPageWithRetry({
                     pageNumber: pg.pageNumber,
                     base64: pg.base64,
                     mimeType: 'image/jpeg',
+                    dataUrl: pg.dataUrl,
+                    width: pg.width,
+                    height: pg.height,
                     contextHint,
                     signal: abortCtrl.signal,
+                    onStatus: (msg) => setScanProgress(msg),
                   });
+                  payload = extracted.payload;
+                  if (extracted.partialNote) {
+                    partialNotes.push(extracted.partialNote);
+                  }
                   if ((!payload.rows || payload.rows.length === 0) && (pg.localPayload.rows?.length || 0) > 0) {
                     payload = pg.localPayload;
                     usedLocalFallback = true;
@@ -838,6 +1081,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           : '';
       const localNote =
         localFallbackPages > 0 ? ` · ${localFallbackPages}p parsed via Digital PDF Text Extractor` : '';
+      const splitNote = partialNotes.length > 0 ? ` · ${partialNotes.join('; ')}` : '';
       const failMsg = failedPages.length > 0 ? ` · Skipped pages: ${failedPages.join(', ')}` : '';
 
       if (failedPages.length > 0 && allExtracted.length === 0) {
@@ -850,7 +1094,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       } else {
         setFeedback({
           type: 'ok',
-          msg: `Scanned ${doneCount}/${pagesToScanCount} PDF pages -> ${allExtracted.length} transactions extracted${rangeNote}${stoppedMsg}${localNote}${failMsg}. Confirm account match & Add/Minus/Replace below.`,
+          msg: `Scanned ${doneCount}/${pagesToScanCount} PDF pages -> ${allExtracted.length} transactions extracted${rangeNote}${stoppedMsg}${localNote}${splitNote}${failMsg}. Confirm account match & Add/Minus/Replace below.`,
         });
       }
     } catch (err) {
@@ -876,7 +1120,14 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   };
 
   const scanImagePayloads = async (
-    items: Array<{ label: string; dataUrl: string; base64: string; mimeType: string }>,
+    items: Array<{
+      label: string;
+      dataUrl: string;
+      base64: string;
+      mimeType: string;
+      width?: number;
+      height?: number;
+    }>,
     appendToExisting: boolean,
     isRetry = false
   ) => {
@@ -928,10 +1179,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
     let failedCount = 0;
     let firstErrMsg = '';
+    const partialNotes: string[] = [];
     let doneCount = 0;
 
     try {
-      const PHOTO_BATCH_SIZE = 3;
+      const PHOTO_BATCH_SIZE = 2;
       for (let batchStart = 0; batchStart < items.length; batchStart += PHOTO_BATCH_SIZE) {
         if (cancelScanRef.current) break;
         const batchSlice = items.slice(batchStart, batchStart + PHOTO_BATCH_SIZE);
@@ -951,16 +1203,32 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           batchSlice.map(async (img, offset) => {
             const idx = batchStart + offset;
             try {
-              const payload = await extractPageWithRetry({
+              const extracted = await extractPageWithRetry({
                 pageNumber: idx + 1,
                 base64: img.base64,
                 mimeType: img.mimeType,
+                dataUrl: img.dataUrl,
+                width: img.width,
+                height: img.height,
                 contextHint,
                 signal: abortCtrl.signal,
+                onStatus: (msg) => setScanProgress(msg),
               });
-              return { idx, img, payload, err: null as unknown };
+              return {
+                idx,
+                img,
+                payload: extracted.payload,
+                partialNote: extracted.partialNote,
+                err: null as unknown,
+              };
             } catch (err) {
-              return { idx, img, payload: null as PageExtractPayload | null, err };
+              return {
+                idx,
+                img,
+                payload: null as PageExtractPayload | null,
+                partialNote: undefined,
+                err,
+              };
             } finally {
               doneCount++;
               const elapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
@@ -978,6 +1246,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         );
 
         for (const res of batchResults) {
+          if (res.partialNote) {
+            partialNotes.push(res.partialNote);
+          }
           if (res.payload) {
             ingestExtractedPage(
               initialThumbs.length + res.idx + 1,
@@ -1028,6 +1299,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
       const totalElapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
       const stoppedMsg = cancelScanRef.current ? ' (Stopped / Paused — extracted rows kept)' : '';
+      const splitNote = partialNotes.length > 0 ? ` · ${partialNotes.join('; ')}` : '';
       if (failedCount > 0 && existingRows.length === 0) {
         setFeedback({
           type: 'err',
@@ -1038,12 +1310,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       } else if (failedCount > 0) {
         setFeedback({
           type: 'ok',
-          msg: `Scanned ${doneCount}/${items.length} photo(s) in ${totalElapsedSec}s -> ${existingRows.length} transactions extracted (${failedCount} failed: ${firstErrMsg})${stoppedMsg}.`,
+          msg: `Scanned ${doneCount}/${items.length} photo(s) in ${totalElapsedSec}s -> ${existingRows.length} transactions extracted (${failedCount} failed: ${firstErrMsg})${splitNote}${stoppedMsg}.`,
         });
       } else {
         setFeedback({
           type: 'ok',
-          msg: `Fast scan complete: ${doneCount}/${items.length} photo(s) in ${totalElapsedSec}s -> ${existingRows.length} entries ready${stoppedMsg}. Confirm account match & Add/Minus/Replace below before saving.`,
+          msg: `Fast scan complete: ${doneCount}/${items.length} photo(s) in ${totalElapsedSec}s -> ${existingRows.length} entries ready${splitNote}${stoppedMsg}. Confirm account match & Add/Minus/Replace below before saving.`,
         });
       }
     } catch (err) {
@@ -1076,12 +1348,14 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             reader.onerror = () => reject(new Error(`Photo "${f.name}" पढ़ी नहीं जा सकी`));
             reader.readAsDataURL(f);
           });
-          const compressed = await compressImageDataUrl(rawDataUrl, 1500, 0.78);
+          const compressed = await compressImageDataUrl(rawDataUrl, 1360, 0.72);
           return {
             label: f.name || `Photo ${i + 1}`,
             dataUrl: compressed.dataUrl,
             base64: compressed.base64,
             mimeType: compressed.mimeType,
+            width: compressed.width,
+            height: compressed.height,
           };
         })
       );
@@ -1106,6 +1380,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         dataUrl: p.dataUrl,
         base64: p.base64,
         mimeType: 'image/jpeg',
+        width: p.width,
+        height: p.height,
       }));
       closeLiveCamera();
       setCameraPhotos([]);

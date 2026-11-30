@@ -1205,6 +1205,154 @@ export function normalizeBahiKhataRows(
   return result;
 }
 
+/**
+ * Merges horizontally split page bands (e.g. Top Half + Bottom Half, or 3 bands)
+ * cleanly in top-to-bottom order, carrying active Khatedar party names across cuts
+ * and removing overlap-zone duplicates without discarding genuine repeated entries.
+ */
+export function mergeBandPayloads(bandPayloads: PageExtractPayload[]): PageExtractPayload {
+  const validBands = (bandPayloads || []).filter(Boolean);
+  if (validBands.length === 0) return { rows: [] };
+  if (validBands.length === 1) return validBands[0];
+
+  let accountHint = '';
+  let reportType: string | undefined;
+  let openingBalance: number | null = null;
+  let openingBalanceSide: 'Dr' | 'Cr' | string | null = null;
+  let closingBalance: number | null = null;
+  let closingBalanceSide: 'Dr' | 'Cr' | string | null = null;
+  const partySummariesMap = new Map<string, PagePartySummaryHint>();
+
+  type RawPayloadRow = NonNullable<PageExtractPayload['rows']>[number];
+  const mergedRows: RawPayloadRow[] = [];
+  let prevBandTailStart = 0;
+  let activePartyAcrossBands = '';
+
+  for (let bIdx = 0; bIdx < validBands.length; bIdx++) {
+    const band = validBands[bIdx];
+    const bandHint = cleanPartyName(band.accountHint);
+    if (!accountHint && bandHint) accountHint = bandHint;
+    if (!reportType && band.reportType) reportType = band.reportType;
+    if (openingBalance === null && band.openingBalance !== null && band.openingBalance !== undefined) {
+      openingBalance = band.openingBalance;
+      openingBalanceSide = band.openingBalanceSide ?? null;
+    }
+    if (band.closingBalance !== null && band.closingBalance !== undefined) {
+      closingBalance = band.closingBalance;
+      closingBalanceSide = band.closingBalanceSide ?? null;
+    }
+    if (Array.isArray(band.partySummaries)) {
+      for (const ps of band.partySummaries) {
+        const k = normalizePartyKey(ps.partyName);
+        if (!k) continue;
+        const prev = partySummariesMap.get(k);
+        if (!prev) {
+          partySummariesMap.set(k, { ...ps });
+        } else {
+          partySummariesMap.set(k, {
+            partyName: prev.partyName || ps.partyName,
+            openingBalance: prev.openingBalance ?? ps.openingBalance,
+            openingSide: prev.openingSide ?? ps.openingSide,
+            closingBalance: ps.closingBalance ?? prev.closingBalance,
+            closingSide: ps.closingSide ?? prev.closingSide,
+          });
+        }
+      }
+    }
+
+    const bandRows = Array.isArray(band.rows) ? band.rows : [];
+    const consumedTailIndices = new Set<number>();
+    const tailStart = Math.max(prevBandTailStart, mergedRows.length - 8);
+    const tailSliceEnd = mergedRows.length;
+
+    let bandAddedStart = mergedRows.length;
+    for (let rIdx = 0; rIdx < bandRows.length; rIdx++) {
+      const r = bandRows[rIdx];
+      const debit = Math.abs(parseNumericAmount(r.debit));
+      const credit = Math.abs(parseNumericAmount(r.credit));
+      const explicitRowParty = cleanPartyName(r.partyName);
+      if (explicitRowParty) {
+        activePartyAcrossBands = explicitRowParty;
+      }
+
+      const fallbackParticularsParty =
+        !explicitRowParty && !activePartyAcrossBands
+          ? extractPartyFromParticulars(r.rawText) || extractPartyFromParticulars(r.particulars)
+          : '';
+      if (fallbackParticularsParty) {
+        activePartyAcrossBands = fallbackParticularsParty;
+      }
+
+      const resolvedParty = explicitRowParty || activePartyAcrossBands || bandHint;
+      const candidateRow: RawPayloadRow =
+        !explicitRowParty && resolvedParty
+          ? { ...r, partyName: resolvedParty }
+          : r;
+
+      // Cross-band overlap deduplication only on the first 8 rows of subsequent bands
+      let isSeamDupe = false;
+      if (bIdx > 0 && rIdx < 8 && (debit > 0 || credit > 0)) {
+        const cPartyKey = normalizePartyKey(candidateRow.partyName);
+        const cBal =
+          candidateRow.balance !== null && candidateRow.balance !== undefined && String(candidateRow.balance).trim() !== ''
+            ? parseNumericAmount(candidateRow.balance)
+            : null;
+        const cText = phoneticNormalize(candidateRow.rawText || candidateRow.particulars || '');
+        const cDate = candidateRow.date ? normalizeDateStr(candidateRow.date) : '';
+
+        for (let t = tailStart; t < tailSliceEnd; t++) {
+          if (consumedTailIndices.has(t)) continue;
+          const tail = mergedRows[t];
+          const tDebit = Math.abs(parseNumericAmount(tail.debit));
+          const tCredit = Math.abs(parseNumericAmount(tail.credit));
+          if (Math.abs(debit - tDebit) > 1 || Math.abs(credit - tCredit) > 1) continue;
+
+          const tPartyKey = normalizePartyKey(tail.partyName);
+          const partyMatches = !cPartyKey || !tPartyKey || cPartyKey === tPartyKey;
+          if (!partyMatches) continue;
+
+          const tBal =
+            tail.balance !== null && tail.balance !== undefined && String(tail.balance).trim() !== ''
+              ? parseNumericAmount(tail.balance)
+              : null;
+          const balMatches = cBal !== null && tBal !== null && Math.abs(cBal - tBal) <= 1;
+
+          const tText = phoneticNormalize(tail.rawText || tail.particulars || '');
+          const textMatches =
+            cText.length >= 3 &&
+            tText.length >= 3 &&
+            (cText === tText || cText.includes(tText) || tText.includes(cText));
+
+          const tDate = tail.date ? normalizeDateStr(tail.date) : '';
+          const dateAndPartyMatch = Boolean(cDate && tDate && cDate === tDate && cPartyKey && tPartyKey && cPartyKey === tPartyKey);
+
+          if (balMatches || textMatches || dateAndPartyMatch || (!cText && !tText)) {
+            consumedTailIndices.add(t);
+            isSeamDupe = true;
+            break;
+          }
+        }
+      }
+
+      if (!isSeamDupe) {
+        mergedRows.push(candidateRow);
+      }
+    }
+    prevBandTailStart = bandAddedStart;
+  }
+
+  return {
+    accountHint: accountHint || undefined,
+    reportType,
+    openingBalance,
+    openingBalanceSide,
+    closingBalance,
+    closingBalanceSide,
+    partySummaries: Array.from(partySummariesMap.values()),
+    rows: mergedRows,
+  };
+}
+
 export interface PartySummaryEntry {
   openingSignedDr: number | null;
   closingSignedDr: number | null;

@@ -309,7 +309,7 @@ Existing Shop Accounts:
 ${accList || '(none)'}
 CRITICAL HANDWRITING, MULTILINGUAL & BAHI-KHATA RULES:
 1. Read rough/mixed Hindi (Devanagari), Gujarati (ગુજરાતી), and English/Hinglish handwriting + handwritten Devanagari (०-९) & Gujarati (૦-૯) digits accurately.
-2. Normalize all numeric fields (debit, credit, balance, openingBalance, closingBalance) to clean ASCII numbers, AND keep the verbatim original handwritten line in "rawText" so nothing is lost.
+2. Normalize all numeric fields (debit, credit, balance, openingBalance, closingBalance) to clean ASCII numbers. Keep "particulars" concise (2-6 words); include short "rawText" only if handwritten Hindi/Gujarati differs. Omit empty "utr".
 3. BAHI-KHATA SPATIAL PARSING: When a Khatedar/Party name is written on the side (left/heading) with amounts right in front OR directly below on stacked/indented lines, ALWAYS pair every amount below/beside it with that "partyName".
 4. ALWAYS read the top/header/customer-phone block for "accountHint". For single-customer ledgers, copy "accountHint" into every row's "partyName". Never leave "partyName" empty if any party/khatedar/header name is visible.
 5. Hindi/Gujarati column alignment: "Diya/दिया/उधार/नाम/खर्च/ઉધાર/આપ્યા/નામે/ખર્ચ/You Gave/Dr" -> debit; "Mila/मिला/लिया/जमा/આવ્યા/જમા/મેળવ્યા/You Got/Cr" -> credit.
@@ -370,6 +370,7 @@ async function directGeminiGenerate<T>(
               ? {
                   responseMimeType: 'application/json',
                   temperature: 0.1,
+                  maxOutputTokens: 8192,
                   ...(includeZeroThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
                 }
               : undefined,
@@ -436,16 +437,81 @@ async function directGeminiGenerate<T>(
         return { text, modelUsed: `${cleanModel} (${apiVersion})` };
       }
       const cleaned = text.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
-      const firstBrace = cleaned.indexOf('{');
-      const lastBrace = cleaned.lastIndexOf('}');
-      const slice =
-        firstBrace !== -1 && lastBrace > firstBrace
-          ? cleaned.slice(firstBrace, lastBrace + 1)
-          : cleaned;
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(cleaned);
+      } catch {
+        const firstBrace = cleaned.indexOf('{');
+        const lastBrace = cleaned.lastIndexOf('}');
+        let recovered: unknown = null;
+        if (firstBrace !== -1 && lastBrace > firstBrace) {
+          try {
+            recovered = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+          } catch {
+            recovered = null;
+          }
+        }
+        if (!recovered) {
+          const rowsKeyIdx = cleaned.indexOf('"rows"');
+          const bracketIdx = rowsKeyIdx !== -1 ? cleaned.indexOf('[', rowsKeyIdx) : -1;
+          if (bracketIdx !== -1) {
+            const prefix = cleaned.slice(Math.max(0, firstBrace), bracketIdx);
+            const hintMatch = prefix.match(/"accountHint"\s*:\s*"([^"]*)"/);
+            const repMatch = prefix.match(/"reportType"\s*:\s*"([^"]*)"/);
+            const body = cleaned.slice(bracketIdx + 1);
+            const recoveredRows: unknown[] = [];
+            let depth = 0;
+            let inStr = false;
+            let escaped = false;
+            let objStart = -1;
+            for (let idx = 0; idx < body.length; idx++) {
+              const ch = body[idx];
+              if (escaped) {
+                escaped = false;
+                continue;
+              }
+              if (ch === '\\' && inStr) {
+                escaped = true;
+                continue;
+              }
+              if (ch === '"') {
+                inStr = !inStr;
+                continue;
+              }
+              if (inStr) continue;
+              if (ch === '{') {
+                if (depth === 0) objStart = idx;
+                depth++;
+              } else if (ch === '}') {
+                depth--;
+                if (depth === 0 && objStart !== -1) {
+                  try {
+                    recoveredRows.push(JSON.parse(body.slice(objStart, idx + 1)));
+                  } catch {
+                    // ignore partial object
+                  }
+                  objStart = -1;
+                }
+              }
+            }
+            if (recoveredRows.length > 0) {
+              recovered = {
+                accountHint: hintMatch?.[1] || '',
+                reportType: repMatch?.[1] || 'multi_customer',
+                rows: recoveredRows,
+              };
+            }
+          }
+        }
+        if (!recovered) {
+          throw new SyntaxError('Malformed JSON');
+        }
+        parsedJson = recovered;
+      }
       return {
         text,
         modelUsed: `${cleanModel} (${apiVersion})`,
-        parsed: JSON.parse(slice) as T,
+        parsed: parsedJson as T,
       };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') throw err;
@@ -526,7 +592,7 @@ export async function callGeminiExtract<T = unknown>(params: {
   timeoutMs?: number;
 }): Promise<{ data: T; rawText: string; modelUsed: string }> {
   const controller = new AbortController();
-  const timeoutMs = params.timeoutMs ?? 24000;
+  const timeoutMs = params.timeoutMs ?? 70000;
   let timedOut = false;
 
   const onExternalAbort = () => controller.abort();
@@ -544,11 +610,11 @@ export async function callGeminiExtract<T = unknown>(params: {
   }, timeoutMs);
 
   try {
-    const { signal: _s, timeoutMs: _t, ...payloadBody } = params;
+    const { signal: _s, ...payloadBody } = params;
     const res = await fetch('/api/gemini/extract', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify(payloadBody),
+      body: JSON.stringify({ ...payloadBody, timeoutMs }),
       signal: controller.signal,
     });
 
