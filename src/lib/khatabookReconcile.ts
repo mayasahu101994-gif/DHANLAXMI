@@ -2352,22 +2352,29 @@ export function summarizeScanError(err: unknown): ScanErrorSummary {
     codeTag = `HTTP ${httpCode}`;
   }
 
+  // Preserve exact tried-model tags (e.g. [Tried: gemini-3.5-flash-lite (v1beta)]) across truncation
+  const triedMatch = raw.match(/\[(?:Tried|Model):[^\]]+\]/i)?.[0] || '';
+
   // Strip generic trailing instructions so the actual root cause fits cleanly in error banners
   const concise = raw
+    .replace(/\[(?:Tried|Model):[^\]]+\]/gi, '')
     .replace(/—\s*Excel\/CSV Import.*$/i, '')
     .replace(/।\s*थोड़ी देर बाद Retry करें.*$/i, '')
+    .replace(/Google AI Studio में.*$/i, '')
     .replace(/\s+at\s+\/.*$/i, '')
+    .replace(/\s+/g, ' ')
     .trim();
 
+  const triedTag = triedMatch ? ` ${triedMatch}` : '';
   let summary = concise
     ? concise.toLowerCase().includes(codeTag.toLowerCase()) ||
       (httpCode && concise.includes(httpCode))
-      ? concise.slice(0, 190)
-      : `${codeTag}: ${concise.slice(0, 150)}`
-    : codeTag;
+      ? `${concise.slice(0, 175)}${triedTag}`
+      : `${codeTag}: ${concise.slice(0, 145)}${triedTag}`
+    : `${codeTag}${triedTag}`;
 
   if (isRateLimit) {
-    summary = `HTTP 429 API Quota / Rate Limit समाप्त: Google AI Studio में billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें (${concise.slice(0, 100) || 'Quota exceeded'})। नीचे "Excel / CSV Import" और "Manual Khatabook Entry" चालू हैं।`;
+    summary = `HTTP 429 API Quota / Rate Limit समाप्त${triedTag}: Google AI Studio में billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें (${concise.slice(0, 110) || 'Quota exceeded'})। नीचे "Excel / CSV Import" और "Manual Khatabook Entry" चालू हैं।`;
   }
 
   return {

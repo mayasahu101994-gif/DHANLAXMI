@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
@@ -17,13 +18,54 @@ const DEFAULT_SHOP_ID = 'DHANLAXMI-SHOP';
 const supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const PRIMARY_MODELS = [
-  'gemini-2.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
-  'gemini-flash-latest',
+  'gemini-2.5-flash',
 ];
-const FAST_OCR_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+const FAST_OCR_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+];
 const discoveredModelsByKeyPrefix = new Map<string, { ts: number; models: string[] }>();
+
+function normalizeServerModelId(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/^(?:models\/)+/gi, '');
+}
+
+function getServerModelCandidates(preferredModel?: string | null, fastOcr = false): string[] {
+  const base = fastOcr ? FAST_OCR_MODELS : PRIMARY_MODELS;
+  const override = normalizeServerModelId(preferredModel);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const candidate of [override, ...base]) {
+    const clean = normalizeServerModelId(candidate);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function scoreServerModel(name: string): number {
+  const n = normalizeServerModelId(name).toLowerCase();
+  if (n === 'gemini-3.5-flash-lite' || n.includes('3.5-flash-lite')) return 200;
+  if (n === 'gemini-3.5-flash' || n.includes('3.5-flash')) return 190;
+  if (n === 'gemini-2.5-flash-lite' || n.includes('2.5-flash-lite')) return 160;
+  if (n === 'gemini-2.5-flash' || n.includes('2.5-flash')) return 150;
+  if (n.includes('3.1-flash-lite')) return 140;
+  if (n.includes('4-hydrogen')) return 135;
+  if (n.includes('flash-latest')) return 110;
+  if (n.includes('flash') && !n.includes('2.0') && !n.includes('1.5')) return 80;
+  if (n.includes('2.0') || n.includes('1.5') || n.includes('thinking') || n.includes('exp')) return -50;
+  return 20;
+}
 
 function sanitizeServerKey(raw?: string | null): string {
   return String(raw || '').replace(/\s+/g, '');
@@ -113,26 +155,19 @@ async function discoverModels(apiKey: string): Promise<string[]> {
             !m.supportedGenerationMethods ||
             m.supportedGenerationMethods.includes('generateContent')
         )
-        .map((m) => m.name.replace(/^models\//, ''))
+        .map((m) => normalizeServerModelId(m.name))
         .filter(
           (n) =>
             n.includes('gemini') &&
+            !n.includes('gemini-2.0') &&
+            !n.includes('gemini-1.5') &&
             !n.includes('embedding') &&
             !n.includes('tts') &&
             !n.includes('imagen') &&
             !n.includes('lyria') &&
             !n.includes('veo')
         );
-      list.sort((a, b) => {
-        const score = (n: string) =>
-          (n.includes('2.5-flash') && !n.includes('lite') ? 120 : 0) +
-          (n.includes('2.5-flash-lite') ? 115 : 0) +
-          (n.includes('2.0-flash') ? 105 : 0) +
-          (n.includes('flash-latest') ? 95 : 0) +
-          (n.includes('flash') ? 60 : 0) -
-          (n.includes('thinking') || n.includes('exp') ? 25 : 0);
-        return score(b) - score(a);
-      });
+      list.sort((a, b) => scoreServerModel(b) - scoreServerModel(a));
       if (list.length > 0) {
         discoveredModelsByKeyPrefix.set(cacheKey, { ts: Date.now(), models: list });
         return list;
@@ -141,7 +176,7 @@ async function discoverModels(apiKey: string): Promise<string[]> {
       // try next version
     }
   }
-  return ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-flash-latest'];
+  return [...PRIMARY_MODELS];
 }
 
 class GeminiFallbackError extends Error {
@@ -162,6 +197,7 @@ async function callGeminiWithFallback(
     jsonMode?: boolean;
     fastOcr?: boolean;
     timeoutMs?: number;
+    preferredModel?: string;
   }
 ): Promise<{ text: string; modelUsed: string }> {
   const cleanKey = sanitizeServerKey(apiKey);
@@ -175,6 +211,7 @@ async function callGeminiWithFallback(
   });
 
   const triedModels: string[] = [];
+  const attemptedSignatures = new Set<string>();
   let lastStatus = 500;
   let lastMsg = 'No Gemini model succeeded';
   let bestStatus = 0;
@@ -182,10 +219,9 @@ async function callGeminiWithFallback(
   const recordErr = (status: number, msg: string) => {
     lastStatus = status;
     lastMsg = msg;
-    // Prefer preserving explicit rate-limit (429), timeout (504), bad request (400), or auth (401/403) over secondary 404
     const priority = (s: number) =>
       s === 401 || s === 403 ? 5 : s === 429 ? 4 : s === 504 ? 3 : s === 400 || s === 502 ? 2 : 1;
-    if (!bestStatus || priority(status) >= priority(bestStatus)) {
+    if (!bestStatus || (status === 404 && bestStatus === 404 ? false : priority(status) >= priority(bestStatus))) {
       bestStatus = status;
       bestMsg = msg;
     }
@@ -197,9 +233,13 @@ async function callGeminiWithFallback(
     : 25000;
 
   const tryList = async (models: string[]): Promise<{ text: string; modelUsed: string } | null> => {
-    for (const model of models) {
-      if (triedModels.includes(model)) continue;
-      triedModels.push(model);
+    for (const rawModel of models) {
+      const model = normalizeServerModelId(rawModel);
+      if (!model) continue;
+      const sig = `v1beta:${model}`;
+      if (attemptedSignatures.has(sig)) continue;
+      attemptedSignatures.add(sig);
+      triedModels.push(`${model} (v1beta)`);
       const useZeroThinking = Boolean(options.fastOcr && model.includes('2.5'));
       try {
         const runCall = (withZeroThinking: boolean) =>
@@ -236,13 +276,13 @@ async function callGeminiWithFallback(
             throw innerErr;
           }
         }
-        return { text: response.text || '', modelUsed: model };
+        return { text: response.text || '', modelUsed: `${model} (v1beta)` };
       } catch (err: unknown) {
         const parsed = parseServerGeminiErr(err);
         recordErr(parsed.status, parsed.message);
         if (isInvalidKeyMessage(parsed.status, parsed.message)) {
           throw new GeminiFallbackError(
-            `Gemini API Key अमान्य या restricted है (HTTP ${parsed.status}): ${parsed.message}`,
+            `Gemini API Key अमान्य या restricted है (HTTP ${parsed.status}): ${parsed.message} [Tried: ${triedModels.join(', ')}]`,
             parsed.status,
             triedModels
           );
@@ -250,24 +290,24 @@ async function callGeminiWithFallback(
         // Stop immediately on HTTP 429 quota/rate-limit so we don't waste quota retrying other models
         if (parsed.status === 429 || parsed.message.toLowerCase().includes('quota') || parsed.message.toLowerCase().includes('resource_exhausted')) {
           throw new GeminiFallbackError(
-            `Gemini API quota / rate limit समाप्त (HTTP 429): ${parsed.message}. Google AI Studio में billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें — Excel / CSV Import और Manual Khatabook Entry चालू हैं।`,
+            `Gemini API quota / rate limit समाप्त (HTTP 429): ${parsed.message} [Tried: ${triedModels.join(', ')}]. Google AI Studio में billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें — Excel / CSV Import और Manual Khatabook Entry चालू हैं।`,
             429,
             triedModels
           );
         }
         if (options.fastOcr && parsed.status === 504) {
           throw new GeminiFallbackError(
-            `AI scan timed out (${Math.round(perModelTimeoutMs / 1000)}s, HTTP 504): ${parsed.message}`,
+            `AI scan timed out (${Math.round(perModelTimeoutMs / 1000)}s, HTTP 504): ${parsed.message} [Tried: ${triedModels.join(', ')}]`,
             504,
             triedModels
           );
         }
         if (isFallbackWorthyError(err)) {
-          await new Promise((r) => setTimeout(r, 100));
+          await new Promise((r) => setTimeout(r, 80));
           continue;
         }
         throw new GeminiFallbackError(
-          `Gemini error (HTTP ${parsed.status}): ${parsed.message}`,
+          `Gemini error (HTTP ${parsed.status}): ${parsed.message} [Tried: ${triedModels.join(', ')}]`,
           parsed.status,
           triedModels
         );
@@ -276,14 +316,14 @@ async function callGeminiWithFallback(
     return null;
   };
 
-  const primaryList = options.fastOcr ? FAST_OCR_MODELS : PRIMARY_MODELS;
+  const primaryList = getServerModelCandidates(options.preferredModel, Boolean(options.fastOcr));
   const primaryRes = await tryList(primaryList);
   if (primaryRes) return primaryRes;
 
   let remaining: string[] = [];
   if (!options.fastOcr) {
     const discovered = await discoverModels(cleanKey);
-    remaining = discovered.filter((m) => !triedModels.includes(m)).slice(0, 3);
+    remaining = discovered.filter((m) => !attemptedSignatures.has(`v1beta:${m}`)).slice(0, 3);
     if (remaining.length > 0) {
       const discRes = await tryList(remaining);
       if (discRes) return discRes;
@@ -293,7 +333,13 @@ async function callGeminiWithFallback(
   // Final v1 REST fallback in case v1beta rejected model or systemInstruction (skip if already 429 or 504 in fastOcr)
   const skipV1 = bestStatus === 429 || (Boolean(options.fastOcr) && bestStatus === 504);
   if (!skipV1) {
-    for (const model of [remaining[0], 'gemini-2.5-flash-lite', 'gemini-2.5-flash'].filter(Boolean) as string[]) {
+    const v1Candidates = Array.from(
+      new Set([...primaryList, ...(remaining[0] ? [remaining[0]] : [])].map(normalizeServerModelId).filter(Boolean))
+    );
+    for (const model of v1Candidates) {
+      const v1Sig = `v1:${model}`;
+      if (attemptedSignatures.has(v1Sig)) continue;
+      attemptedSignatures.add(v1Sig);
       try {
         triedModels.push(`${model} (v1)`);
         const resp = await fetch(
@@ -324,10 +370,18 @@ async function callGeminiWithFallback(
         }
         const errText = await resp.text().catch(() => resp.statusText);
         const parsedRestErr = parseServerGeminiErr(errText);
-        recordErr(resp.status || parsedRestErr.status, parsedRestErr.message || resp.statusText);
-        if (resp.status === 429) {
+        const effStatus = resp.status || parsedRestErr.status;
+        recordErr(effStatus, parsedRestErr.message || resp.statusText);
+        if (isInvalidKeyMessage(effStatus, parsedRestErr.message)) {
           throw new GeminiFallbackError(
-            `Gemini API quota / rate limit समाप्त (HTTP 429): ${parsedRestErr.message || resp.statusText}. Google AI Studio में billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें — Excel / CSV Import और Manual Khatabook Entry चालू हैं।`,
+            `Gemini API Key अमान्य या restricted है (HTTP ${effStatus}): ${parsedRestErr.message} [Tried: ${triedModels.join(', ')}]`,
+            effStatus,
+            triedModels
+          );
+        }
+        if (effStatus === 429 || parsedRestErr.message.toLowerCase().includes('quota') || parsedRestErr.message.toLowerCase().includes('resource_exhausted')) {
+          throw new GeminiFallbackError(
+            `Gemini API quota / rate limit समाप्त (HTTP 429): ${parsedRestErr.message || resp.statusText} [Tried: ${triedModels.join(', ')}]. Google AI Studio में billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें — Excel / CSV Import और Manual Khatabook Entry चालू हैं।`,
             429,
             triedModels
           );
@@ -344,7 +398,7 @@ async function callGeminiWithFallback(
   const finalStatus = bestStatus || lastStatus;
   const finalMsg = bestMsg || lastMsg;
   throw new GeminiFallbackError(
-    `Gemini API error (HTTP ${finalStatus}): ${finalMsg} [Tried: ${triedModels.slice(0, 6).join(', ')}]`,
+    `Gemini API error (HTTP ${finalStatus}): ${finalMsg} [Tried: ${triedModels.slice(0, 8).join(', ')}]`,
     finalStatus,
     triedModels
   );
@@ -529,23 +583,30 @@ async function startServer() {
     res.sendFile(filePath);
   });
 
-  // Verify Gemini API key server-side (zero browser calls to generativelanguage.googleapis.com)
+  // Verify Gemini API key server-side across v1beta & v1 with gemini-3.5-flash-lite priority
   app.post('/api/gemini/verify-key', async (req, res) => {
     try {
       const providedKey = sanitizeServerKey(String(req.body?.apiKey || req.header('x-gemini-api-key') || ''));
       const envKey = sanitizeServerKey(String(process.env.GEMINI_API_KEY || ''));
       const keyToTest = providedKey || envKey;
+      const preferredModel =
+        normalizeServerModelId(
+          String(req.body?.preferredModel || req.body?.model || req.header('x-gemini-model') || '')
+        ) || PRIMARY_MODELS[0];
 
       if (!keyToTest) {
         res.status(200).json({
           ok: false,
           missingKey: true,
+          activeModel: preferredModel,
           error:
             'No API key configured yet — paste your Gemini API key or set GEMINI_API_KEY. Manual accounting, Supabase sync, and local/saved features remain active.',
         });
         return;
       }
 
+      const triedModels: string[] = [];
+      let usedVersion: 'v1beta' | 'v1' = 'v1beta';
       let resp = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(keyToTest)}`
       );
@@ -553,25 +614,60 @@ async function startServer() {
         const v1Resp = await fetch(
           `https://generativelanguage.googleapis.com/v1/models?key=${encodeURIComponent(keyToTest)}`
         );
-        if (v1Resp.ok) resp = v1Resp;
+        if (v1Resp.ok) {
+          resp = v1Resp;
+          usedVersion = 'v1';
+        }
       }
       if (!resp.ok) {
         const errText = await resp.text().catch(() => '');
         const parsedErr = parseServerGeminiErr(errText);
+        triedModels.push(`${preferredModel} (${usedVersion})`);
         res.status(200).json({
           ok: false,
           upstreamStatus: resp.status,
+          activeModel: preferredModel,
+          apiVersion: usedVersion,
+          triedModels,
           error:
             resp.status === 404
-              ? `Gemini model list returned HTTP 404: ${parsedErr.message || 'Endpoint/model unavailable'}. Check your key at https://aistudio.google.com/apikey — Manual accounting and Supabase sync remain active.`
-              : `Key validation returned HTTP ${resp.status}: ${parsedErr.message || 'Invalid or restricted key.'}`,
+              ? `Gemini model list returned HTTP 404: ${parsedErr.message || 'Endpoint/model unavailable'} [Tried: ${triedModels.join(', ')}]. Check your key at https://aistudio.google.com/apikey — Manual accounting and Supabase sync remain active.`
+              : `Key validation returned HTTP ${resp.status}: ${parsedErr.message || 'Invalid or restricted key.'} [Tried: ${triedModels.join(', ')}]`,
         });
         return;
       }
-      const data = (await resp.json()) as { models?: Array<{ name: string }> };
+      const data = (await resp.json()) as {
+        models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
+      };
+      const listedModels = (data.models || [])
+        .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => normalizeServerModelId(m.name));
+
+      const candidates = getServerModelCandidates(preferredModel, false);
+      let activeModel = candidates.find((c) => listedModels.includes(c)) || '';
+      if (!activeModel) {
+        for (const ver of ['v1beta', 'v1'] as const) {
+          triedModels.push(`${preferredModel} (${ver})`);
+          const probe = await fetch(
+            `https://generativelanguage.googleapis.com/${ver}/models/${encodeURIComponent(preferredModel)}?key=${encodeURIComponent(keyToTest)}`
+          );
+          if (probe.ok) {
+            activeModel = preferredModel;
+            usedVersion = ver;
+            break;
+          }
+        }
+      }
+      if (!activeModel) {
+        const ranked = [...listedModels].sort((a, b) => scoreServerModel(b) - scoreServerModel(a));
+        activeModel = ranked[0] || preferredModel;
+      }
+
       res.json({
         ok: true,
         modelsCount: data.models?.length || 0,
+        activeModel,
+        apiVersion: usedVersion,
         usingServerEnv: !providedKey && Boolean(envKey),
       });
     } catch (err: unknown) {
@@ -770,7 +866,11 @@ async function startServer() {
         accountsContext = [],
         systemPrompt,
         timeoutMs,
+        preferredModel,
       } = req.body || {};
+      const resolvedPreferredModel = normalizeServerModelId(
+        String(preferredModel || req.header('x-gemini-model') || '')
+      );
 
       const accList = (accountsContext as Array<{ id: string; name: string; category: string }>)
         .map((a) => `${a.id}: ${a.name} (${a.category})`)
@@ -903,6 +1003,7 @@ Return valid JSON only:
         jsonMode: true,
         fastOcr: true,
         timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : undefined,
+        preferredModel: resolvedPreferredModel || undefined,
       });
 
       const parsed = parseJsonWithRecovery(result.text);
@@ -936,7 +1037,10 @@ Return valid JSON only:
         return;
       }
 
-      const { messages = [], ledgerContext = '' } = req.body || {};
+      const { messages = [], ledgerContext = '', preferredModel } = req.body || {};
+      const resolvedPreferredModel = normalizeServerModelId(
+        String(preferredModel || req.header('x-gemini-model') || '')
+      );
       const conversation = (messages as Array<{ role: string; content: string }>)
         .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
         .join('\n\n');
@@ -952,6 +1056,7 @@ ${ledgerContext}`;
         systemInstruction: sys,
         parts: [{ text: conversation || 'Namaste! Mere shop ka aaj ka hisab batao.' }],
         jsonMode: false,
+        preferredModel: resolvedPreferredModel || undefined,
       });
 
       res.json({ reply: result.text, modelUsed: result.modelUsed });
@@ -972,6 +1077,8 @@ ${ledgerContext}`;
     }
   });
 
+  const httpServer = http.createServer(app);
+
   const runningUnderTsx = process.execArgv.some((arg) => arg.includes('tsx'));
   const isDevLifecycle = process.env.npm_lifecycle_event === 'dev';
   const isDevMode =
@@ -980,7 +1087,7 @@ ${ledgerContext}`;
   if (isDevMode) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: { server: httpServer } },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -997,7 +1104,7 @@ ${ledgerContext}`;
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Dhanlaxmi Smart Hisab AI server listening on http://0.0.0.0:${PORT}`);
   });
 }

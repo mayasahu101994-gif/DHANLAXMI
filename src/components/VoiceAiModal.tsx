@@ -501,15 +501,20 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
           {error && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 space-y-2">
               <div>{error}</div>
-              {onOpenApiKeyModal && (error.includes('API Key') || error.includes('401') || error.includes('403') || error.includes('404')) && (
-                <button
-                  type="button"
-                  onClick={onOpenApiKeyModal}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                >
-                  🔑 Set API Key
-                </button>
-              )}
+              {onOpenApiKeyModal &&
+                (error.includes('API Key') ||
+                  error.includes('401') ||
+                  error.includes('403') ||
+                  error.includes('404') ||
+                  error.includes('429')) && (
+                  <button
+                    type="button"
+                    onClick={onOpenApiKeyModal}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                  >
+                    🔑 Set API Key / Model
+                  </button>
+                )}
             </div>
           )}
 

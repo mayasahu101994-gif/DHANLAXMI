@@ -1,12 +1,57 @@
 export const GEMINI_KEY_STORAGE_KEY = 'dhanlaxmi_gemini_api_key';
+export const GEMINI_MODEL_STORAGE_KEY = 'dhanlaxmi_gemini_model';
 
-const DIRECT_FALLBACK_MODELS = [
+export const DEFAULT_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
-  'gemini-2.0-flash',
-  'gemini-flash-latest',
-];
-const FAST_DIRECT_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+] as const;
+
+export const PRIMARY_DEFAULT_GEMINI_MODEL = DEFAULT_GEMINI_MODELS[0];
+
+export function normalizeGeminiModelId(raw?: string | null): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/^(?:models\/)+/gi, '');
+  return cleaned;
+}
+
+export function getStoredGeminiModel(): string {
+  try {
+    return normalizeGeminiModelId(localStorage.getItem(GEMINI_MODEL_STORAGE_KEY));
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredGeminiModel(model?: string | null): void {
+  try {
+    const clean = normalizeGeminiModelId(model);
+    if (clean) {
+      localStorage.setItem(GEMINI_MODEL_STORAGE_KEY, clean);
+    } else {
+      localStorage.removeItem(GEMINI_MODEL_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
+export function getEffectiveGeminiModels(preferredModel?: string | null): string[] {
+  const override = normalizeGeminiModelId(preferredModel) || getStoredGeminiModel();
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const candidate of [override, ...DEFAULT_GEMINI_MODELS]) {
+    const clean = normalizeGeminiModelId(candidate);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      ordered.push(clean);
+    }
+  }
+  return ordered;
+}
 
 export function sanitizeGeminiApiKey(raw?: string | null): string {
   return String(raw || '').replace(/\s+/g, '');
@@ -56,6 +101,8 @@ function getHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const key = getStoredGeminiApiKey();
   if (key) headers['x-gemini-api-key'] = key;
+  const model = getStoredGeminiModel();
+  if (model) headers['x-gemini-model'] = model;
   return headers;
 }
 
@@ -66,6 +113,8 @@ export interface KeyCheckResult {
   missingKey?: boolean;
   modelsCount?: number;
   usingServerEnv?: boolean;
+  activeModel?: string;
+  apiVersion?: 'v1beta' | 'v1';
   error?: string;
 }
 
@@ -119,25 +168,39 @@ function formatGeminiHttpError(
   const effectiveStatus = detail.code && status === 500 ? detail.code : status;
   const triedSuffix =
     triedModels && triedModels.length > 0
-      ? ` [Tried: ${triedModels.slice(0, 5).join(', ')}${triedModels.length > 5 ? ` +${triedModels.length - 5}` : ''}]`
+      ? ` [Tried: ${triedModels.slice(0, 8).join(', ')}${triedModels.length > 8 ? ` +${triedModels.length - 8}` : ''}]`
       : '';
 
   if (isInvalidKeyError(effectiveStatus, conciseReason)) {
-    return `Gemini API Key अमान्य या restricted है (HTTP ${effectiveStatus || 403}): ${conciseReason.slice(0, 140)}। "🔑 Set API Key" में सही Key सेव करें — तब तक Excel/CSV Import, Manual Khatabook और Supabase Sync चालू हैं।`;
+    return `Gemini API Key अमान्य या restricted है (HTTP ${effectiveStatus || 403}): ${conciseReason.slice(0, 140)}${triedSuffix}। "🔑 Set API Key" में सही Key सेव करें — तब तक Excel/CSV Import, Manual Khatabook और Supabase Sync चालू हैं।`;
   }
   if (effectiveStatus === 404) {
-    return `Gemini API model/endpoint उपलब्ध नहीं है (HTTP 404): ${conciseReason.slice(0, 140)}${triedSuffix}। "🔑 Set API Key" जांचें या Retry Scan करें — Excel/CSV Import और Manual Khatabook Entry चालू हैं।`;
+    return `Gemini model/endpoint उपलब्ध नहीं है (HTTP 404): ${conciseReason.slice(0, 150)}${triedSuffix}। "🔑 Set API Key" में Model बदलें या Retry करें — Excel/CSV Import और Manual Khatabook Entry चालू हैं।`;
   }
   if (effectiveStatus === 400) {
     return `Gemini request अमान्य है (HTTP 400): ${conciseReason.slice(0, 150)}${triedSuffix}`;
   }
   if (effectiveStatus === 429) {
-    return `Gemini API quota / rate limit समाप्त है (HTTP 429): ${conciseReason.slice(0, 120)}। कृपया Google AI Studio में अपना billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें — तब तक "Excel / CSV Import" और "Manual Khatabook Entry" चालू हैं।`;
+    return `Gemini API quota / rate limit समाप्त है (HTTP 429): ${conciseReason.slice(0, 120)}${triedSuffix}। कृपया Google AI Studio में अपना billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें — तब तक "Excel / CSV Import" और "Manual Khatabook Entry" चालू हैं।`;
   }
   if (effectiveStatus === 0) {
-    return `Gemini से नेटवर्क संपर्क नहीं हो पाया: ${conciseReason.slice(0, 140)}। Internet जांचें या Retry Scan दबाएं — Excel/CSV Import और Manual Khatabook चालू हैं।`;
+    return `Gemini से नेटवर्क संपर्क नहीं हो पाया: ${conciseReason.slice(0, 140)}${triedSuffix}। Internet जांचें या Retry Scan दबाएं — Excel/CSV Import और Manual Khatabook चालू हैं।`;
   }
   return `Gemini AI त्रुटि (HTTP ${effectiveStatus}): ${conciseReason.slice(0, 150)}${triedSuffix} — Excel/CSV Import और Manual Khatabook चालू हैं।`;
+}
+
+function scoreDiscoveredModel(name: string): number {
+  const n = normalizeGeminiModelId(name).toLowerCase();
+  if (n === 'gemini-3.5-flash-lite' || n.includes('3.5-flash-lite')) return 200;
+  if (n === 'gemini-3.5-flash' || n.includes('3.5-flash')) return 190;
+  if (n === 'gemini-2.5-flash-lite' || n.includes('2.5-flash-lite')) return 160;
+  if (n === 'gemini-2.5-flash' || n.includes('2.5-flash')) return 150;
+  if (n.includes('3.1-flash-lite')) return 140;
+  if (n.includes('4-hydrogen')) return 135;
+  if (n.includes('flash-latest')) return 110;
+  if (n.includes('flash') && !n.includes('2.0') && !n.includes('1.5')) return 80;
+  if (n.includes('2.0') || n.includes('1.5') || n.includes('thinking') || n.includes('exp')) return -50;
+  return 20;
 }
 
 async function fetchModelsFromEndpoint(
@@ -166,10 +229,12 @@ async function fetchModelsFromEndpoint(
       !m.supportedGenerationMethods ||
       m.supportedGenerationMethods.includes('generateContent')
     )
-    .map((m) => m.name.replace(/^models\//, ''))
+    .map((m) => normalizeGeminiModelId(m.name))
     .filter(
       (n) =>
         n.includes('gemini') &&
+        !n.includes('gemini-2.0') &&
+        !n.includes('gemini-1.5') &&
         !n.includes('embedding') &&
         !n.includes('tts') &&
         !n.includes('imagen') &&
@@ -177,39 +242,76 @@ async function fetchModelsFromEndpoint(
         !n.includes('veo')
     );
 
-  models.sort((a, b) => {
-    const score = (n: string) =>
-      (n.includes('2.5-flash') && !n.includes('lite') ? 120 : 0) +
-      (n.includes('2.5-flash-lite') ? 115 : 0) +
-      (n.includes('2.0-flash') ? 105 : 0) +
-      (n.includes('flash-latest') ? 95 : 0) +
-      (n.includes('flash') ? 60 : 0) -
-      (n.includes('thinking') || n.includes('exp') ? 25 : 0);
-    return score(b) - score(a);
-  });
+  models.sort((a, b) => scoreDiscoveredModel(b) - scoreDiscoveredModel(a));
 
   return { ok: true, status: resp.status, rawErr: '', models };
 }
 
-async function verifyKeyDirectWithGemini(key: string): Promise<KeyCheckResult> {
+async function probeModelMetadata(
+  key: string,
+  model: string,
+  apiVersion: 'v1beta' | 'v1'
+): Promise<{ ok: boolean; status: number; rawErr: string }> {
+  const cleanModel = normalizeGeminiModelId(model);
+  const resp = await fetch(
+    `https://generativelanguage.googleapis.com/${apiVersion}/models/${encodeURIComponent(cleanModel)}?key=${encodeURIComponent(key)}`
+  );
+  if (resp.ok) return { ok: true, status: resp.status, rawErr: '' };
+  const rawErr = await resp.text().catch(() => resp.statusText);
+  return { ok: false, status: resp.status, rawErr };
+}
+
+async function verifyKeyDirectWithGemini(
+  key: string,
+  preferredModel?: string
+): Promise<KeyCheckResult> {
   const cleanKey = sanitizeGeminiApiKey(key);
+  const candidates = getEffectiveGeminiModels(preferredModel);
+  const primaryModel = candidates[0] || PRIMARY_DEFAULT_GEMINI_MODEL;
+  const triedModels: string[] = [];
   try {
     let check = await fetchModelsFromEndpoint(cleanKey, 'v1beta');
+    let usedVer: 'v1beta' | 'v1' = 'v1beta';
     if (!check.ok && check.status === 404) {
       const v1Check = await fetchModelsFromEndpoint(cleanKey, 'v1');
-      if (v1Check.ok) check = v1Check;
+      if (v1Check.ok) {
+        check = v1Check;
+        usedVer = 'v1';
+      }
     }
     if (!check.ok) {
+      triedModels.push(`${primaryModel} (${usedVer})`);
       return {
         ok: false,
         savedLocally: true,
-        error: formatGeminiHttpError(check.status, check.rawErr),
+        activeModel: primaryModel,
+        apiVersion: usedVer,
+        error: formatGeminiHttpError(check.status, check.rawErr, triedModels),
       };
     }
+
+    let resolvedModel = candidates.find((c) => check.models.includes(c)) || '';
+    if (!resolvedModel) {
+      for (const ver of ['v1beta', 'v1'] as const) {
+        triedModels.push(`${primaryModel} (${ver})`);
+        const probe = await probeModelMetadata(cleanKey, primaryModel, ver);
+        if (probe.ok) {
+          resolvedModel = primaryModel;
+          usedVer = ver;
+          break;
+        }
+      }
+    }
+    if (!resolvedModel) {
+      resolvedModel = check.models[0] || primaryModel;
+    }
+
     return {
       ok: true,
       savedLocally: true,
       modelsCount: check.models.length,
+      activeModel: resolvedModel,
+      apiVersion: usedVer,
     };
   } catch (err) {
     return {
@@ -223,18 +325,24 @@ async function verifyKeyDirectWithGemini(key: string): Promise<KeyCheckResult> {
   }
 }
 
-export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResult> {
+export async function verifyGeminiApiKey(
+  apiKey?: string,
+  preferredModel?: string
+): Promise<KeyCheckResult> {
   const candidate = sanitizeGeminiApiKey(apiKey) || getStoredGeminiApiKey();
+  const cleanPreferred =
+    normalizeGeminiModelId(preferredModel) || getStoredGeminiModel() || PRIMARY_DEFAULT_GEMINI_MODEL;
   const headers = getHeaders();
   if (candidate) {
     headers['x-gemini-api-key'] = candidate;
   }
+  headers['x-gemini-model'] = cleanPreferred;
 
   try {
     const res = await fetch('/api/gemini/verify-key', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ apiKey: candidate }),
+      body: JSON.stringify({ apiKey: candidate, preferredModel: cleanPreferred }),
     });
 
     if (res.status === 404) {
@@ -248,7 +356,7 @@ export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResul
         };
       }
       setStoredGeminiApiKey(candidate);
-      return await verifyKeyDirectWithGemini(candidate);
+      return await verifyKeyDirectWithGemini(candidate, cleanPreferred);
     }
 
     const body = (await res.json().catch(() => ({}))) as {
@@ -256,7 +364,10 @@ export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResul
       missingKey?: boolean;
       modelsCount?: number;
       usingServerEnv?: boolean;
+      activeModel?: string;
+      apiVersion?: 'v1beta' | 'v1';
       upstreamStatus?: number;
+      triedModels?: string[];
       error?: string;
     };
 
@@ -266,9 +377,11 @@ export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResul
         ok: false,
         savedLocally: Boolean(candidate),
         missingKey: Boolean(body.missingKey),
+        activeModel: body.activeModel || cleanPreferred,
+        apiVersion: body.apiVersion,
         error:
           body.error ||
-          formatGeminiHttpError(body.upstreamStatus || res.status),
+          formatGeminiHttpError(body.upstreamStatus || res.status, undefined, body.triedModels),
       };
     }
 
@@ -280,11 +393,13 @@ export async function verifyGeminiApiKey(apiKey?: string): Promise<KeyCheckResul
       savedLocally: Boolean(candidate),
       modelsCount: body.modelsCount || 0,
       usingServerEnv: Boolean(body.usingServerEnv),
+      activeModel: body.activeModel || cleanPreferred,
+      apiVersion: body.apiVersion || 'v1beta',
     };
   } catch (err) {
     if (candidate) {
       setStoredGeminiApiKey(candidate);
-      return await verifyKeyDirectWithGemini(candidate);
+      return await verifyKeyDirectWithGemini(candidate, cleanPreferred);
     }
     return {
       ok: false,
@@ -332,7 +447,8 @@ async function directGeminiGenerate<T>(
   parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>,
   jsonMode: boolean,
   signal?: AbortSignal,
-  fastMode = false
+  fastMode = false,
+  preferredModel?: string
 ): Promise<{ text: string; modelUsed: string; parsed?: T }> {
   const cleanKey = sanitizeGeminiApiKey(apiKey);
   if (!cleanKey) {
@@ -353,7 +469,7 @@ async function directGeminiGenerate<T>(
     if (!bestStatus && status === 0) {
       bestStatus = 0;
       bestErrMsg = msg;
-    } else if (!bestErrMsg || priority(status) >= priority(bestStatus)) {
+    } else if (!bestErrMsg || (status === 404 && bestStatus === 404 ? false : priority(status) >= priority(bestStatus))) {
       bestStatus = status;
       bestErrMsg = msg;
     }
@@ -365,7 +481,8 @@ async function directGeminiGenerate<T>(
     model: string,
     apiVersion: 'v1beta' | 'v1'
   ): Promise<{ text: string; modelUsed: string; parsed?: T } | null> => {
-    const cleanModel = model.replace(/^models\//, '');
+    const cleanModel = normalizeGeminiModelId(model);
+    if (!cleanModel) return null;
     const sig = `${apiVersion}:${cleanModel}`;
     if (attemptedSignatures.has(sig)) return null;
     attemptedSignatures.add(sig);
@@ -556,8 +673,8 @@ async function directGeminiGenerate<T>(
     }
   };
 
-  // Phase 1: Try curated Gemini models on v1beta (fast 2-model pair in scanner fastMode)
-  const initialModels = fastMode ? FAST_DIRECT_MODELS : DIRECT_FALLBACK_MODELS;
+  // Phase 1: Try gemini-3.5-flash-lite first (or override), then ordered fallback candidates on v1beta
+  const initialModels = getEffectiveGeminiModels(preferredModel);
   for (const model of initialModels) {
     const out = await runCandidate(model, 'v1beta');
     if (out) return out;
@@ -597,9 +714,9 @@ async function directGeminiGenerate<T>(
     }
   }
 
-  // Phase 3: Try core models directly on stable v1 endpoint as final fallback (skip on 429 or fastMode 504)
+  // Phase 3: Try ordered models on v1 endpoint as fallback (skip on 429 or fastMode 504)
   if (bestStatus !== 429 && !(fastMode && bestStatus === 504)) {
-    for (const model of ['gemini-2.5-flash-lite', 'gemini-2.5-flash']) {
+    for (const model of initialModels) {
       const out = await runCandidate(model, 'v1');
       if (out) return out;
     }
@@ -619,10 +736,12 @@ export async function callGeminiExtract<T = unknown>(params: {
   systemPrompt?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  preferredModel?: string;
 }): Promise<{ data: T; rawText: string; modelUsed: string }> {
   const controller = new AbortController();
   const isFastScan = params.task === 'scanner_page' || params.task === 'khatabook';
   const timeoutMs = params.timeoutMs ?? (isFastScan ? 24000 : 45000);
+  const preferredModel = normalizeGeminiModelId(params.preferredModel) || getStoredGeminiModel();
   let timedOut = false;
 
   const onExternalAbort = () => controller.abort();
@@ -655,7 +774,15 @@ export async function callGeminiExtract<T = unknown>(params: {
       params.accountsContext || [],
       params.systemPrompt
     );
-    const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal, isFastScan);
+    const direct = await directGeminiGenerate<T>(
+      key,
+      sys,
+      parts,
+      true,
+      controller.signal,
+      isFastScan,
+      preferredModel
+    );
     return {
       data: direct.parsed as T,
       rawText: direct.text,
@@ -670,7 +797,7 @@ export async function callGeminiExtract<T = unknown>(params: {
       res = await fetch('/api/gemini/extract', {
         method: 'POST',
         headers: getHeaders(),
-        body: JSON.stringify({ ...payloadBody, timeoutMs }),
+        body: JSON.stringify({ ...payloadBody, timeoutMs, preferredModel }),
         signal: controller.signal,
       });
     } catch (fetchErr) {
@@ -715,7 +842,9 @@ export async function callGeminiExtract<T = unknown>(params: {
     if (err instanceof Error && err.name === 'AbortError') {
       if (timedOut) {
         throw new Error(
-          `AI scan timed out (${Math.round(timeoutMs / 1000)}s). Retry Scan दबाएं या 1–2 पेज बैच स्कैन करें।`
+          `AI scan timed out (${Math.round(timeoutMs / 1000)}s) [Model: ${
+            preferredModel || PRIMARY_DEFAULT_GEMINI_MODEL
+          }]. Retry Scan दबाएं या 1–2 पेज बैच स्कैन करें।`
         );
       }
       const cancelled = new Error('Scan stopped by user');
@@ -732,13 +861,42 @@ export async function callGeminiExtract<T = unknown>(params: {
 export async function callGeminiChat(params: {
   messages: { role: 'user' | 'assistant'; content: string }[];
   ledgerContext: string;
+  preferredModel?: string;
 }): Promise<{ reply: string; modelUsed: string }> {
+  const preferredModel = normalizeGeminiModelId(params.preferredModel) || getStoredGeminiModel();
+  const tryDirectChat = async () => {
+    const key = getStoredGeminiApiKey();
+    if (!key) return null;
+    const conversation = params.messages
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
+      .join('\n\n');
+    const sys = `You are Dhanlaxmi Smart Hisab AI — an expert Indian CA, Tally Dr./Cr. accountant, and CSC/E-Mitra shop advisor. Reply in the user's language (Hindi, Hinglish, or English) with ₹ formatting based strictly on:\n${params.ledgerContext}`;
+    const direct = await directGeminiGenerate(
+      key,
+      sys,
+      [{ text: conversation || 'Namaste! Mere shop ka aaj ka hisab batao.' }],
+      false,
+      undefined,
+      false,
+      preferredModel
+    );
+    return { reply: direct.text, modelUsed: direct.modelUsed };
+  };
+
   try {
-    const res = await fetch('/api/gemini/chat', {
-      method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify(params),
-    });
+    let res: Response;
+    try {
+      res = await fetch('/api/gemini/chat', {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({ ...params, preferredModel }),
+      });
+    } catch {
+      const directRes = await tryDirectChat();
+      if (directRes) return directRes;
+      throw new Error('Unable to reach Gemini AI chat backend — manual accounting remains active.');
+    }
+
     if (res.ok) {
       return (await res.json()) as { reply: string; modelUsed: string };
     }
@@ -748,26 +906,13 @@ export async function callGeminiChat(params: {
       triedModels?: string[];
     } | null;
 
-    if (res.status === 404 || errBody?.upstreamStatus === 404) {
-      const key = getStoredGeminiApiKey();
-      if (key) {
-        const conversation = params.messages
-          .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
-          .join('\n\n');
-        const sys = `You are Dhanlaxmi Smart Hisab AI — an expert Indian CA, Tally Dr./Cr. accountant, and CSC/E-Mitra shop advisor. Reply in the user's language (Hindi, Hinglish, or English) with ₹ formatting based strictly on:\n${params.ledgerContext}`;
-        const direct = await directGeminiGenerate(
-          key,
-          sys,
-          [{ text: conversation || 'Namaste! Mere shop ka aaj ka hisab batao.' }],
-          false
-        );
-        return { reply: direct.text, modelUsed: direct.modelUsed };
-      }
-      if (!errBody?.error) {
-        throw new Error(
-          'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Manual Accounting, Khatabook और Supabase Sync चालू हैं।'
-        );
-      }
+    const endpointMissing = res.status === 404 && !errBody?.error && !errBody?.upstreamStatus;
+    if (endpointMissing) {
+      const directRes = await tryDirectChat();
+      if (directRes) return directRes;
+      throw new Error(
+        'Gemini API Key सेट नहीं है। ऊपर "🔑 Set API Key" बटन दबाकर अपनी Key सेव करें — Manual Accounting, Khatabook और Supabase Sync चालू हैं।'
+      );
     }
 
     throw new Error(

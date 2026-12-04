@@ -40,7 +40,12 @@ import type {
   StandaloneKhatabookEntry,
   StatementPerspective,
 } from '../types/hisab';
-import { callGeminiExtract, getStoredGeminiApiKey } from '../lib/geminiClient';
+import {
+  PRIMARY_DEFAULT_GEMINI_MODEL,
+  callGeminiExtract,
+  getStoredGeminiApiKey,
+  getStoredGeminiModel,
+} from '../lib/geminiClient';
 import { formatINR, getDisplayBalance } from '../lib/accounting';
 import { learnGreenDebitAccounts } from '../lib/greenDebitRules';
 import {
@@ -715,8 +720,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       throw new Error(formatSplitFailureMessage(params.pageNumber, bandErrors, priorFullPageErr));
     };
 
+    const activeModelLabel = getStoredGeminiModel() || PRIMARY_DEFAULT_GEMINI_MODEL;
     // Always try a single fast pass first (24s) with lightweight 1024px image before any split
-    params.onStatus?.(`Page ${params.pageNumber}: Fast single-pass AI scan (max 24s)...`);
+    params.onStatus?.(
+      `Page ${params.pageNumber}: Fast single-pass AI scan (${activeModelLabel}, max 24s)...`
+    );
     try {
       const payload = await callOnce(params.base64, params.mimeType, basePrompt, 24000);
       return { payload };
