@@ -2359,12 +2359,16 @@ export function summarizeScanError(err: unknown): ScanErrorSummary {
     .replace(/\s+at\s+\/.*$/i, '')
     .trim();
 
-  const summary = concise
+  let summary = concise
     ? concise.toLowerCase().includes(codeTag.toLowerCase()) ||
       (httpCode && concise.includes(httpCode))
-      ? concise.slice(0, 170)
-      : `${codeTag}: ${concise.slice(0, 140)}`
+      ? concise.slice(0, 190)
+      : `${codeTag}: ${concise.slice(0, 150)}`
     : codeTag;
+
+  if (isRateLimit) {
+    summary = `HTTP 429 API Quota / Rate Limit समाप्त: Google AI Studio में billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें (${concise.slice(0, 100) || 'Quota exceeded'})। नीचे "Excel / CSV Import" और "Manual Khatabook Entry" चालू हैं।`;
+  }
 
   return {
     codeTag,

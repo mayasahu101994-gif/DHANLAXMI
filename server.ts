@@ -22,6 +22,7 @@ const PRIMARY_MODELS = [
   'gemini-2.0-flash',
   'gemini-flash-latest',
 ];
+const FAST_OCR_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
 const discoveredModelsByKeyPrefix = new Map<string, { ts: number; models: string[] }>();
 
 function sanitizeServerKey(raw?: string | null): string {
@@ -190,9 +191,9 @@ async function callGeminiWithFallback(
     }
   };
   const perModelTimeoutMs = options.timeoutMs
-    ? Math.max(15000, Math.min(85000, Math.round(options.timeoutMs * 0.72)))
+    ? Math.max(10000, Math.min(35000, Math.round(options.timeoutMs * 0.78)))
     : options.fastOcr
-    ? 50000
+    ? 20000
     : 25000;
 
   const tryList = async (models: string[]): Promise<{ text: string; modelUsed: string } | null> => {
@@ -246,9 +247,23 @@ async function callGeminiWithFallback(
             triedModels
           );
         }
+        // Stop immediately on HTTP 429 quota/rate-limit so we don't waste quota retrying other models
+        if (parsed.status === 429 || parsed.message.toLowerCase().includes('quota') || parsed.message.toLowerCase().includes('resource_exhausted')) {
+          throw new GeminiFallbackError(
+            `Gemini API quota / rate limit समाप्त (HTTP 429): ${parsed.message}. Google AI Studio में billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें — Excel / CSV Import और Manual Khatabook Entry चालू हैं।`,
+            429,
+            triedModels
+          );
+        }
+        if (options.fastOcr && parsed.status === 504) {
+          throw new GeminiFallbackError(
+            `AI scan timed out (${Math.round(perModelTimeoutMs / 1000)}s, HTTP 504): ${parsed.message}`,
+            504,
+            triedModels
+          );
+        }
         if (isFallbackWorthyError(err)) {
-          const delayMs = parsed.status === 429 ? 650 : 150;
-          await new Promise((r) => setTimeout(r, delayMs));
+          await new Promise((r) => setTimeout(r, 100));
           continue;
         }
         throw new GeminiFallbackError(
@@ -261,56 +276,68 @@ async function callGeminiWithFallback(
     return null;
   };
 
-  const primaryRes = await tryList(PRIMARY_MODELS);
+  const primaryList = options.fastOcr ? FAST_OCR_MODELS : PRIMARY_MODELS;
+  const primaryRes = await tryList(primaryList);
   if (primaryRes) return primaryRes;
 
-  const discovered = await discoverModels(cleanKey);
-  const remaining = discovered.filter((m) => !triedModels.includes(m)).slice(0, 3);
-  if (remaining.length > 0) {
-    const discRes = await tryList(remaining);
-    if (discRes) return discRes;
+  let remaining: string[] = [];
+  if (!options.fastOcr) {
+    const discovered = await discoverModels(cleanKey);
+    remaining = discovered.filter((m) => !triedModels.includes(m)).slice(0, 3);
+    if (remaining.length > 0) {
+      const discRes = await tryList(remaining);
+      if (discRes) return discRes;
+    }
   }
 
-  // Final v1 REST fallback in case v1beta rejected model or systemInstruction
-  for (const model of [remaining[0], 'gemini-2.5-flash', 'gemini-2.5-flash-lite'].filter(Boolean) as string[]) {
-    try {
-      triedModels.push(`${model} (v1)`);
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(
-          model
-        )}:generateContent?key=${encodeURIComponent(cleanKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(perModelTimeoutMs),
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [{ text: `${options.systemInstruction}\n\n---\n` }, ...options.parts],
-              },
-            ],
-          }),
+  // Final v1 REST fallback in case v1beta rejected model or systemInstruction (skip if already 429 or 504 in fastOcr)
+  const skipV1 = bestStatus === 429 || (Boolean(options.fastOcr) && bestStatus === 504);
+  if (!skipV1) {
+    for (const model of [remaining[0], 'gemini-2.5-flash-lite', 'gemini-2.5-flash'].filter(Boolean) as string[]) {
+      try {
+        triedModels.push(`${model} (v1)`);
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(
+            model
+          )}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(perModelTimeoutMs),
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [{ text: `${options.systemInstruction}\n\n---\n` }, ...options.parts],
+                },
+              ],
+            }),
+          }
+        );
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text =
+            data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+          return { text, modelUsed: `${model} (v1)` };
         }
-      );
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text =
-          data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-        return { text, modelUsed: `${model} (v1)` };
+        const errText = await resp.text().catch(() => resp.statusText);
+        const parsedRestErr = parseServerGeminiErr(errText);
+        recordErr(resp.status || parsedRestErr.status, parsedRestErr.message || resp.statusText);
+        if (resp.status === 429) {
+          throw new GeminiFallbackError(
+            `Gemini API quota / rate limit समाप्त (HTTP 429): ${parsedRestErr.message || resp.statusText}. Google AI Studio में billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें — Excel / CSV Import और Manual Khatabook Entry चालू हैं।`,
+            429,
+            triedModels
+          );
+        }
+      } catch (restErr) {
+        if (restErr instanceof GeminiFallbackError) throw restErr;
+        const msg = restErr instanceof Error ? restErr.message : 'REST fallback failed';
+        const status = msg.toLowerCase().includes('timeout') || msg.toLowerCase().includes('abort') ? 504 : 502;
+        recordErr(status, msg);
       }
-      const errText = await resp.text().catch(() => resp.statusText);
-      const parsedRestErr = parseServerGeminiErr(errText);
-      recordErr(resp.status || parsedRestErr.status, parsedRestErr.message || resp.statusText);
-      if (resp.status === 429) {
-        await new Promise((r) => setTimeout(r, 650));
-      }
-    } catch (restErr) {
-      const msg = restErr instanceof Error ? restErr.message : 'REST fallback failed';
-      const status = msg.toLowerCase().includes('timeout') || msg.toLowerCase().includes('abort') ? 504 : 502;
-      recordErr(status, msg);
     }
   }
 
@@ -945,7 +972,12 @@ ${ledgerContext}`;
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const runningUnderTsx = process.execArgv.some((arg) => arg.includes('tsx'));
+  const isDevLifecycle = process.env.npm_lifecycle_event === 'dev';
+  const isDevMode =
+    process.env.NODE_ENV !== 'production' && (isDevLifecycle || runningUnderTsx);
+
+  if (isDevMode) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -956,7 +988,12 @@ ${ledgerContext}`;
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      const indexPath = path.join(distDir, 'index.html');
+      if (!fs.existsSync(indexPath)) {
+        res.status(503).send('Application build not found. Run npm run build.');
+        return;
+      }
+      res.sendFile(indexPath);
     });
   }
 
@@ -965,4 +1002,7 @@ ${ledgerContext}`;
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

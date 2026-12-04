@@ -1,11 +1,12 @@
 export const GEMINI_KEY_STORAGE_KEY = 'dhanlaxmi_gemini_api_key';
 
 const DIRECT_FALLBACK_MODELS = [
-  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-2.0-flash',
   'gemini-flash-latest',
 ];
+const FAST_DIRECT_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
 
 export function sanitizeGeminiApiKey(raw?: string | null): string {
   return String(raw || '').replace(/\s+/g, '');
@@ -131,7 +132,7 @@ function formatGeminiHttpError(
     return `Gemini request अमान्य है (HTTP 400): ${conciseReason.slice(0, 150)}${triedSuffix}`;
   }
   if (effectiveStatus === 429) {
-    return `Gemini API quota / rate limit समाप्त है (HTTP 429): ${conciseReason.slice(0, 140)}। थोड़ी देर बाद Retry करें या Excel/CSV Import व Manual Khatabook उपयोग करें।`;
+    return `Gemini API quota / rate limit समाप्त है (HTTP 429): ${conciseReason.slice(0, 120)}। कृपया Google AI Studio में अपना billing/quota चेक करें या दूसरा Google AI Studio billing project चुनें — तब तक "Excel / CSV Import" और "Manual Khatabook Entry" चालू हैं।`;
   }
   if (effectiveStatus === 0) {
     return `Gemini से नेटवर्क संपर्क नहीं हो पाया: ${conciseReason.slice(0, 140)}। Internet जांचें या Retry Scan दबाएं — Excel/CSV Import और Manual Khatabook चालू हैं।`;
@@ -330,7 +331,8 @@ async function directGeminiGenerate<T>(
   systemInstruction: string,
   parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>,
   jsonMode: boolean,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fastMode = false
 ): Promise<{ text: string; modelUsed: string; parsed?: T }> {
   const cleanKey = sanitizeGeminiApiKey(apiKey);
   if (!cleanKey) {
@@ -430,16 +432,16 @@ async function directGeminiGenerate<T>(
         if (isInvalidKeyError(resp.status, errBodyText)) {
           throw new Error(formatGeminiHttpError(resp.status, errBodyText, triedModels));
         }
-        // Retry next model/version on 404, 400 (model/schema unsupported), 429, or 5xx
+        // Stop immediately on HTTP 429 quota/rate-limit to avoid wasting quota on extra fallback calls
+        if (resp.status === 429 || errBodyText.toLowerCase().includes('quota') || errBodyText.toLowerCase().includes('resource_exhausted')) {
+          throw new Error(formatGeminiHttpError(429, errBodyText, triedModels));
+        }
+        // Retry next model/version on 404, 400 (model/schema unsupported), or 5xx
         if (
           resp.status === 404 ||
           resp.status === 400 ||
-          resp.status === 429 ||
           resp.status >= 500
         ) {
-          if (resp.status === 429 && !signal?.aborted) {
-            await new Promise((r) => setTimeout(r, 650));
-          }
           return null;
         }
         throw new Error(formatGeminiHttpError(resp.status, errBodyText, triedModels));
@@ -540,6 +542,7 @@ async function directGeminiGenerate<T>(
         err instanceof Error &&
         (err.message.includes('HTTP 401') ||
           err.message.includes('HTTP 403') ||
+          err.message.includes('HTTP 429') ||
           err.message.includes('अमान्य'))
       ) {
         throw err;
@@ -553,46 +556,53 @@ async function directGeminiGenerate<T>(
     }
   };
 
-  // Phase 1: Try curated Gemini models on v1beta
-  for (const model of DIRECT_FALLBACK_MODELS) {
+  // Phase 1: Try curated Gemini models on v1beta (fast 2-model pair in scanner fastMode)
+  const initialModels = fastMode ? FAST_DIRECT_MODELS : DIRECT_FALLBACK_MODELS;
+  for (const model of initialModels) {
     const out = await runCandidate(model, 'v1beta');
     if (out) return out;
   }
 
-  // Phase 2: Dynamically discover available generateContent models for this API key (v1beta -> v1)
-  try {
-    const discBeta = await fetchModelsFromEndpoint(cleanKey, 'v1beta', signal);
-    if (!discBeta.ok && isInvalidKeyError(discBeta.status, discBeta.rawErr)) {
-      throw new Error(formatGeminiHttpError(discBeta.status, discBeta.rawErr, triedModels));
-    }
-    if (discBeta.ok && discBeta.models.length > 0) {
-      for (const m of discBeta.models.slice(0, 4)) {
-        const out = await runCandidate(m, 'v1beta');
-        if (out) return out;
+  // Phase 2: Dynamically discover available generateContent models for this API key (skip in fastMode)
+  if (!fastMode) {
+    try {
+      const discBeta = await fetchModelsFromEndpoint(cleanKey, 'v1beta', signal);
+      if (!discBeta.ok && isInvalidKeyError(discBeta.status, discBeta.rawErr)) {
+        throw new Error(formatGeminiHttpError(discBeta.status, discBeta.rawErr, triedModels));
       }
-    }
+      if (discBeta.ok && discBeta.models.length > 0) {
+        for (const m of discBeta.models.slice(0, 4)) {
+          const out = await runCandidate(m, 'v1beta');
+          if (out) return out;
+        }
+      }
 
-    const discV1 = await fetchModelsFromEndpoint(cleanKey, 'v1', signal);
-    if (discV1.ok && discV1.models.length > 0) {
-      for (const m of discV1.models.slice(0, 3)) {
-        const out = await runCandidate(m, 'v1');
-        if (out) return out;
+      const discV1 = await fetchModelsFromEndpoint(cleanKey, 'v1', signal);
+      if (discV1.ok && discV1.models.length > 0) {
+        for (const m of discV1.models.slice(0, 3)) {
+          const out = await runCandidate(m, 'v1');
+          if (out) return out;
+        }
       }
-    }
-  } catch (discErr) {
-    if (discErr instanceof Error && discErr.name === 'AbortError') throw discErr;
-    if (
-      discErr instanceof Error &&
-      (discErr.message.includes('HTTP 401') || discErr.message.includes('HTTP 403'))
-    ) {
-      throw discErr;
+    } catch (discErr) {
+      if (discErr instanceof Error && discErr.name === 'AbortError') throw discErr;
+      if (
+        discErr instanceof Error &&
+        (discErr.message.includes('HTTP 401') ||
+          discErr.message.includes('HTTP 403') ||
+          discErr.message.includes('HTTP 429'))
+      ) {
+        throw discErr;
+      }
     }
   }
 
-  // Phase 3: Try core models directly on stable v1 endpoint as final fallback
-  for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite']) {
-    const out = await runCandidate(model, 'v1');
-    if (out) return out;
+  // Phase 3: Try core models directly on stable v1 endpoint as final fallback (skip on 429 or fastMode 504)
+  if (bestStatus !== 429 && !(fastMode && bestStatus === 504)) {
+    for (const model of ['gemini-2.5-flash-lite', 'gemini-2.5-flash']) {
+      const out = await runCandidate(model, 'v1');
+      if (out) return out;
+    }
   }
 
   throw new Error(formatGeminiHttpError(bestStatus || lastStatus, bestErrMsg || lastErrMsg, triedModels));
@@ -611,7 +621,8 @@ export async function callGeminiExtract<T = unknown>(params: {
   timeoutMs?: number;
 }): Promise<{ data: T; rawText: string; modelUsed: string }> {
   const controller = new AbortController();
-  const timeoutMs = params.timeoutMs ?? 70000;
+  const isFastScan = params.task === 'scanner_page' || params.task === 'khatabook';
+  const timeoutMs = params.timeoutMs ?? (isFastScan ? 24000 : 45000);
   let timedOut = false;
 
   const onExternalAbort = () => controller.abort();
@@ -644,7 +655,7 @@ export async function callGeminiExtract<T = unknown>(params: {
       params.accountsContext || [],
       params.systemPrompt
     );
-    const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal);
+    const direct = await directGeminiGenerate<T>(key, sys, parts, true, controller.signal, isFastScan);
     return {
       data: direct.parsed as T,
       rawText: direct.text,

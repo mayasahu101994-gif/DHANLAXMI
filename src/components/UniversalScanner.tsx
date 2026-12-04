@@ -91,8 +91,8 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 
 async function compressImageDataUrl(
   dataUrl: string,
-  maxDim = 1360,
-  quality = 0.72
+  maxDim = 1024,
+  quality = 0.68
 ): Promise<{ dataUrl: string; base64: string; mimeType: string; width: number; height: number }> {
   if (typeof window === 'undefined' || !dataUrl.startsWith('data:image/')) {
     return {
@@ -115,8 +115,8 @@ async function compressImageDataUrl(
       const img = new Image();
       img.onload = () => {
         try {
-          const w = img.naturalWidth || img.width || 1280;
-          const h = img.naturalHeight || img.height || 960;
+          const w = img.naturalWidth || img.width || 1024;
+          const h = img.naturalHeight || img.height || 768;
           const scale = Math.min(1, maxDim / Math.max(1, w, h));
           const canvas = document.createElement('canvas');
           canvas.width = Math.max(1, Math.round(w * scale));
@@ -164,8 +164,8 @@ interface HorizontalImageBand {
 async function cropImageIntoHorizontalBands(
   dataUrl: string,
   bandCount: 2 | 3 = 2,
-  maxDim = 1360,
-  quality = 0.72
+  maxDim = 1024,
+  quality = 0.68
 ): Promise<HorizontalImageBand[]> {
   if (typeof window === 'undefined' || !dataUrl.startsWith('data:image/')) {
     return [];
@@ -479,7 +479,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     const video = videoRef.current;
     if (!video || !video.videoWidth) return;
     const canvas = document.createElement('canvas');
-    const maxDim = 1360;
+    const maxDim = 1024;
     const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
     canvas.width = Math.round(video.videoWidth * scale);
     canvas.height = Math.round(video.videoHeight * scale);
@@ -488,7 +488,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const outW = canvas.width;
     const outH = canvas.height;
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
     canvas.width = 0;
     canvas.height = 0;
     setCameraPhotos((prev) => [
@@ -554,7 +554,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       if (cancelScanRef.current || params.signal?.aborted) return true;
       if (err instanceof Error && err.name === 'AbortError') return true;
       const info = summarizeScanError(err);
-      if (info.isAuthOrMissingKey) return true;
+      if (info.isAuthOrMissingKey || info.isRateLimit) return true;
       const msg = err instanceof Error ? err.message : String(err || '');
       return (
         msg.includes('(400)') ||
@@ -569,6 +569,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       return (
         msg.includes('timed out') ||
         msg.includes('timeout') ||
+        msg.includes('504') ||
         msg.includes('json') ||
         msg.includes('empty response') ||
         msg.includes('unexpected end')
@@ -600,34 +601,28 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
     const basePrompt = `Fast Concise OCR Page ${params.pageNumber} (mixed Hindi Devanagari, Gujarati, English handwriting & digits ०-९ / ૦-૯). ${params.contextHint} Keep JSON concise (short 2-6 word particulars, optional rawText, omit empty utr). Pair side/top Khatedar names with amounts in front or below and normalize numeric Debit/Credit/Balance.`;
 
-    const runSplitBandScan = async (
-      bandCount: 2 | 3,
-      reasonLabel: string,
-      allowFullPageFallback: boolean,
-      priorFullPageErr?: unknown
+    const runLightweightSplitFallback = async (
+      priorFullPageErr: unknown
     ): Promise<{ payload: PageExtractPayload; partialNote?: string }> => {
       if (!params.dataUrl) {
-        if (priorFullPageErr instanceof Error) throw priorFullPageErr;
-        throw new Error(`Page ${params.pageNumber} could not be split (missing image preview data).`);
+        throw priorFullPageErr instanceof Error
+          ? priorFullPageErr
+          : new Error(summarizeScanError(priorFullPageErr).summary);
       }
       params.onStatus?.(
-        `Page ${params.pageNumber}: ${reasonLabel} — splitting into ${bandCount} sections for fast scan...`
+        `Page ${params.pageNumber}: Single fast pass timed out — trying lightweight Top/Bottom split...`
       );
-      const bands = await cropImageIntoHorizontalBands(params.dataUrl, bandCount, 1360, 0.72);
+      const bands = await cropImageIntoHorizontalBands(params.dataUrl, 2, 1024, 0.68);
       if (bands.length === 0) {
-        if (priorFullPageErr instanceof Error) throw priorFullPageErr;
-        throw new Error(`Page ${params.pageNumber}: Unable to crop image into horizontal sections.`);
+        throw priorFullPageErr instanceof Error
+          ? priorFullPageErr
+          : new Error(summarizeScanError(priorFullPageErr).summary);
       }
 
       const okPayloads: PageExtractPayload[] = [];
       let carriedParty = '';
       let carriedHint = '';
-      const bandErrors: Array<{
-        label: string;
-        summary: string;
-        isRateLimit: boolean;
-        isTimeout: boolean;
-      }> = [];
+      const bandErrors: Array<{ label: string; summary: string }> = [];
 
       for (const band of bands) {
         if (cancelScanRef.current || params.signal?.aborted) {
@@ -643,10 +638,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           throw stopErr;
         }
 
-        // Gently space consecutive section calls to avoid bursting free/rate-limited API keys
         if (band.bandIndex > 1) {
-          const hadTransientFail = bandErrors.length > 0 || rateLimitDetectedRef.current;
-          await sleepMs(hadTransientFail ? 1600 : 550);
+          await sleepMs(350);
         }
 
         params.onStatus?.(
@@ -660,7 +653,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         const bandPrompt = `Fast Concise OCR Page ${params.pageNumber} (${band.label} ${band.bandIndex}/${band.totalBands}, mixed Hindi/Gujarati/English handwriting & digits ०-९/૦-૯). ${params.contextHint}${carryContext} Keep JSON concise (short 2-6 word particulars, omit empty utr). Pair side/top Khatedar names with amounts cleanly.`;
 
         try {
-          const bandPayload = await callOnce(band.base64, band.mimeType, bandPrompt, 65000);
+          const bandPayload = await callOnce(band.base64, band.mimeType, bandPrompt, 24000);
           okPayloads.push(bandPayload);
           const hint = cleanPartyName(bandPayload.accountHint);
           if (hint && !carriedHint) carriedHint = hint;
@@ -693,27 +686,21 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           const info = summarizeScanError(bandErr);
           if (info.isRateLimit) {
             rateLimitDetectedRef.current = true;
+            if (okPayloads.length === 0) {
+              throw new Error(info.summary);
+            }
+            bandErrors.push({ label: band.label, summary: info.summary });
+            break;
           }
           if (info.isAuthOrMissingKey) {
             if (okPayloads.length === 0) throw bandErr;
-            bandErrors.push({
-              label: band.label,
-              summary: info.summary,
-              isRateLimit: info.isRateLimit,
-              isTimeout: info.isTimeout,
-            });
+            bandErrors.push({ label: band.label, summary: info.summary });
             break;
           }
-          bandErrors.push({
-            label: band.label,
-            summary: info.summary,
-            isRateLimit: info.isRateLimit,
-            isTimeout: info.isTimeout,
-          });
+          bandErrors.push({ label: band.label, summary: info.summary });
         }
       }
 
-      // Keep any entries extracted from succeeded section(s), even if another section failed
       if (okPayloads.length > 0) {
         const merged = mergeBandPayloads(okPayloads);
         const partialNote =
@@ -721,87 +708,33 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             ? `Page ${params.pageNumber}: kept ${merged.rows?.length || 0} entries from ${okPayloads.length}/${bands.length} sections (${bandErrors
                 .map((b) => `${b.label}: ${b.summary}`)
                 .join('; ')})`
-            : `Page ${params.pageNumber}: scanned in ${bands.length} sections (${merged.rows?.length || 0} entries merged)`;
+            : `Page ${params.pageNumber}: scanned in ${bands.length} halves (${merged.rows?.length || 0} entries merged)`;
         return { payload: merged, partialNote };
-      }
-
-      // All split sections returned nothing: attempt a clean resized single full-page pass as fallback
-      if (allowFullPageFallback && params.dataUrl && !cancelScanRef.current && !params.signal?.aborted) {
-        const anyRateLimit = rateLimitDetectedRef.current || bandErrors.some((b) => b.isRateLimit);
-        const shortCause = bandErrors[0]?.summary || 'Split failed';
-        params.onStatus?.(
-          `Page ${params.pageNumber}: Split sections failed (${shortCause}) — cooling down & trying single resized page pass...`
-        );
-        await sleepMs(anyRateLimit ? 1800 : 700);
-        try {
-          const singleResized = await compressImageDataUrl(params.dataUrl, 1200, 0.68);
-          const fallbackPayload = await callOnce(
-            singleResized.base64 || params.base64,
-            singleResized.mimeType || params.mimeType,
-            basePrompt,
-            65000
-          );
-          return {
-            payload: fallbackPayload,
-            partialNote: `Page ${params.pageNumber}: recovered via resized single-page pass (${fallbackPayload.rows?.length || 0} entries)`,
-          };
-        } catch (fallbackErr) {
-          if (summarizeScanError(fallbackErr).isRateLimit) {
-            rateLimitDetectedRef.current = true;
-          }
-          throw new Error(formatSplitFailureMessage(params.pageNumber, bandErrors, fallbackErr));
-        }
       }
 
       throw new Error(formatSplitFailureMessage(params.pageNumber, bandErrors, priorFullPageErr));
     };
 
-    const aspectRatio =
-      params.width && params.height && params.width > 0 ? params.height / params.width : 0;
-
-    // Proactively split very tall/dense bahi-khata sheets into overlapping horizontal bands
-    if (params.dataUrl && aspectRatio >= 1.65) {
-      const bandCount: 2 | 3 = aspectRatio >= 2.25 ? 3 : 2;
-      return runSplitBandScan(bandCount, 'Dense/tall ledger page', true);
-    }
-
-    let lastErr: unknown = null;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      if (cancelScanRef.current || params.signal?.aborted) {
-        const stopErr = new Error('Scan stopped by user');
-        stopErr.name = 'AbortError';
-        throw stopErr;
+    // Always try a single fast pass first (24s) with lightweight 1024px image before any split
+    params.onStatus?.(`Page ${params.pageNumber}: Fast single-pass AI scan (max 24s)...`);
+    try {
+      const payload = await callOnce(params.base64, params.mimeType, basePrompt, 24000);
+      return { payload };
+    } catch (err) {
+      const info = summarizeScanError(err);
+      if (info.isRateLimit) {
+        rateLimitDetectedRef.current = true;
+        throw new Error(info.summary);
       }
-      const attemptStarted = Date.now();
-      try {
-        const fullTimeout = params.dataUrl ? 45000 : 70000;
-        const payload = await callOnce(params.base64, params.mimeType, basePrompt, fullTimeout);
-        return { payload };
-      } catch (err) {
-        lastErr = err;
-        const info = summarizeScanError(err);
-        if (info.isRateLimit) {
-          rateLimitDetectedRef.current = true;
-        }
-        const elapsedMs = Date.now() - attemptStarted;
-        if (isNonRetryableError(err)) {
-          throw err;
-        }
-        // Wait briefly before fallback if rate-limited, then try split halves on dense pages
-        if (params.dataUrl && (isTimeoutOrTruncated(err) || info.isRateLimit || elapsedMs > 15000 || attempt === 2)) {
-          if (info.isRateLimit) {
-            await sleepMs(1500);
-          }
-          return runSplitBandScan(2, 'Dense page split', false, err);
-        }
-        if (attempt < 2) {
-          await sleepMs(450);
-        }
+      if (isNonRetryableError(err)) {
+        throw err;
       }
+      // Only fall back to lightweight Top/Bottom split if single fast pass timed out (504) or truncated JSON
+      if (params.dataUrl && isTimeoutOrTruncated(err)) {
+        return runLightweightSplitFallback(err);
+      }
+      throw new Error(`Page ${params.pageNumber}: ${info.summary}`);
     }
-    throw lastErr instanceof Error
-      ? lastErr
-      : new Error(`Page ${params.pageNumber}: ${summarizeScanError(lastErr).summary}`);
   };
 
   const ingestExtractedPage = (
@@ -999,8 +932,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
             const baseVp = page.getViewport({ scale: 1 });
             const renderScale = Math.min(
-              1.65,
-              Math.max(1.0, 1360 / Math.max(1, baseVp.width, baseVp.height))
+              1.4,
+              Math.max(0.9, 1024 / Math.max(1, baseVp.width, baseVp.height))
             );
             const viewport = page.getViewport({ scale: renderScale });
             const canvas = document.createElement('canvas');
@@ -1017,7 +950,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               );
               width = canvas.width;
               height = canvas.height;
-              dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+              dataUrl = canvas.toDataURL('image/jpeg', 0.68);
               base64 = dataUrl.split(',')[1] || '';
 
               if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
@@ -1067,11 +1000,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           : '';
 
         const hasLocalKey = Boolean(getStoredGeminiApiKey() || hasApiKey);
-        const batchHasTallPage = batchPages.some(
-          (pg) => pg.width > 0 && pg.height / pg.width >= 1.65
-        );
-        const runPdfPage = async (pg: (typeof batchPages)[number], delayMs = 0) => {
-          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        const runPdfPage = async (pg: (typeof batchPages)[number]) => {
           try {
             let payload: PageExtractPayload | null = null;
             let usedLocalFallback = false;
@@ -1128,6 +1057,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             }
           } catch (pageErr) {
             failedPages.push(pg.pageNumber);
+            const errInfo = summarizeScanError(pageErr);
+            if (errInfo.isRateLimit || errInfo.isAuthOrMissingKey) {
+              rateLimitDetectedRef.current = true;
+            }
             if (!firstErrorMessage) {
               firstErrorMessage =
                 pageErr instanceof Error ? pageErr.message : String(pageErr || 'Scan failed');
@@ -1159,18 +1092,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           }
         };
 
-        if (rateLimitDetectedRef.current || batchHasTallPage) {
-          for (let b = 0; b < batchPages.length; b++) {
-            if (cancelScanRef.current) break;
-            await runPdfPage(batchPages[b], b > 0 ? 500 : 0);
-          }
-        } else {
-          await Promise.allSettled(
-            batchPages.map((pg, idx) => runPdfPage(pg, idx * 400))
-          );
+        for (let b = 0; b < batchPages.length; b++) {
+          if (cancelScanRef.current || rateLimitDetectedRef.current) break;
+          await runPdfPage(batchPages[b]);
         }
 
-        await new Promise((r) => setTimeout(r, rateLimitDetectedRef.current ? 800 : 120));
+        if (rateLimitDetectedRef.current) break;
+        await new Promise((r) => setTimeout(r, 80));
       }
 
       if (hints.length === 0 && fileNamePartyHint) {
@@ -1310,11 +1238,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           ? `Previous page context: primaryParty="${activeHint}". Keep partyName consistent unless a new Khatedar appears.`
           : '';
 
-        const batchHasTallPhoto = batchSlice.some(
-          (img) => img.width && img.width > 0 && img.height && img.height / img.width >= 1.65
-        );
-        const runPhotoItem = async (img: (typeof batchSlice)[number], offset: number, delayMs = 0) => {
-          if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        const runPhotoItem = async (img: (typeof batchSlice)[number], offset: number) => {
           const idx = batchStart + offset;
           try {
             const extracted = await extractPageWithRetry({
@@ -1336,6 +1260,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               err: null as unknown,
             };
           } catch (err) {
+            const info = summarizeScanError(err);
+            if (info.isRateLimit || info.isAuthOrMissingKey) {
+              rateLimitDetectedRef.current = true;
+            }
             return {
               idx,
               img,
@@ -1359,16 +1287,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         };
 
         type PhotoBatchRes = Awaited<ReturnType<typeof runPhotoItem>>;
-        let batchResults: PhotoBatchRes[] = [];
-        if (rateLimitDetectedRef.current || batchHasTallPhoto) {
-          for (let offset = 0; offset < batchSlice.length; offset++) {
-            if (cancelScanRef.current) break;
-            batchResults.push(await runPhotoItem(batchSlice[offset], offset, offset > 0 ? 500 : 0));
-          }
-        } else {
-          batchResults = await Promise.all(
-            batchSlice.map((img, offset) => runPhotoItem(img, offset, offset * 400))
-          );
+        const batchResults: PhotoBatchRes[] = [];
+        for (let offset = 0; offset < batchSlice.length; offset++) {
+          if (cancelScanRef.current || rateLimitDetectedRef.current) break;
+          batchResults.push(await runPhotoItem(batchSlice[offset], offset));
         }
 
         for (const res of batchResults) {
@@ -1397,6 +1319,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             }
           }
         }
+
+        if (rateLimitDetectedRef.current) break;
 
         const lastFileHint = extractPartyHintFromFileName(batchSlice[batchSlice.length - 1]?.label || '');
         backfillMissingPartyNames(existingRows, hints, lastFileHint);
@@ -1474,7 +1398,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             reader.onerror = () => reject(new Error(`Photo "${f.name}" पढ़ी नहीं जा सकी`));
             reader.readAsDataURL(f);
           });
-          const compressed = await compressImageDataUrl(rawDataUrl, 1360, 0.72);
+          const compressed = await compressImageDataUrl(rawDataUrl, 1024, 0.68);
           return {
             label: f.name || `Photo ${i + 1}`,
             dataUrl: compressed.dataUrl,
@@ -2246,7 +2170,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                   onClick={handleAddManualRow}
                   className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100"
                 >
-                  ✍️ Manual Row
+                  ✍️ Manual Khatabook Entry
                 </button>
               </div>
             )}
