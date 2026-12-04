@@ -105,6 +105,7 @@ import {
 import {
   KHATABOOK_VAULT_SOURCE_APP,
   KHATABOOK_VAULT_STATUS,
+  deleteKhatabookEntriesBatchFromSupabase,
   deleteKhatabookEntryFromSupabase,
   loadLocalKhatabookEntries,
   mergeKhatabookEntries,
@@ -1881,7 +1882,23 @@ export default function App() {
     }
   };
 
-  const handleDeleteAccount = async (account: ShopAccount) => {
+  const handleDeleteAccount = async (
+    account: ShopAccount,
+    options?: { deleteEntries?: boolean }
+  ) => {
+    if (options?.deleteEntries) {
+      const { error: txDelErr } = await supabase
+        .from('shop_transactions')
+        .delete()
+        .eq('shop_id', SHOP_ID)
+        .or(`from_account_id.eq.${account.id},to_account_id.eq.${account.id}`);
+      if (txDelErr) throw new Error(txDelErr.message);
+
+      setTransactions((prev) =>
+        prev.filter((t) => t.from_account_id !== account.id && t.to_account_id !== account.id)
+      );
+    }
+
     const { error } = await supabase
       .from('shop_accounts')
       .delete()
@@ -2702,6 +2719,33 @@ export default function App() {
     }
   };
 
+  const handleDeleteStandaloneKhatabookEntriesBatch = async (
+    entriesToDelete: StandaloneKhatabookEntry[],
+    deletedAccountName?: string
+  ) => {
+    if (!entriesToDelete.length && !deletedAccountName) return;
+    const idSet = new Set(entriesToDelete.map((e) => e.id));
+    setStandaloneKhatabookEntries((prev) => {
+      const next = prev.filter((e) => !idSet.has(e.id));
+      saveLocalKhatabookEntries(next);
+      return next;
+    });
+    try {
+      await deleteKhatabookEntriesBatchFromSupabase(entriesToDelete);
+      if (deletedAccountName) {
+        showToast(
+          `🗑️ Deleted Khatabook account "${deletedAccountName}" & ${entriesToDelete.length} entry(s) cleanly.`
+        );
+      } else {
+        showToast(
+          `🗑️ Deleted ${entriesToDelete.length} Khatabook entry(s) cleanly.`
+        );
+      }
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to delete Khatabook entries');
+    }
+  };
+
   const handleConfirmMainHisabPush = async ({
     option,
     targetAccountId,
@@ -2789,7 +2833,13 @@ export default function App() {
           throw new Error(createErr?.message || 'Failed to create main account');
         }
         targetAccount = created as ShopAccount;
-        setAccounts((prev) => [...prev, targetAccount!]);
+        setAccounts((prev) => {
+          const next = prev.some((a) => a.id === targetAccount!.id)
+            ? prev
+            : [...prev, targetAccount!];
+          overwriteLocalAccountsCache(next);
+          return next;
+        });
       }
 
       const currentRaw = Number(targetAccount.balance || 0);
@@ -4505,6 +4555,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             activeStaff={staff}
             onAddEntry={handleAddStandaloneKhatabookEntry}
             onDeleteEntry={handleDeleteStandaloneKhatabookEntry}
+            onDeleteEntriesBatch={handleDeleteStandaloneKhatabookEntriesBatch}
             onRequestMainPush={setPushModalRequest}
             onOpenKhatabookImporter={() =>
               navigateToTab('scanner', { scannerMode: 'khatabook' })
@@ -4700,6 +4751,10 @@ Period: ${dateRange.label} | Staff: ${staff}
         onRequestMainPush={setPushModalRequest}
         onOpenSwipeConvert={setSwipeConvertRequest}
         onUpdateAccountMobile={handleUpdateAccountMobile}
+        onDeleteAccount={async (acc) => {
+          await handleDeleteAccount(acc, { deleteEntries: true });
+          showToast(`🗑️ Deleted account "${acc.name}" and its entries cleanly.`);
+        }}
       />
 
       <SwipeConvertModal

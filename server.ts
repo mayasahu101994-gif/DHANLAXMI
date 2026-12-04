@@ -1081,8 +1081,13 @@ ${ledgerContext}`;
 
   const runningUnderTsx = process.execArgv.some((arg) => arg.includes('tsx'));
   const isDevLifecycle = process.env.npm_lifecycle_event === 'dev';
+  const isDeployedCloudRun = Boolean(
+    process.env.K_SERVICE && !process.env.K_SERVICE.startsWith('ais-dev-')
+  );
   const isDevMode =
-    process.env.NODE_ENV !== 'production' && (isDevLifecycle || runningUnderTsx);
+    !isDeployedCloudRun &&
+    process.env.NODE_ENV !== 'production' &&
+    (isDevLifecycle || runningUnderTsx);
 
   if (isDevMode) {
     const { createServer: createViteServer } = await import('vite');

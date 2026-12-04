@@ -1,12 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowUpRight,
   BookOpen,
   CheckCircle2,
+  CheckSquare,
   FileUp,
+  Loader2,
   Plus,
   Search,
   ShieldAlert,
+  Square,
   Trash2,
   UserPlus,
 } from 'lucide-react';
@@ -23,6 +27,10 @@ interface StandaloneKhatabookSectionProps {
   activeStaff: StaffMember;
   onAddEntry: (entry: Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>) => Promise<StandaloneKhatabookEntry | null>;
   onDeleteEntry: (entry: StandaloneKhatabookEntry) => Promise<void>;
+  onDeleteEntriesBatch?: (
+    entries: StandaloneKhatabookEntry[],
+    deletedAccountName?: string
+  ) => Promise<void>;
   onRequestMainPush: (req: MainHisabPushRequest) => void;
   onOpenKhatabookImporter: () => void;
 }
@@ -63,11 +71,19 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
   activeStaff,
   onAddEntry,
   onDeleteEntry,
+  onDeleteEntriesBatch,
   onRequestMainPush,
   onOpenKhatabookImporter,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPartyFilter, setSelectedPartyFilter] = useState<string>('ALL');
+  const [selectedEntryIds, setSelectedEntryIds] = useState<Record<string, boolean>>({});
+  const [confirmDeleteModal, setConfirmDeleteModal] = useState<{
+    kind: 'bulk_entries' | 'delete_account';
+    targetEntries: StandaloneKhatabookEntry[];
+    partyName?: string;
+  } | null>(null);
+  const [deletingBatch, setDeletingBatch] = useState(false);
 
   const [partyName, setPartyName] = useState('');
   const [phone, setPhone] = useState('');
@@ -78,6 +94,21 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
   const [saving, setSaving] = useState(false);
 
   const summary = useMemo(() => computeStandaloneKhatabookParties(entries), [entries]);
+
+  const openedPartySummary = useMemo(
+    () =>
+      selectedPartyFilter !== 'ALL'
+        ? summary.parties.find((p) => p.partyKey === selectedPartyFilter) || null
+        : null,
+    [summary.parties, selectedPartyFilter]
+  );
+
+  const openedAccountAllEntries = useMemo(() => {
+    if (selectedPartyFilter === 'ALL') return [];
+    return entries.filter(
+      (item) => (item.partyName || '').trim().toLowerCase() === selectedPartyFilter
+    );
+  }, [entries, selectedPartyFilter]);
 
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -93,6 +124,70 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
       );
     });
   }, [entries, searchQuery, selectedPartyFilter]);
+
+  // Clear selection when switching opened Khatabook account or when entries change
+  useEffect(() => {
+    setSelectedEntryIds({});
+  }, [selectedPartyFilter]);
+
+  useEffect(() => {
+    const validIds = new Set(entries.map((e) => e.id));
+    setSelectedEntryIds((prev) => {
+      const next: Record<string, boolean> = {};
+      let changed = false;
+      for (const [id, checked] of Object.entries(prev)) {
+        if (checked && validIds.has(id)) {
+          next[id] = true;
+        } else if (checked) {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [entries]);
+
+  const selectedVisibleEntries = useMemo(
+    () => filteredEntries.filter((e) => Boolean(selectedEntryIds[e.id])),
+    [filteredEntries, selectedEntryIds]
+  );
+
+  const allVisibleSelected =
+    filteredEntries.length > 0 && selectedVisibleEntries.length === filteredEntries.length;
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedEntryIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const e of filteredEntries) next[e.id] = true;
+      setSelectedEntryIds(next);
+    }
+  };
+
+  const executeConfirmDelete = async () => {
+    if (!confirmDeleteModal) return;
+    const { kind, targetEntries, partyName: targetPartyName } = confirmDeleteModal;
+    setDeletingBatch(true);
+    try {
+      if (onDeleteEntriesBatch) {
+        await onDeleteEntriesBatch(
+          targetEntries,
+          kind === 'delete_account' ? targetPartyName : undefined
+        );
+      } else {
+        for (const item of targetEntries) {
+          await onDeleteEntry(item);
+        }
+      }
+      setSelectedEntryIds({});
+      if (kind === 'delete_account') {
+        setSelectedPartyFilter('ALL');
+      }
+      setConfirmDeleteModal(null);
+    } finally {
+      setDeletingBatch(false);
+    }
+  };
 
   const handleSaveNewEntry = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -220,7 +315,7 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
               required
               value={partyName}
               onChange={(e) => setPartyName(e.target.value)}
-              placeholder="e.g. Ramesh Kirana / Mohan Sharma"
+              placeholder="e.g. Ramesh Kirana / Kharch Khata"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"
             />
           </div>
@@ -313,12 +408,12 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
         </div>
       </form>
 
-      {/* Party Chips + Search */}
+      {/* Party Chips + Opened Account View & Entries List */}
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900">
-              Khatabook Parties ({summary.parties.length})
+              Khatabook Accounts ({summary.parties.length})
             </h3>
             {selectedPartyFilter !== 'ALL' && (
               <button
@@ -335,7 +430,7 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
               Abhi koi standalone Khatabook entry nahi hai. Upar form se pehli entry save karein.
             </p>
           ) : (
-            <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
+            <div className="max-h-[460px] space-y-2 overflow-y-auto pr-1">
               {summary.parties.map((p) => {
                 const isSelected = selectedPartyFilter === p.partyKey;
                 return (
@@ -347,7 +442,7 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
                     }
                     className={`w-full rounded-xl border p-2.5 text-left transition ${
                       isSelected
-                        ? 'border-indigo-500 bg-indigo-50'
+                        ? 'border-indigo-500 bg-indigo-50 ring-1 ring-indigo-300'
                         : 'border-slate-200 bg-white hover:bg-slate-50'
                     }`}
                   >
@@ -378,11 +473,96 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
           )}
         </div>
 
-        {/* Entries List */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-2">
-          <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        {/* Opened Khatabook Account Header + Entries List */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-2 space-y-3">
+          {/* Opened Khatabook Account View Banner with Delete Account Option */}
+          {openedPartySummary && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPartyFilter('ALL')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+                    >
+                      <ArrowLeft className="h-3 w-3" />
+                      All Accounts
+                    </button>
+                    <h4 className="text-base font-extrabold text-slate-900">
+                      {openedPartySummary.partyName}
+                    </h4>
+                    <span
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                        openedPartySummary.netDiyaMinusMila >= 0
+                          ? 'border-rose-300 bg-rose-50 text-rose-800'
+                          : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      }`}
+                    >
+                      Net: {formatINR(Math.abs(openedPartySummary.netDiyaMinusMila))}{' '}
+                      {openedPartySummary.netDiyaMinusMila >= 0 ? 'Lena (Dr.)' : 'Dena (Cr.)'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600">
+                    {openedPartySummary.entryCount} entries · Total Diya{' '}
+                    <strong className="text-rose-700">
+                      {formatINR(openedPartySummary.totalDiya)}
+                    </strong>{' '}
+                    · Total Mila{' '}
+                    <strong className="text-emerald-700">
+                      {formatINR(openedPartySummary.totalMila)}
+                    </strong>
+                    {openedPartySummary.phone ? ` · 📞 ${openedPartySummary.phone}` : ''}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestMainPush({
+                        sourceKind: 'khatabook',
+                        title: `Khatabook Account: ${openedPartySummary.partyName}`,
+                        subtitle: `Single-account push (${openedPartySummary.entryCount} entries · Net ${formatINR(Math.abs(openedPartySummary.netDiyaMinusMila))})`,
+                        partyName: openedPartySummary.partyName,
+                        amount: Math.abs(Math.round(openedPartySummary.netDiyaMinusMila)),
+                        suggestedDirection:
+                          openedPartySummary.netDiyaMinusMila >= 0 ? 'diya' : 'mila',
+                        date: openedPartySummary.lastDate || new Date().toISOString().slice(0, 10),
+                        note: `[Khatabook Account] ${openedPartySummary.partyName}`,
+                        staff: activeStaff,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                    Push Account to Main Hisab
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmDeleteModal({
+                        kind: 'delete_account',
+                        targetEntries: openedAccountAllEntries,
+                        partyName: openedPartySummary.partyName,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-rose-700"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Account
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Header & Search */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <h3 className="text-sm font-bold text-slate-900">
-              Khatabook Entries ({filteredEntries.length})
+              {openedPartySummary
+                ? `${openedPartySummary.partyName} — Entries (${filteredEntries.length})`
+                : `Khatabook Entries (${filteredEntries.length})`}
             </h3>
             <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
@@ -395,6 +575,64 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
               />
             </div>
           </div>
+
+          {/* Select All & Bulk Delete Toolbar */}
+          {filteredEntries.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={toggleSelectAllVisible}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100"
+                >
+                  {allVisibleSelected ? (
+                    <CheckSquare className="h-3.5 w-3.5 text-indigo-700" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5 text-slate-500" />
+                  )}
+                  {allVisibleSelected ? 'Deselect All' : `Select All (${filteredEntries.length})`}
+                </button>
+                {selectedVisibleEntries.length > 0 && (
+                  <span className="text-xs font-bold text-indigo-800">
+                    {selectedVisibleEntries.length} selected
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedVisibleEntries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmDeleteModal({
+                        kind: 'bulk_entries',
+                        targetEntries: selectedVisibleEntries,
+                        partyName: openedPartySummary?.partyName,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Selected ({selectedVisibleEntries.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmDeleteModal({
+                      kind: 'bulk_entries',
+                      targetEntries: filteredEntries,
+                      partyName: openedPartySummary?.partyName,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete All Entries ({filteredEntries.length})
+                </button>
+              </div>
+            </div>
+          )}
 
           {filteredEntries.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center">
@@ -409,46 +647,65 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
                 const pushMeta = entry.pushedToMain
                   ? PUSH_OPTION_LABELS[entry.pushedToMain.option]
                   : null;
+                const isChecked = Boolean(selectedEntryIds[entry.id]);
                 return (
                   <div
                     key={entry.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 transition hover:border-indigo-200"
+                    className={`rounded-xl border p-3 transition ${
+                      isChecked
+                        ? 'border-indigo-400 bg-indigo-50/50'
+                        : 'border-slate-200 bg-slate-50/50 hover:border-indigo-200'
+                    }`}
                   >
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-bold text-slate-900">
-                            {entry.partyName}
-                          </span>
-                          <span
-                            className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-                              entry.direction === 'mila'
-                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                : 'border-rose-200 bg-rose-50 text-rose-800'
-                            }`}
-                          >
-                            {entry.direction === 'mila' ? 'Mila (Received)' : 'Diya (Given)'}
-                          </span>
-                          {pushMeta && (
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${pushMeta.badgeClass}`}
-                            >
-                              <CheckCircle2 className="h-3 w-3" />
-                              {pushMeta.text}
-                              {entry.pushedToMain?.targetAccountName
-                                ? ` (${entry.pushedToMain.targetAccountName})`
-                                : ''}
+                      <div className="flex items-start gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) =>
+                            setSelectedEntryIds((prev) => ({
+                              ...prev,
+                              [entry.id]: e.target.checked,
+                            }))
+                          }
+                          aria-label={`Select entry ${entry.partyName} ${entry.amount}`}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600 cursor-pointer"
+                        />
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-slate-900">
+                              {entry.partyName}
                             </span>
-                          )}
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                                entry.direction === 'mila'
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  : 'border-rose-200 bg-rose-50 text-rose-800'
+                              }`}
+                            >
+                              {entry.direction === 'mila' ? 'Mila (Received)' : 'Diya (Given)'}
+                            </span>
+                            {pushMeta && (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${pushMeta.badgeClass}`}
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                {pushMeta.text}
+                                {entry.pushedToMain?.targetAccountName
+                                  ? ` (${entry.pushedToMain.targetAccountName})`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            {entry.date} · Staff: {entry.staff}
+                            {entry.phone ? ` · 📞 ${entry.phone}` : ''}
+                            {entry.note ? ` · ${entry.note}` : ''}
+                          </p>
                         </div>
-                        <p className="mt-1 text-[11px] text-slate-500">
-                          {entry.date} · Staff: {entry.staff}
-                          {entry.phone ? ` · 📞 ${entry.phone}` : ''}
-                          {entry.note ? ` · ${entry.note}` : ''}
-                        </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2 pl-6 sm:pl-0">
                         <span
                           className={`text-base font-extrabold ${
                             entry.direction === 'mila' ? 'text-emerald-700' : 'text-rose-700'
@@ -480,7 +737,7 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
                         <button
                           type="button"
                           onClick={() => onDeleteEntry(entry)}
-                          title="Delete Khatabook entry"
+                          title="Delete single Khatabook entry"
                           className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -494,6 +751,109 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
           )}
         </div>
       </div>
+
+      {/* Confirmation Popup ("क्या यह सही है?") for Bulk Delete Entries OR Full Khatabook Account Delete */}
+      {confirmDeleteModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-700">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-rose-900">
+                  क्या यह सही है? (Kya ye sahi hai?)
+                </h3>
+                <p className="mt-1 text-xs font-semibold text-slate-700">
+                  {confirmDeleteModal.kind === 'delete_account' ? (
+                    <>
+                      Khatabook account{' '}
+                      <strong className="text-rose-700">
+                        &quot;{confirmDeleteModal.partyName}&quot;
+                      </strong>{' '}
+                      aur iski saari{' '}
+                      <strong>{confirmDeleteModal.targetEntries.length}</strong> entries
+                      permanently delete ho jayengi.
+                    </>
+                  ) : (
+                    <>
+                      <strong>{confirmDeleteModal.targetEntries.length}</strong> Khatabook{' '}
+                      {confirmDeleteModal.targetEntries.length === 1 ? 'entry' : 'entries'}
+                      {confirmDeleteModal.partyName
+                        ? ` ("${confirmDeleteModal.partyName}" se)`
+                        : ''}{' '}
+                      permanently delete ho jayengi.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
+              {confirmDeleteModal.partyName && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Khatabook Account:</span>
+                  <span className="font-bold text-slate-900">{confirmDeleteModal.partyName}</span>
+                </div>
+              )}
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Entries to Remove:</span>
+                <span className="font-bold text-rose-700">
+                  {confirmDeleteModal.targetEntries.length} entries
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Total Diya / Mila Removed:</span>
+                <span className="font-mono font-bold text-slate-900">
+                  Diya{' '}
+                  {formatINR(
+                    confirmDeleteModal.targetEntries
+                      .filter((e) => e.direction === 'diya')
+                      .reduce((s, e) => s + Number(e.amount || 0), 0)
+                  )}{' '}
+                  · Mila{' '}
+                  {formatINR(
+                    confirmDeleteModal.targetEntries
+                      .filter((e) => e.direction === 'mila')
+                      .reduce((s, e) => s + Number(e.amount || 0), 0)
+                  )}
+                </span>
+              </div>
+              <p className="border-t border-slate-200 pt-1.5 text-[11px] text-slate-600">
+                Local storage aur Supabase (DHANLAXMI-SHOP) dono se sync delete hoga — kisi dusre account par koi asar nahi padega.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingBatch}
+                onClick={() => setConfirmDeleteModal(null)}
+                className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingBatch}
+                onClick={executeConfirmDelete}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-700 px-4 py-2 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+              >
+                {deletingBatch ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Deleting...
+                  </>
+                ) : confirmDeleteModal.kind === 'delete_account' ? (
+                  'Haan, Delete Account & Entries'
+                ) : (
+                  `Haan, Delete ${confirmDeleteModal.targetEntries.length} Entries`
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

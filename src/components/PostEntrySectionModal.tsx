@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Eye,
@@ -94,6 +94,9 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
   const [amountInput, setAmountInput] = useState<string>('0');
   const [noteInput, setNoteInput] = useState<string>('');
 
+  const lastInitReqIdRef = useRef<string | null>(null);
+  const lastSectionInitKeyRef = useRef<string>('');
+
   const primaryPreviews = useMemo(
     () => (request?.pendingPrimaryEntry ? previewPendingPrimaryChanges(request.pendingPrimaryEntry, accounts) : []),
     [request?.pendingPrimaryEntry, accounts]
@@ -101,12 +104,17 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
 
   // Determine default section whenever a new request opens
   useEffect(() => {
-    if (!request) return;
+    if (!request) {
+      lastInitReqIdRef.current = null;
+      lastSectionInitKeyRef.current = '';
+      return;
+    }
+    if (lastInitReqIdRef.current === request.id) return;
+    lastInitReqIdRef.current = request.id;
+
     const initialChoice: PostEntrySectionChoice =
       request.suggestedSection && request.suggestedSection !== 'skip'
         ? request.suggestedSection
-        : request.origin === 'scanner'
-        ? 'skip'
         : 'skip';
     setSectionChoice(initialChoice);
     setVyaparKind(
@@ -142,14 +150,15 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
     });
   }, [accounts, sectionChoice, vyaparKind, request?.partyName]);
 
-  // Auto-select matching account & sensible + / - operation when sectionChoice changes
+  // Auto-select ONLY exact/matching account; NEVER fall back to pool[0] (e.g. Suraj SBI / Dhanlaxmi)
   useEffect(() => {
     if (!request || sectionChoice === 'skip') return;
+    const initKey = `${request.id}:${sectionChoice}:${vyaparKind}`;
+    if (lastSectionInitKeyRef.current === initKey) return;
+    lastSectionInitKeyRef.current = initKey;
+
     const party = (request.partyName || '').trim();
-    const alreadyIds = new Set([
-      ...(request.primaryChanges || []).map((c) => c.accountId),
-      ...primaryPreviews.map((p) => p.accountId),
-    ]);
+    const partyLower = party.toLowerCase();
 
     let pool: ShopAccount[] = [];
     if (sectionChoice === 'vyapar_kharch') {
@@ -162,27 +171,38 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
       pool = accounts.filter((a) => getSpecialKhataKind(a) === null && getAccountBucket(a) === 'bucket3');
     }
 
-    const partyMatch = party ? findMatchingAccount(party, pool) : null;
-    const nonDuplicate = pool.find((a) => !alreadyIds.has(a.id)) || pool[0] || null;
-    const picked = partyMatch || nonDuplicate;
+    const exactMatch = partyLower
+      ? pool.find((a) => (a.name || '').trim().toLowerCase() === partyLower) || null
+      : null;
+    const partyMatch = exactMatch || (party ? findMatchingAccount(party, pool) : null);
+    const isGenericEmptyParty =
+      !party || /^(new khata|customer|party|khatabook party|imported party)$/i.test(party);
+    const picked =
+      partyMatch ||
+      (sectionChoice === 'vyapar_kharch' && isGenericEmptyParty ? pool[0] || null : null);
 
     if (picked) {
       setTargetAccountId(picked.id);
     } else {
       setTargetAccountId('__create_new__');
       setCreateNewName(
-        sectionChoice === 'vyapar_kharch'
-          ? vyaparKind === 'vyapar'
-            ? 'Vyapar Khata'
-            : 'Kharcha Khata'
-          : party || (sectionChoice === 'loan' ? 'Loan Khata' : sectionChoice === 'udhari' ? 'Udhari Party' : 'Cash / Bank')
+        party ||
+          (sectionChoice === 'vyapar_kharch'
+            ? vyaparKind === 'vyapar'
+              ? 'Vyapar Khata'
+              : 'Kharcha Khata'
+            : sectionChoice === 'loan'
+            ? 'Loan Khata'
+            : sectionChoice === 'udhari'
+            ? 'Udhari Party'
+            : 'Cash / Bank')
       );
     }
 
     setSectionOperation(
       suggestDefaultOperationForSection(sectionChoice, request.direction, picked)
     );
-  }, [sectionChoice, vyaparKind, request, accounts, primaryPreviews]);
+  }, [sectionChoice, vyaparKind, request, accounts]);
 
   if (!request) return null;
 
@@ -526,8 +546,13 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
 
                   <div className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-500">Account:</span>
-                      <span className="font-bold text-slate-900">{sectionPreview.accountName}</span>
+                      <span className="text-slate-500">Single Target Account:</span>
+                      <span className="font-bold text-slate-900">
+                        {sectionPreview.accountName}{' '}
+                        <span className="text-[11px] font-semibold text-emerald-700">
+                          ({selectedAcc ? 'Existing Account' : 'New Single Account Only'})
+                        </span>
+                      </span>
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-slate-500">Before Balance:</span>

@@ -1580,6 +1580,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         lastReportedClosingRawSide,
         partySummaryMap,
         manualOverrides: groupOverrides,
+        defaultToPartyMode: scannerMode === 'khatabook',
       }),
     [
       rows,
@@ -1595,6 +1596,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       lastReportedClosingRawSide,
       partySummaryMap,
       groupOverrides,
+      scannerMode,
     ]
   );
 
@@ -1911,7 +1913,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">
-              Default Shop Account (for Bank / Cash Galla Rojmel)
+              {scannerMode === 'khatabook'
+                ? 'Default Shop Account (Only if Bank / Rojmel Mode)'
+                : 'Default Shop Account (for Bank / Cash Galla Rojmel)'}
             </label>
             <select
               value={targetAccountId}
@@ -3546,6 +3550,26 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             </div>
 
             <div className="flex-1 overflow-auto p-5 space-y-4">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-950">
+                <span className="font-bold">
+                  🎯 Exact Target Account(s) ({groups.length}):
+                </span>{' '}
+                {groups
+                  .map((g) => {
+                    const selectedAccs = g.selectedAccountIds
+                      .map((id) => accounts.find((a) => a.id === id))
+                      .filter((a): a is ShopAccount => Boolean(a));
+                    if (selectedAccs.length > 0) {
+                      return selectedAccs.map((a) => a.name).join(' + ');
+                    }
+                    return `+ ${g.partyName} (New)`;
+                  })
+                  .join(', ')}{' '}
+                <span className="text-emerald-800">
+                  — koi extra ya default account add nahi hoga.
+                </span>
+              </div>
+
               {unresolvedGroups.length > 0 && (
                 <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
                   <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />

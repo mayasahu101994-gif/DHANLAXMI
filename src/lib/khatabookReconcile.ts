@@ -557,8 +557,8 @@ export function findAccountMatchCandidates(
   const queryPhonetic = phoneticNormalize(cleaned);
   const allQueryTokens = queryPhonetic.split(' ').filter((t) => t.length >= 2);
   const distinctQueryTokens = allQueryTokens.filter((t) => !GENERIC_LEDGER_NOUNS.has(t));
-  const queryTokens = distinctQueryTokens.length > 0 ? distinctQueryTokens : allQueryTokens;
-  if (!queryPhonetic && queryTokens.length === 0) return [];
+  const queryTokens = distinctQueryTokens;
+  if (!queryPhonetic && allQueryTokens.length === 0) return [];
 
   const totalCount = accounts.length;
   const candidates: AccountMatchCandidate[] = [];
@@ -569,7 +569,7 @@ export function findAccountMatchCandidates(
     const accPhonetic = phoneticNormalize(accClean);
     const allAccTokens = accPhonetic.split(' ').filter((t) => t.length >= 2);
     const distinctAccTokens = allAccTokens.filter((t) => !GENERIC_LEDGER_NOUNS.has(t));
-    const accTokens = distinctAccTokens.length > 0 ? distinctAccTokens : allAccTokens;
+    const accTokens = distinctAccTokens;
 
     let score = 0;
     let reason = '';
@@ -604,6 +604,7 @@ export function findAccountMatchCandidates(
     } else if (
       queryPhonetic.length >= 4 &&
       distinctQueryTokens.length > 0 &&
+      distinctAccTokens.length > 0 &&
       (accPhonetic.includes(queryPhonetic) || queryPhonetic.includes(accPhonetic))
     ) {
       score = 78;
@@ -1375,6 +1376,7 @@ export function buildScannerAccountGroups(params: {
   partySummaryMap: Record<string, PartySummaryEntry>;
   manualOverrides?: Record<string, GroupManualOverride>;
   greenDebitRules?: GreenDebitRuleStore;
+  defaultToPartyMode?: boolean;
 }): {
   detectedMode: Exclude<ScanPartyMode, 'auto'>;
   groups: ScannerAccountPreview[];
@@ -1394,6 +1396,7 @@ export function buildScannerAccountGroups(params: {
     partySummaryMap,
     manualOverrides = {},
     greenDebitRules = loadGreenDebitRules(),
+    defaultToPartyMode = false,
   } = params;
 
   const activeRows = rows.filter((r) => r.selected);
@@ -1425,7 +1428,7 @@ export function buildScannerAccountGroups(params: {
   let detectedMode: Exclude<ScanPartyMode, 'auto'>;
   if (scanPartyMode !== 'auto') {
     detectedMode = scanPartyMode;
-  } else if (hasBankReport) {
+  } else if (hasBankReport && !defaultToPartyMode) {
     detectedMode = 'shop_account';
   } else if (rowParties.size > 1 || (hasMultiReport && rowParties.size >= 1)) {
     detectedMode = 'multi_party';
@@ -1433,6 +1436,8 @@ export function buildScannerAccountGroups(params: {
     detectedMode = 'single_party';
   } else if (hintParties.size > 1) {
     detectedMode = 'multi_party';
+  } else if (defaultToPartyMode) {
+    detectedMode = 'single_party';
   } else {
     detectedMode = 'shop_account';
   }
@@ -1601,7 +1606,7 @@ export function buildScannerAccountGroups(params: {
     const detectedPartyName =
       rowPartyDisplay[firstKey] ||
       hintPartyDisplay[firstKey] ||
-      targetShopAccount?.name ||
+      (!defaultToPartyMode ? targetShopAccount?.name : '') ||
       'Customer Ledger';
     const finalPartyName = ov.partyName !== undefined ? ov.partyName : detectedPartyName;
 

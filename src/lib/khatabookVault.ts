@@ -199,6 +199,40 @@ export async function deleteKhatabookEntryFromSupabase(
   if (error) throw new Error(error.message);
 }
 
+export async function deleteKhatabookEntriesBatchFromSupabase(
+  entries: StandaloneKhatabookEntry[]
+): Promise<void> {
+  if (!entries || entries.length === 0) return;
+
+  const supabaseIds = Array.from(
+    new Set(entries.map((e) => e.supabaseId).filter((id): id is number => Number.isFinite(id)))
+  );
+  const entryIds = Array.from(
+    new Set(entries.map((e) => e.id).filter((id): id is string => Boolean(id)))
+  );
+
+  for (let i = 0; i < supabaseIds.length; i += 100) {
+    const chunk = supabaseIds.slice(i, i + 100);
+    const { error } = await supabase
+      .from('pending_alerts')
+      .delete()
+      .in('id', chunk)
+      .eq('shop_id', SHOP_ID);
+    if (error) throw new Error(error.message);
+  }
+
+  for (let i = 0; i < entryIds.length; i += 100) {
+    const chunk = entryIds.slice(i, i + 100);
+    const { error } = await supabase
+      .from('pending_alerts')
+      .delete()
+      .eq('shop_id', SHOP_ID)
+      .eq('status', KHATABOOK_VAULT_STATUS)
+      .in('suggested_to_account', chunk);
+    if (error) throw new Error(error.message);
+  }
+}
+
 export interface StandaloneKhatabookPartySummary {
   partyKey: string;
   partyName: string;

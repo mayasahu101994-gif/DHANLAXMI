@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -21,6 +21,7 @@ import {
   getBaseCategory,
   getSpecialKhataKind,
 } from '../lib/accounting';
+import { findMatchingAccount } from '../lib/khatabookReconcile';
 
 interface MainHisabPushModalProps {
   request: MainHisabPushRequest | null;
@@ -54,42 +55,42 @@ const PUSH_OPTIONS: {
   {
     id: 'credit',
     label: 'Credit Me Add Karein',
-    hint: 'Selected main account me Credit (+Cr.) entry post hogi.',
+    hint: 'Selected single account me Credit (+Cr.) entry post hogi.',
     badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-800',
     activeClass: 'border-emerald-700 bg-emerald-600 text-white',
   },
   {
     id: 'debit',
     label: 'Debit Me Add Karein',
-    hint: 'Selected main account me Debit (Dr.) entry post hogi.',
+    hint: 'Selected single account me Debit (Dr.) entry post hogi.',
     badgeClass: 'border-blue-200 bg-blue-50 text-blue-800',
     activeClass: 'border-blue-700 bg-blue-600 text-white',
   },
   {
     id: 'udhari',
     label: 'Udhari Me Add Karein',
-    hint: 'Main Udhari (Red) khate me entry add hogi.',
+    hint: 'Main Udhari (Red) khate me single account entry add hogi.',
     badgeClass: 'border-rose-300 bg-rose-50 text-rose-800',
     activeClass: 'border-rose-700 bg-rose-600 text-white',
   },
   {
     id: 'assets',
     label: 'Assets Me Add Karein',
-    hint: 'Cash / Bank / Portal (Blue Assets) me Dr. asset add hoga.',
+    hint: 'Cash / Bank / Portal (Blue Assets) me single account Dr. asset add hoga.',
     badgeClass: 'border-blue-300 bg-blue-50 text-blue-800',
     activeClass: 'border-blue-700 bg-blue-600 text-white',
   },
   {
     id: 'loan',
     label: 'Loan / Dena Me Add Karein',
-    hint: 'Finance / Loan / Dena (Green) khate me Cr. dena add hoga.',
+    hint: 'Finance / Loan / Dena (Green) khate me single account Cr. dena add hoga.',
     badgeClass: 'border-emerald-300 bg-emerald-50 text-emerald-800',
     activeClass: 'border-emerald-700 bg-emerald-600 text-white',
   },
   {
     id: 'replace',
     label: 'Balance Update / Replace Karein',
-    hint: 'Selected main account ka exact balance set/replace karein.',
+    hint: 'Selected single account ka exact balance set/replace karein.',
     badgeClass: 'border-amber-300 bg-amber-50 text-amber-900',
     activeClass: 'border-amber-700 bg-amber-600 text-white',
   },
@@ -110,26 +111,47 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
   const [noteInput, setNoteInput] = useState<string>('');
   const [step, setStep] = useState<'choose' | 'confirm'>('choose');
 
-  const mainAccounts = useMemo(
-    () => accounts.filter((a) => getSpecialKhataKind(a) === null),
-    [accounts]
-  );
+  const lastInitReqRef = useRef<MainHisabPushRequest | null>(null);
+  const manualPickerTouchedRef = useRef(false);
+
+  const selectableAccounts = useMemo(() => {
+    if (!request) return accounts.filter((a) => getSpecialKhataKind(a) === null);
+    if (request.sourceKind === 'khatabook') {
+      return accounts;
+    }
+    return accounts.filter(
+      (a) => getSpecialKhataKind(a) === null && a.id !== request.sourceAccount?.id
+    );
+  }, [accounts, request]);
 
   const filteredAccounts = useMemo(() => {
     const scoreAcc = (acc: ShopAccount) => {
       const b = getAccountBucket(acc);
       const partyLower = (request?.partyName || '').trim().toLowerCase();
-      const nameMatch = partyLower && acc.name.toLowerCase().includes(partyLower) ? 100 : 0;
-      if (selectedOption === 'assets') return (b === 'bucket1' ? 50 : 0) + nameMatch;
-      if (selectedOption === 'udhari') return (b === 'bucket2' ? 50 : 0) + nameMatch;
-      if (selectedOption === 'loan') return (b === 'bucket3' ? 50 : 0) + nameMatch;
-      return nameMatch;
+      const nameLower = (acc.name || '').trim().toLowerCase();
+      const exactMatch = partyLower && nameLower === partyLower ? 200 : 0;
+      const nameMatch = partyLower && nameLower.includes(partyLower) ? 100 : 0;
+      if (selectedOption === 'assets') return (b === 'bucket1' ? 50 : 0) + exactMatch + nameMatch;
+      if (selectedOption === 'udhari') return (b === 'bucket2' ? 50 : 0) + exactMatch + nameMatch;
+      if (selectedOption === 'loan') return (b === 'bucket3' ? 50 : 0) + exactMatch + nameMatch;
+      return exactMatch + nameMatch;
     };
-    return [...mainAccounts].sort((a, b) => scoreAcc(b) - scoreAcc(a) || a.name.localeCompare(b.name));
-  }, [mainAccounts, request?.partyName, selectedOption]);
+    return [...selectableAccounts].sort(
+      (a, b) => scoreAcc(b) - scoreAcc(a) || (a.name || '').localeCompare(b.name || '')
+    );
+  }, [selectableAccounts, request?.partyName, selectedOption]);
 
+  // Initialize state ONLY when a new request opens (never reset on 12s background polling)
   useEffect(() => {
-    if (!request) return;
+    if (!request) {
+      lastInitReqRef.current = null;
+      manualPickerTouchedRef.current = false;
+      return;
+    }
+    if (lastInitReqRef.current === request) return;
+    lastInitReqRef.current = request;
+    manualPickerTouchedRef.current = false;
+
     setSelectedOption('view_only');
     setStep('choose');
     setAmountInput(String(Math.max(0, Math.round(Number(request.amount || 0)))));
@@ -139,50 +161,72 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
         `[${request.sourceKind === 'khatabook' ? 'Khatabook' : request.sourceKind.toUpperCase()} Push] ${request.partyName}`
     );
 
-    const partyLower = (request.partyName || '').trim().toLowerCase();
-    const matched = mainAccounts.find((a) => a.name.toLowerCase() === partyLower) ||
-      mainAccounts.find((a) => partyLower && a.name.toLowerCase().includes(partyLower));
+    const cleanParty = (request.partyName || '').trim();
+    const partyLower = cleanParty.toLowerCase();
+    const exactMatched = partyLower
+      ? selectableAccounts.find((a) => (a.name || '').trim().toLowerCase() === partyLower)
+      : undefined;
+    const fuzzyMatched =
+      !exactMatched && cleanParty
+        ? findMatchingAccount(cleanParty, selectableAccounts)
+        : null;
+    const matched = exactMatched || fuzzyMatched || null;
 
     if (matched) {
       setTargetAccountId(matched.id);
-    } else if (mainAccounts.length > 0) {
-      setTargetAccountId(mainAccounts[0].id);
     } else {
+      // Strictly create ONLY this exact new party/account; never fall back to accounts[0] (e.g. Suraj SBI / Dhanlaxmi)
       setTargetAccountId('__create_new__');
     }
-  }, [request, mainAccounts]);
+  }, [request, selectableAccounts]);
 
-  // Auto-select sensible default account when category option changes
+  // Adjust replaceSide when option changes; NEVER inject unrelated bucket[0] accounts
   useEffect(() => {
     if (!request) return;
     if (selectedOption === 'loan') {
       setReplaceSide('Cr.');
-      const b3 = mainAccounts.find((a) => getAccountBucket(a) === 'bucket3');
-      if (b3 && !mainAccounts.find((a) => a.id === targetAccountId && getAccountBucket(a) === 'bucket3')) {
-        setTargetAccountId(b3.id);
-      }
-    } else if (selectedOption === 'udhari') {
+    } else if (selectedOption === 'udhari' || selectedOption === 'assets') {
       setReplaceSide('Dr.');
-      const partyLower = (request.partyName || '').trim().toLowerCase();
-      const b2Match =
-        mainAccounts.find((a) => getAccountBucket(a) === 'bucket2' && partyLower && a.name.toLowerCase().includes(partyLower)) ||
-        mainAccounts.find((a) => getAccountBucket(a) === 'bucket2');
-      if (b2Match) setTargetAccountId(b2Match.id);
-    } else if (selectedOption === 'assets') {
-      setReplaceSide('Dr.');
-      const b1 = mainAccounts.find((a) => getAccountBucket(a) === 'bucket1');
-      if (b1 && !mainAccounts.find((a) => a.id === targetAccountId && getAccountBucket(a) === 'bucket1')) {
-        setTargetAccountId(b1.id);
-      }
     }
-  }, [selectedOption, mainAccounts, request]);
+
+    if (manualPickerTouchedRef.current) return;
+    if (selectedOption !== 'loan' && selectedOption !== 'udhari' && selectedOption !== 'assets') {
+      return;
+    }
+
+    const desiredBucket =
+      selectedOption === 'loan'
+        ? 'bucket3'
+        : selectedOption === 'udhari'
+        ? 'bucket2'
+        : 'bucket1';
+
+    const currentSelected =
+      targetAccountId !== '__create_new__'
+        ? selectableAccounts.find((a) => a.id === targetAccountId) || null
+        : null;
+
+    if (currentSelected && getAccountBucket(currentSelected) === desiredBucket) {
+      return;
+    }
+
+    const cleanParty = (request.partyName || '').trim();
+    const bucketPool = selectableAccounts.filter((a) => getAccountBucket(a) === desiredBucket);
+    const partyMatchInBucket = cleanParty ? findMatchingAccount(cleanParty, bucketPool) : null;
+
+    if (partyMatchInBucket) {
+      setTargetAccountId(partyMatchInBucket.id);
+    } else {
+      setTargetAccountId('__create_new__');
+    }
+  }, [selectedOption, selectableAccounts, request, targetAccountId]);
 
   if (!request) return null;
 
   const amount = Math.max(0, Number(amountInput || 0));
   const selectedAccount =
     targetAccountId !== '__create_new__'
-      ? mainAccounts.find((a) => a.id === targetAccountId) || null
+      ? selectableAccounts.find((a) => a.id === targetAccountId) || null
       : null;
 
   const previewTarget = (() => {
@@ -202,9 +246,10 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
   })();
 
   const selectedOptionMeta = PUSH_OPTIONS.find((o) => o.id === selectedOption)!;
+  const effectiveNewName = newAccountName.trim() || request.partyName;
   const targetDisplayName = selectedAccount
     ? selectedAccount.name
-    : `${newAccountName.trim() || request.partyName} (New Account)`;
+    : `${effectiveNewName} (New Single Account)`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
@@ -277,6 +322,20 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
 
               {selectedOption !== 'view_only' && (
                 <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] font-semibold text-emerald-950">
+                    🎯 Single Account Only:{' '}
+                    {selectedAccount ? (
+                      <>
+                        Updating existing <strong>{selectedAccount.name}</strong>
+                      </>
+                    ) : (
+                      <>
+                        Creating 1 new account ONLY: <strong>+ {effectiveNewName}</strong>
+                      </>
+                    )}{' '}
+                    — koi extra ya default account add nahi hoga.
+                  </div>
+
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -284,10 +343,15 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
                       </label>
                       <select
                         value={targetAccountId}
-                        onChange={(e) => setTargetAccountId(e.target.value)}
+                        onChange={(e) => {
+                          manualPickerTouchedRef.current = true;
+                          setTargetAccountId(e.target.value);
+                        }}
                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
                       >
-                        <option value="__create_new__">+ Create New Main Account</option>
+                        <option value="__create_new__">
+                          + Create New Single Account ({effectiveNewName})
+                        </option>
                         {filteredAccounts.map((acc) => {
                           const vis = getAccountVisualMeta(acc);
                           return (
@@ -316,7 +380,7 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
                   {targetAccountId === '__create_new__' && (
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700">
-                        New Account Name
+                        New Account Name (Only This Single Account Will Be Created)
                       </label>
                       <input
                         type="text"
@@ -420,7 +484,7 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
                   <h4 className="text-sm font-bold">क्या यह सही है? (Kya ye sahi hai?)</h4>
                 </div>
                 <p className="mt-1 text-xs text-amber-800">
-                  Confirm karne par ye entry aapke Main Hisab ({selectedOptionMeta.label}) me live save hogi.
+                  Confirm karne par <strong>sirf yehi 1 selected account</strong> Main Hisab ({selectedOptionMeta.label}) me live save hoga — koi extra ya default account add nahi hoga.
                 </p>
 
                 <div className="mt-3 space-y-2 rounded-lg border border-amber-200 bg-white p-3 text-xs">
@@ -429,8 +493,16 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
                     <span className="font-bold text-slate-900">{selectedOptionMeta.label}</span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-slate-500">Target Account:</span>
+                    <span className="text-slate-500">Single Target Account:</span>
                     <span className="font-bold text-slate-900">{targetDisplayName}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Account Mode:</span>
+                    <span className="font-bold text-emerald-700">
+                      {selectedAccount
+                        ? 'Update 1 Existing Account Only'
+                        : `Create 1 New Account Only (+${effectiveNewName})`}
+                    </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-500">Amount:</span>
@@ -463,7 +535,7 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
                       targetAccountId,
                       createNewAccountName:
                         targetAccountId === '__create_new__'
-                          ? newAccountName.trim() || request.partyName
+                          ? effectiveNewName
                           : undefined,
                       replaceSide,
                       amount,
@@ -477,7 +549,7 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
                   ) : (
                     <Plus className="h-3.5 w-3.5" />
                   )}
-                  Haan, Main Hisab Me Add Karein
+                  Haan, Sirf Ye 1 Khata Add Karein
                 </button>
               </div>
             </div>
