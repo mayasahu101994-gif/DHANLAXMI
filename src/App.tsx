@@ -90,6 +90,7 @@ import { appendKycTagToNote, buildKycRefTag } from './lib/txDedup';
 import {
   computeBalanceActionOutcome,
   findMatchingAccount,
+  formatMergedEntryNote,
 } from './lib/khatabookReconcile';
 import { learnGreenDebitAccounts } from './lib/greenDebitRules';
 import {
@@ -327,6 +328,7 @@ export default function App() {
   const deletedAccountIdsRef = useRef<Set<string>>(new Set());
   const knownRemoteAccountIdsRef = useRef<Set<string>>(new Set());
   const deletedTxIdsRef = useRef<Set<number>>(new Set());
+  const deletedKhatabookIdsRef = useRef<Set<string>>(new Set());
   const autoPostedAlertIdsRef = useRef<Set<number>>(new Set());
   const soundEnabledRef = useRef(soundAlertEnabled);
   const voiceEnabledRef = useRef(voiceAlertEnabled);
@@ -657,9 +659,14 @@ export default function App() {
         if (!kbRes.error && kbRes.data) {
           const remoteKbs = (kbRes.data as PendingAlert[])
             .map(parseKhatabookAlertRow)
-            .filter((x): x is StandaloneKhatabookEntry => Boolean(x));
-          const localKbs = loadLocalKhatabookEntries();
-          const mergedKb = mergeKhatabookEntries(remoteKbs, localKbs);
+            .filter((x): x is StandaloneKhatabookEntry => Boolean(x))
+            .filter((x) => !deletedKhatabookIdsRef.current.has(x.id));
+          const localKbs = loadLocalKhatabookEntries().filter(
+            (x) => !deletedKhatabookIdsRef.current.has(x.id)
+          );
+          const mergedKb = mergeKhatabookEntries(remoteKbs, localKbs).filter(
+            (x) => !deletedKhatabookIdsRef.current.has(x.id)
+          );
           setStandaloneKhatabookEntries(mergedKb);
           saveLocalKhatabookEntries(mergedKb);
 
@@ -2305,10 +2312,16 @@ export default function App() {
 
   const handleBatchImportAccounts = async (
     batches: AccountImportBatch[]
-  ): Promise<{ accountsCreated: number; accountsUpdated: number; transactionsSaved: number }> => {
+  ): Promise<{
+    accountsCreated: number;
+    accountsUpdated: number;
+    transactionsSaved: number;
+    targetAccountIds: string[];
+  }> => {
     let accountsCreated = 0;
     let accountsUpdated = 0;
     let transactionsSaved = 0;
+    const targetAccountIds: string[] = [];
 
     // Fetch current accounts snapshot so we never create duplicate party accounts
     const { data: freshAccountsData } = await supabase
@@ -2373,11 +2386,21 @@ export default function App() {
         }
         const created = createdAcc as ShopAccount;
         liveAccounts.push(created);
-        setAccounts((prev) => (prev.some((a) => a.id === created.id) ? prev : [...prev, created]));
+        setAccounts((prev) => {
+          const next = prev.some((a) => a.id === created.id) ? prev : [...prev, created];
+          overwriteLocalAccountsCache(next);
+          return next;
+        });
         targetAccs = [created];
         accountsCreated++;
       } else {
         accountsUpdated += targetAccs.length;
+      }
+
+      for (const tAcc of targetAccs) {
+        if (!targetAccountIds.includes(tAcc.id)) {
+          targetAccountIds.push(tAcc.id);
+        }
       }
 
       const splitDivisor =
@@ -2411,7 +2434,15 @@ export default function App() {
               to_account_id: targetAcc.id,
               amount: Math.abs(amt),
               fee: 0,
-              note: `[${batch.sourceLabel}] ${dayKey} — ${r.particulars}${r.utr ? ` (UTR: ${r.utr})` : ''}`,
+              note: formatMergedEntryNote({
+                sourceLabel: batch.sourceLabel,
+                date: dayKey,
+                particulars: r.particulars,
+                rawText: r.rawText,
+                rowPartyName: r.partyName,
+                targetAccountName: targetAcc.name,
+                utr: r.utr,
+              }),
               staff,
               source:
                 rawDelta < 0
@@ -2560,7 +2591,126 @@ export default function App() {
       }
     }
 
-    return { accountsCreated, accountsUpdated, transactionsSaved };
+    return { accountsCreated, accountsUpdated, transactionsSaved, targetAccountIds };
+  };
+
+  const handleMergeExtraShopAccountsToSingleTarget = async (params: {
+    targetAccountId: string;
+    extraAccountIds: string[];
+    combineBalances?: boolean;
+  }): Promise<{ movedTransactions: number; deletedAccounts: number }> => {
+    const cleanExtraIds = Array.from(
+      new Set(
+        (params.extraAccountIds || []).filter((id) => Boolean(id) && id !== params.targetAccountId)
+      )
+    );
+    if (!params.targetAccountId || cleanExtraIds.length === 0) {
+      return { movedTransactions: 0, deletedAccounts: 0 };
+    }
+
+    const { data: freshAccountsData } = await supabase
+      .from('shop_accounts')
+      .select('*')
+      .eq('shop_id', SHOP_ID);
+    const liveAccounts: ShopAccount[] = (freshAccountsData as ShopAccount[]) || [...accounts];
+
+    const targetAcc =
+      liveAccounts.find((a) => a.id === params.targetAccountId) ||
+      accounts.find((a) => a.id === params.targetAccountId);
+    if (!targetAcc) {
+      throw new Error('Selected target account could not be found in Supabase.');
+    }
+
+    const extraSet = new Set(cleanExtraIds);
+    const extraAccMap = new Map<string, ShopAccount>();
+    for (const acc of liveAccounts) {
+      if (extraSet.has(acc.id)) extraAccMap.set(acc.id, acc);
+    }
+    for (const acc of accounts) {
+      if (extraSet.has(acc.id) && !extraAccMap.has(acc.id)) extraAccMap.set(acc.id, acc);
+    }
+
+    // Re-point all shop_transactions from extra accounts into the single target account, preserving exact amounts & origin party
+    const extraFilterList = Array.from(extraSet).join(',');
+    const { data: affectedRows, error: fetchTxErr } = await supabase
+      .from('shop_transactions')
+      .select('*')
+      .eq('shop_id', SHOP_ID)
+      .or(`from_account_id.in.(${extraFilterList}),to_account_id.in.(${extraFilterList})`);
+
+    if (fetchTxErr) throw new Error(fetchTxErr.message);
+
+    const updatedTxMap = new Map<number, ShopTransaction>();
+    for (const tx of (affectedRows || []) as ShopTransaction[]) {
+      const fromExtra = extraSet.has(tx.from_account_id) ? extraAccMap.get(tx.from_account_id) : null;
+      const toExtra = extraSet.has(tx.to_account_id) ? extraAccMap.get(tx.to_account_id) : null;
+      const nextFrom = extraSet.has(tx.from_account_id) ? targetAcc.id : tx.from_account_id;
+      const nextTo = extraSet.has(tx.to_account_id) ? targetAcc.id : tx.to_account_id;
+      const originNames = Array.from(
+        new Set([fromExtra?.name, toExtra?.name].filter((n): n is string => Boolean(n)))
+      );
+      const originLabel = originNames.join(' / ');
+      const nextNote =
+        originLabel && !(tx.note || '').toLowerCase().includes(originLabel.toLowerCase())
+          ? `[Merged from: ${originLabel}] ${tx.note || ''}`.trim()
+          : tx.note;
+
+      const { data: updatedTx, error: updTxErr } = await supabase
+        .from('shop_transactions')
+        .update({
+          from_account_id: nextFrom,
+          to_account_id: nextTo,
+          note: nextNote,
+        })
+        .eq('id', tx.id)
+        .eq('shop_id', SHOP_ID)
+        .select()
+        .single();
+      if (updTxErr) throw new Error(updTxErr.message);
+      if (updatedTx) {
+        updatedTxMap.set(tx.id, updatedTx as ShopTransaction);
+      }
+    }
+
+    if (updatedTxMap.size > 0) {
+      setTransactions((prev) =>
+        prev.map((t) => updatedTxMap.get(t.id) || t)
+      );
+    }
+
+    // Optionally combine existing balances of deleted extra accounts into target account
+    if (params.combineBalances) {
+      const extraBalanceSum = Array.from(extraAccMap.values()).reduce(
+        (sum, acc) => sum + Number(acc.balance || 0),
+        0
+      );
+      if (Math.abs(extraBalanceSum) >= 0.01) {
+        await applyAccountDelta(targetAcc.id, extraBalanceSum);
+      }
+    }
+
+    // Delete the extra accounts cleanly in Supabase and local state/cache
+    const idsToDelete = Array.from(extraSet);
+    const { error: delErr } = await supabase
+      .from('shop_accounts')
+      .delete()
+      .eq('shop_id', SHOP_ID)
+      .in('id', idsToDelete);
+    if (delErr) throw new Error(delErr.message);
+
+    for (const id of idsToDelete) {
+      deletedAccountIdsRef.current.add(id);
+    }
+    setAccounts((prev) => {
+      const next = prev.filter((a) => !extraSet.has(a.id));
+      overwriteLocalAccountsCache(next);
+      return next;
+    });
+
+    return {
+      movedTransactions: updatedTxMap.size,
+      deletedAccounts: idsToDelete.length,
+    };
   };
 
   const handleLogZeroImpactVerify = async (
@@ -2706,6 +2856,7 @@ export default function App() {
   };
 
   const handleDeleteStandaloneKhatabookEntry = async (entry: StandaloneKhatabookEntry) => {
+    deletedKhatabookIdsRef.current.add(entry.id);
     setStandaloneKhatabookEntries((prev) => {
       const next = prev.filter((e) => e.id !== entry.id);
       saveLocalKhatabookEntries(next);
@@ -2725,6 +2876,7 @@ export default function App() {
   ) => {
     if (!entriesToDelete.length && !deletedAccountName) return;
     const idSet = new Set(entriesToDelete.map((e) => e.id));
+    for (const id of idSet) deletedKhatabookIdsRef.current.add(id);
     setStandaloneKhatabookEntries((prev) => {
       const next = prev.filter((e) => !idSet.has(e.id));
       saveLocalKhatabookEntries(next);
@@ -2744,6 +2896,95 @@ export default function App() {
     } catch (err) {
       setDbError(err instanceof Error ? err.message : 'Failed to delete Khatabook entries');
     }
+  };
+
+  const handleMergeKhatabookVaultPartiesToSingleTarget = async (params: {
+    targetPartyName: string;
+    extraPartyKeys: string[];
+    newEntries?: Array<Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>>;
+  }): Promise<{ movedEntries: number; addedEntries: number; deletedParties: number }> => {
+    const cleanTargetName = params.targetPartyName.trim() || 'Khatabook Account';
+    const targetKey = cleanTargetName.toLowerCase();
+    const extraKeySet = new Set(
+      (params.extraPartyKeys || [])
+        .map((k) => k.trim().toLowerCase())
+        .filter((k) => Boolean(k) && k !== targetKey)
+    );
+    const nowIso = new Date().toISOString();
+
+    const entriesToMove = standaloneKhatabookEntries.filter((e) =>
+      extraKeySet.has((e.partyName || '').trim().toLowerCase())
+    );
+    const movedIdSet = new Set(entriesToMove.map((e) => e.id));
+
+    const updatedMovedEntries: StandaloneKhatabookEntry[] = entriesToMove.map((entry) => {
+      const origParty = (entry.partyName || '').trim();
+      const noteAlreadyHasOrig =
+        !origParty || (entry.note || '').toLowerCase().includes(origParty.toLowerCase());
+      const nextNote = noteAlreadyHasOrig
+        ? entry.note
+        : `[From: ${origParty}] ${entry.note || ''}`.trim();
+      return {
+        ...entry,
+        partyName: cleanTargetName,
+        note: nextNote,
+        updatedAt: nowIso,
+      };
+    });
+
+    const createdNewEntries: StandaloneKhatabookEntry[] = (params.newEntries || []).map(
+      (draft, idx) => {
+        const origParty = (draft.partyName || '').trim();
+        const origDiffers = origParty && origParty.toLowerCase() !== targetKey;
+        const noteAlreadyHasOrig =
+          !origDiffers || (draft.note || '').toLowerCase().includes(origParty.toLowerCase());
+        const nextNote = noteAlreadyHasOrig
+          ? draft.note
+          : `[Party: ${origParty}] ${draft.note || ''}`.trim();
+        return {
+          ...draft,
+          partyName: cleanTargetName,
+          note: nextNote,
+          id: `KB-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      }
+    );
+
+    const movedById = new Map(updatedMovedEntries.map((e) => [e.id, e]));
+    setStandaloneKhatabookEntries((prev) => {
+      const remapped = prev.map((e) => (movedIdSet.has(e.id) ? movedById.get(e.id) || e : e));
+      const next = [...createdNewEntries, ...remapped];
+      saveLocalKhatabookEntries(next);
+      return next;
+    });
+
+    for (const item of [...updatedMovedEntries, ...createdNewEntries]) {
+      try {
+        const saved = await upsertKhatabookEntryToSupabase(item);
+        setStandaloneKhatabookEntries((prev) => {
+          const updated = prev.map((e) => (e.id === saved.id ? saved : e));
+          saveLocalKhatabookEntries(updated);
+          return updated;
+        });
+      } catch {
+        // Keep local merged state even if offline
+      }
+    }
+
+    const deletedParties = extraKeySet.size;
+    showToast(
+      `📒 Merged ${createdNewEntries.length + updatedMovedEntries.length} Khatabook entry(s) into "${cleanTargetName}"${
+        deletedParties > 0 ? ` & removed ${deletedParties} extra account(s)` : ''
+      }.`
+    );
+
+    return {
+      movedEntries: updatedMovedEntries.length,
+      addedEntries: createdNewEntries.length,
+      deletedParties,
+    };
   };
 
   const handleConfirmMainHisabPush = async ({
@@ -4556,6 +4797,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             onAddEntry={handleAddStandaloneKhatabookEntry}
             onDeleteEntry={handleDeleteStandaloneKhatabookEntry}
             onDeleteEntriesBatch={handleDeleteStandaloneKhatabookEntriesBatch}
+            onMergePartiesToSingleTarget={handleMergeKhatabookVaultPartiesToSingleTarget}
             onRequestMainPush={setPushModalRequest}
             onOpenKhatabookImporter={() =>
               navigateToTab('scanner', { scannerMode: 'khatabook' })
@@ -4632,6 +4874,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             <UniversalScanner
               accounts={accounts}
               transactions={transactions}
+              khatabookEntries={standaloneKhatabookEntries}
               staff={staff}
               initialMode={scannerInitialMode}
               hasApiKey={hasApiKey}
@@ -4640,7 +4883,9 @@ Period: ${dateRange.label} | Staff: ${staff}
               onImportOption2AppendRows={handleImportOption2}
               onKhatabookMigrate={handleKhatabookMigrate}
               onBatchImportAccounts={handleBatchImportAccounts}
+              onMergeExtraShopAccounts={handleMergeExtraShopAccountsToSingleTarget}
               onSaveToKhatabookVault={handleBatchSaveToKhatabookVault}
+              onMergeKhatabookVaultAccounts={handleMergeKhatabookVaultPartiesToSingleTarget}
               onOpenPrefilledNewAccount={(draft) => {
                 setPrefillNewAccount({ ...draft, nonce: Date.now() });
                 navigateToTab('accounts', { accountsSub: 'buckets' });

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CheckSquare,
   FileUp,
+  GitMerge,
   Loader2,
   Plus,
   Search,
@@ -31,6 +32,10 @@ interface StandaloneKhatabookSectionProps {
     entries: StandaloneKhatabookEntry[],
     deletedAccountName?: string
   ) => Promise<void>;
+  onMergePartiesToSingleTarget?: (params: {
+    targetPartyName: string;
+    extraPartyKeys: string[];
+  }) => Promise<{ movedEntries: number; addedEntries: number; deletedParties: number }>;
   onRequestMainPush: (req: MainHisabPushRequest) => void;
   onOpenKhatabookImporter: () => void;
 }
@@ -72,6 +77,7 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
   onAddEntry,
   onDeleteEntry,
   onDeleteEntriesBatch,
+  onMergePartiesToSingleTarget,
   onRequestMainPush,
   onOpenKhatabookImporter,
 }) => {
@@ -84,6 +90,13 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
     partyName?: string;
   } | null>(null);
   const [deletingBatch, setDeletingBatch] = useState(false);
+
+  // Merge extra Khatabook accounts into 1 target account state
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [mergeStep, setMergeStep] = useState<'select' | 'confirm'>('select');
+  const [mergeTargetName, setMergeTargetName] = useState('');
+  const [mergeExtraPartyKeys, setMergeExtraPartyKeys] = useState<Record<string, boolean>>({});
+  const [mergingAccounts, setMergingAccounts] = useState(false);
 
   const [partyName, setPartyName] = useState('');
   const [phone, setPhone] = useState('');
@@ -186,6 +199,49 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
       setConfirmDeleteModal(null);
     } finally {
       setDeletingBatch(false);
+    }
+  };
+
+  const openMergeAccountsModal = (preferredTargetPartyName?: string) => {
+    const defaultTarget =
+      preferredTargetPartyName ||
+      openedPartySummary?.partyName ||
+      summary.parties[0]?.partyName ||
+      '';
+    const defaultTargetKey = defaultTarget.trim().toLowerCase();
+    const initialExtras: Record<string, boolean> = {};
+    for (const p of summary.parties) {
+      if (p.partyKey !== defaultTargetKey) {
+        initialExtras[p.partyKey] = true;
+      }
+    }
+    setMergeTargetName(defaultTarget);
+    setMergeExtraPartyKeys(initialExtras);
+    setMergeStep('select');
+    setMergeModalOpen(true);
+  };
+
+  const selectedMergeExtraParties = useMemo(() => {
+    const targetKey = mergeTargetName.trim().toLowerCase();
+    return summary.parties.filter(
+      (p) => p.partyKey !== targetKey && Boolean(mergeExtraPartyKeys[p.partyKey])
+    );
+  }, [summary.parties, mergeTargetName, mergeExtraPartyKeys]);
+
+  const executeMergeAccounts = async () => {
+    if (!onMergePartiesToSingleTarget) return;
+    const cleanTarget = mergeTargetName.trim();
+    if (!cleanTarget || selectedMergeExtraParties.length === 0) return;
+    setMergingAccounts(true);
+    try {
+      await onMergePartiesToSingleTarget({
+        targetPartyName: cleanTarget,
+        extraPartyKeys: selectedMergeExtraParties.map((p) => p.partyKey),
+      });
+      setMergeModalOpen(false);
+      setSelectedPartyFilter(cleanTarget.toLowerCase());
+    } finally {
+      setMergingAccounts(false);
     }
   };
 
@@ -411,19 +467,31 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
       {/* Party Chips + Opened Account View & Entries List */}
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-900">
               Khatabook Accounts ({summary.parties.length})
             </h3>
-            {selectedPartyFilter !== 'ALL' && (
-              <button
-                type="button"
-                onClick={() => setSelectedPartyFilter('ALL')}
-                className="text-[11px] font-bold text-indigo-600 hover:underline"
-              >
-                Show All
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {onMergePartiesToSingleTarget && summary.parties.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => openMergeAccountsModal()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+                >
+                  <GitMerge className="h-3 w-3" />
+                  Merge into 1 Account
+                </button>
+              )}
+              {selectedPartyFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedPartyFilter('ALL')}
+                  className="text-[11px] font-bold text-indigo-600 hover:underline"
+                >
+                  Show All
+                </button>
+              )}
+            </div>
           </div>
           {summary.parties.length === 0 ? (
             <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">
@@ -517,6 +585,16 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {onMergePartiesToSingleTarget && summary.parties.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => openMergeAccountsModal(openedPartySummary.partyName)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+                    >
+                      <GitMerge className="h-3.5 w-3.5" />
+                      Merge Others Here
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -850,6 +928,207 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
                   `Haan, Delete ${confirmDeleteModal.targetEntries.length} Entries`
                 )}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Merge Extra Khatabook Accounts into 1 Target Account & Delete Extras Modal */}
+      {mergeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-2xl border border-indigo-200 bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700">
+                <GitMerge className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {mergeStep === 'confirm'
+                    ? 'क्या यह सही है? (Kya ye sahi hai?) — Merge & Delete Extra Accounts'
+                    : 'Merge Extra Khatabook Accounts into 1 Account'}
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  {mergeStep === 'confirm'
+                    ? 'Confirm the 1 target account receiving all entries and the extra accounts that will be deleted cleanly.'
+                    : 'Choose 1 single target account to receive all entries, and check extra accounts to delete after moving.'}
+                </p>
+              </div>
+            </div>
+
+            {mergeStep === 'select' ? (
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="mb-1 block font-bold text-slate-700">
+                    1 Target Account Receiving All Entries *
+                  </label>
+                  <select
+                    value={
+                      summary.parties.some((p) => p.partyName === mergeTargetName)
+                        ? mergeTargetName
+                        : '__custom__'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value !== '__custom__') {
+                        const nextName = e.target.value;
+                        setMergeTargetName(nextName);
+                        setMergeExtraPartyKeys((prev) => {
+                          const next = { ...prev };
+                          delete next[nextName.trim().toLowerCase()];
+                          return next;
+                        });
+                      } else {
+                        setMergeTargetName('');
+                      }
+                    }}
+                    className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-900"
+                  >
+                    {summary.parties.map((p) => (
+                      <option key={p.partyKey} value={p.partyName}>
+                        {p.partyName} ({p.entryCount} entries · Diya {formatINR(p.totalDiya)} · Mila {formatINR(p.totalMila)})
+                      </option>
+                    ))}
+                    <option value="__custom__">+ Type Custom Single Target Name</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={mergeTargetName}
+                    onChange={(e) => setMergeTargetName(e.target.value)}
+                    placeholder="Single target account name..."
+                    className="mt-2 h-9 w-full rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="font-bold text-rose-900">
+                      Extra Accounts to Merge &amp; Delete Cleanly ({selectedMergeExtraParties.length} selected):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetKey = mergeTargetName.trim().toLowerCase();
+                        const allChecked =
+                          selectedMergeExtraParties.length ===
+                          summary.parties.filter((p) => p.partyKey !== targetKey).length;
+                        const next: Record<string, boolean> = {};
+                        if (!allChecked) {
+                          for (const p of summary.parties) {
+                            if (p.partyKey !== targetKey) next[p.partyKey] = true;
+                          }
+                        }
+                        setMergeExtraPartyKeys(next);
+                      }}
+                      className="text-[11px] font-bold text-indigo-700 hover:underline"
+                    >
+                      Toggle All Extras
+                    </button>
+                  </div>
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-2">
+                    {summary.parties
+                      .filter((p) => p.partyKey !== mergeTargetName.trim().toLowerCase())
+                      .map((p) => {
+                        const checked = Boolean(mergeExtraPartyKeys[p.partyKey]);
+                        return (
+                          <label
+                            key={p.partyKey}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 cursor-pointer ${
+                              checked
+                                ? 'border-rose-400 bg-rose-50 text-rose-950 font-semibold'
+                                : 'border-slate-200 bg-white text-slate-700'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setMergeExtraPartyKeys((prev) => ({
+                                    ...prev,
+                                    [p.partyKey]: e.target.checked,
+                                  }))
+                                }
+                              />
+                              <span className="truncate">{p.partyName}</span>
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-600 shrink-0">
+                              {p.entryCount} entries · Net {formatINR(Math.abs(p.netDiyaMinusMila))}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2.5 text-xs">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-1">
+                  <div className="font-bold text-emerald-950">
+                    🎯 1 Account Receiving All Entries:
+                  </div>
+                  <div className="text-sm font-extrabold text-slate-900">
+                    {mergeTargetName.trim()}
+                  </div>
+                  <div className="text-[11px] text-emerald-900">
+                    {selectedMergeExtraParties.reduce((s, p) => s + p.entryCount, 0)} entries moved with exact amounts, dates, Dr./Cr., and original party name in note.
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 space-y-1">
+                  <div className="font-bold text-rose-900">
+                    🗑️ Extra Accounts That Will Be Deleted Cleanly ({selectedMergeExtraParties.length}):
+                  </div>
+                  <div className="font-semibold text-rose-800">
+                    {selectedMergeExtraParties.map((p) => `${p.partyName} (${p.entryCount})`).join(', ')}
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-600">
+                  Local storage aur Supabase (DHANLAXMI-SHOP) dono update honge — deleted extra accounts dobara nahi banenge.
+                </p>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={mergingAccounts}
+                onClick={() => {
+                  if (mergeStep === 'confirm') {
+                    setMergeStep('select');
+                  } else {
+                    setMergeModalOpen(false);
+                  }
+                }}
+                className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {mergeStep === 'confirm' ? 'Back / Edit' : 'Cancel'}
+              </button>
+              {mergeStep === 'select' ? (
+                <button
+                  type="button"
+                  disabled={!mergeTargetName.trim() || selectedMergeExtraParties.length === 0}
+                  onClick={() => setMergeStep('confirm')}
+                  className="min-h-[40px] rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
+                >
+                  Review Merge Confirmation →
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={mergingAccounts || selectedMergeExtraParties.length === 0}
+                  onClick={executeMergeAccounts}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-700 px-4 py-2 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+                >
+                  {mergingAccounts ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Merging &amp; Deleting...
+                    </>
+                  ) : (
+                    'Haan, Merge into 1 & Delete Extras'
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>

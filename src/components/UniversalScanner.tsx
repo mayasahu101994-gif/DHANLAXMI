@@ -48,14 +48,17 @@ import {
 } from '../lib/geminiClient';
 import { formatINR, getDisplayBalance } from '../lib/accounting';
 import { learnGreenDebitAccounts } from '../lib/greenDebitRules';
+import { computeStandaloneKhatabookParties } from '../lib/khatabookVault';
 import {
   buildScannerAccountGroups,
   cleanPartyName,
   computeBalanceActionOutcome,
   extractDigitalKhatabookPageFromTextContent,
+  extractDistinctPdfPartyNames,
   extractPartyFromParticulars,
   extractPartyHintFromFileName,
   findAccountMatchCandidates,
+  formatMergedEntryNote,
   formatSignedDr,
   formatSplitFailureMessage,
   isNoiseSummaryRow,
@@ -285,6 +288,7 @@ class ScannerErrorBoundary extends React.Component<
 interface UniversalScannerProps {
   accounts: ShopAccount[];
   transactions?: ShopTransaction[];
+  khatabookEntries?: StandaloneKhatabookEntry[];
   staff: StaffMember;
   initialMode?: 'universal' | 'khatabook';
   hasApiKey?: boolean;
@@ -305,10 +309,25 @@ interface UniversalScannerProps {
   ) => Promise<number>;
   onBatchImportAccounts: (
     batches: AccountImportBatch[]
-  ) => Promise<{ accountsCreated: number; accountsUpdated: number; transactionsSaved: number }>;
+  ) => Promise<{
+    accountsCreated: number;
+    accountsUpdated: number;
+    transactionsSaved: number;
+    targetAccountIds?: string[];
+  }>;
+  onMergeExtraShopAccounts?: (params: {
+    targetAccountId: string;
+    extraAccountIds: string[];
+    combineBalances?: boolean;
+  }) => Promise<{ movedTransactions: number; deletedAccounts: number }>;
   onSaveToKhatabookVault?: (
     entries: Array<Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>>
   ) => Promise<number>;
+  onMergeKhatabookVaultAccounts?: (params: {
+    targetPartyName: string;
+    extraPartyKeys: string[];
+    newEntries?: Array<Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>>;
+  }) => Promise<{ movedEntries: number; addedEntries: number; deletedParties: number }>;
   onOpenPrefilledNewAccount?: (draft: {
     name: string;
     category: string;
@@ -340,18 +359,27 @@ const TABLE_PAGE_SIZE = 50;
 const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   accounts,
   transactions = [],
+  khatabookEntries = [],
   staff,
   initialMode = 'universal',
   hasApiKey = false,
   onOpenApiKeyModal,
   onImportOption1SetBalance,
   onBatchImportAccounts,
+  onMergeExtraShopAccounts,
   onSaveToKhatabookVault,
+  onMergeKhatabookVaultAccounts,
   onOpenPrefilledNewAccount,
   onRequestPostSectionUpdate,
 }) => {
   const [scannerMode, setScannerMode] = useState<'universal' | 'khatabook'>(initialMode);
   const [scanPartyMode, setScanPartyMode] = useState<ScanPartyMode>('auto');
+  const [importedSourceKind, setImportedSourceKind] = useState<'pdf' | 'photo' | 'excel' | 'manual' | null>(null);
+  const [importedFileName, setImportedFileName] = useState<string>('');
+  const [extraShopIdsToDelete, setExtraShopIdsToDelete] = useState<Record<string, boolean>>({});
+  const [extraKbKeysToDelete, setExtraKbKeysToDelete] = useState<Record<string, boolean>>({});
+  const [showAllExtraAccountsPicker, setShowAllExtraAccountsPicker] = useState(false);
+  const [vaultMergeConfirmOpen, setVaultMergeConfirmOpen] = useState(false);
 
   useEffect(() => {
     setScannerMode(initialMode);
@@ -511,6 +539,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   const resetExtractionState = (preserveThumbnails = false) => {
     if (!preserveThumbnails) {
       setThumbnails([]);
+      setImportedSourceKind(null);
+      setImportedFileName('');
     }
     setRows([]);
     setPageAccountHints([]);
@@ -522,6 +552,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     setPartySummaryMap({});
     setGroupOverrides({});
     setChoosingAccountForGroup({});
+    setExtraShopIdsToDelete({});
+    setExtraKbKeysToDelete({});
+    setShowAllExtraAccountsPicker(false);
+    setVaultMergeConfirmOpen(false);
     setTablePage(1);
     setPartyFilter('all');
     setTableSearch('');
@@ -854,6 +888,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     const abortCtrl = new AbortController();
     scanAbortControllerRef.current = abortCtrl;
     resetExtractionState(isRetry);
+    setImportedSourceKind('pdf');
+    setImportedFileName(file.name);
     setScanProgress(`Opening "${file.name}"...`);
 
     try {
@@ -1209,6 +1245,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     if (!appendToExisting) {
       resetExtractionState(isRetry);
     }
+    setImportedSourceKind((prev) => prev || 'photo');
 
     // Immediately show uploaded image thumbnails before AI calls start so they never vanish on 404/failure
     const thumbAcc = [...initialThumbs];
@@ -1479,6 +1516,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     if (!file) return;
     setFeedback(null);
     resetExtractionState();
+    setImportedSourceKind('excel');
+    setImportedFileName(file.name);
     try {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: 'array' });
@@ -1563,6 +1602,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     }
   };
 
+  const isPdfSingleAccountMode =
+    (scannerMode === 'khatabook' || importedSourceKind === 'pdf') &&
+    scanPartyMode !== 'multi_party' &&
+    scanPartyMode !== 'shop_account';
+
   // Compute grouped account previews dynamically from rows + overrides + Hindi/English smart matching
   const { detectedMode, groups } = useMemo(
     () =>
@@ -1580,7 +1624,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         lastReportedClosingRawSide,
         partySummaryMap,
         manualOverrides: groupOverrides,
-        defaultToPartyMode: scannerMode === 'khatabook',
+        defaultToPartyMode: scannerMode === 'khatabook' || isPdfSingleAccountMode,
+        forceSingleTargetAccount: isPdfSingleAccountMode,
       }),
     [
       rows,
@@ -1597,7 +1642,113 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       partySummaryMap,
       groupOverrides,
       scannerMode,
+      isPdfSingleAccountMode,
     ]
+  );
+
+  const primaryGroup = groups[0] || null;
+  const singleTargetDisplayName = useMemo(() => {
+    if (!primaryGroup) {
+      return cleanPartyName(extractPartyHintFromFileName(importedFileName) || '') || 'Khatabook Account';
+    }
+    const matched = primaryGroup.matchedAccountId
+      ? accounts.find((a) => a.id === primaryGroup.matchedAccountId)
+      : null;
+    return matched?.name || primaryGroup.partyName.trim() || 'Khatabook Account';
+  }, [primaryGroup, accounts, importedFileName]);
+
+  const distinctOtherPdfParties = useMemo(
+    () => extractDistinctPdfPartyNames(rows, pageAccountHints, singleTargetDisplayName),
+    [rows, pageAccountHints, singleTargetDisplayName]
+  );
+
+  const khatabookPartiesSummary = useMemo(
+    () => computeStandaloneKhatabookParties(khatabookEntries),
+    [khatabookEntries]
+  );
+
+  // Detect any existing extra shop_accounts matching the PDF's other inner party names
+  const autoMatchedExtraShopAccounts = useMemo(() => {
+    const targetId = primaryGroup?.matchedAccountId;
+    const selectedSet = new Set(primaryGroup?.selectedAccountIds || []);
+    const matched: ShopAccount[] = [];
+    const seenIds = new Set<string>();
+    for (const pName of distinctOtherPdfParties) {
+      const cands = findAccountMatchCandidates(pName, accounts, recentAccountIds);
+      for (const c of cands) {
+        if (c.score < 60) continue;
+        if (c.account.id === targetId || selectedSet.has(c.account.id)) continue;
+        if (seenIds.has(c.account.id)) continue;
+        seenIds.add(c.account.id);
+        matched.push(c.account);
+      }
+    }
+    return matched;
+  }, [distinctOtherPdfParties, accounts, recentAccountIds, primaryGroup]);
+
+  const extraShopCandidateAccounts = useMemo(() => {
+    const targetId = primaryGroup?.matchedAccountId;
+    const selectedSet = new Set(primaryGroup?.selectedAccountIds || []);
+    return accounts.filter((a) => a.id !== targetId && !selectedSet.has(a.id));
+  }, [accounts, primaryGroup]);
+
+  const autoMatchedExtraKbParties = useMemo(() => {
+    const targetKey = singleTargetDisplayName.trim().toLowerCase();
+    const otherKeySet = new Set(
+      distinctOtherPdfParties.map((p) => normalizePartyKey(p)).filter(Boolean)
+    );
+    return khatabookPartiesSummary.parties.filter((p) => {
+      if (p.partyKey === targetKey) return false;
+      return otherKeySet.has(normalizePartyKey(p.partyName));
+    });
+  }, [khatabookPartiesSummary.parties, distinctOtherPdfParties, singleTargetDisplayName]);
+
+  // Auto-preselect strictly matched extra accounts from this PDF import whenever inner parties change
+  useEffect(() => {
+    if (autoMatchedExtraShopAccounts.length > 0) {
+      setExtraShopIdsToDelete((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const acc of autoMatchedExtraShopAccounts) {
+          if (next[acc.id] === undefined) {
+            next[acc.id] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [autoMatchedExtraShopAccounts]);
+
+  useEffect(() => {
+    if (autoMatchedExtraKbParties.length > 0) {
+      setExtraKbKeysToDelete((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const p of autoMatchedExtraKbParties) {
+          if (next[p.partyKey] === undefined) {
+            next[p.partyKey] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [autoMatchedExtraKbParties]);
+
+  const checkedExtraShopAccounts = useMemo(
+    () => extraShopCandidateAccounts.filter((a) => Boolean(extraShopIdsToDelete[a.id])),
+    [extraShopCandidateAccounts, extraShopIdsToDelete]
+  );
+
+  const checkedExtraKbParties = useMemo(
+    () =>
+      khatabookPartiesSummary.parties.filter(
+        (p) =>
+          p.partyKey !== singleTargetDisplayName.trim().toLowerCase() &&
+          Boolean(extraKbKeysToDelete[p.partyKey])
+      ),
+    [khatabookPartiesSummary.parties, singleTargetDisplayName, extraKbKeysToDelete]
   );
 
   // Check if all groups have confirmed account match AND explicit balance action
@@ -1733,11 +1884,32 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           ? `${primaryGroup.partyName} (+${groups.length - 1} more)`
           : primaryGroup.partyName;
 
+      // Cleanly merge & delete any selected extra shop accounts into the single target account
+      let extraMergeSummary = '';
+      const resolvedTargetId =
+        res.targetAccountIds?.[0] ||
+        primaryGroup.matchedAccountId ||
+        primaryGroup.selectedAccountIds?.[0] ||
+        '';
+      if (resolvedTargetId && checkedExtraShopAccounts.length > 0 && onMergeExtraShopAccounts) {
+        const extraIds = checkedExtraShopAccounts
+          .map((a) => a.id)
+          .filter((id) => id !== resolvedTargetId);
+        if (extraIds.length > 0) {
+          const mergeRes = await onMergeExtraShopAccounts({
+            targetAccountId: resolvedTargetId,
+            extraAccountIds: extraIds,
+            combineBalances: primaryGroup.balanceAction !== 'replace',
+          });
+          extraMergeSummary = ` · ${mergeRes.deletedAccounts} extra account(s) merged & deleted (${mergeRes.movedTransactions} tx moved)`;
+        }
+      }
+
       setConfirmSaveModalOpen(false);
       resetExtractionState();
       setFeedback({
         type: 'ok',
-        msg: `Saved to Supabase: ${res.accountsCreated} new account(s) created, ${res.accountsUpdated} existing account(s) updated, ${res.transactionsSaved} transaction(s) recorded cleanly!`,
+        msg: `Saved to Supabase: ${res.accountsCreated} new account(s) created, ${res.accountsUpdated} existing account(s) updated, ${res.transactionsSaved} transaction(s) recorded cleanly${extraMergeSummary}!`,
       });
 
       if (onRequestPostSectionUpdate && primaryAbs > 0) {
@@ -1767,66 +1939,104 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     }
   };
 
-  const handleSaveGroupsToKhatabookVault = async () => {
-    if (!onSaveToKhatabookVault || groups.length === 0) return;
+  const buildSingleTargetKhatabookDrafts = (): Array<
+    Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>
+  > => {
+    const entriesToSave: Array<Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>> = [];
+    const targetParty = cleanPartyName(singleTargetDisplayName) || 'Customer Ledger';
+    const targetKey = normalizePartyKey(targetParty);
+
+    for (const g of groups) {
+      const resolvedGroupParty = isPdfSingleAccountMode
+        ? targetParty
+        : cleanPartyName(g.partyName) || cleanPartyName(pageAccountHints[0]) || 'Customer Ledger';
+      if (g.rows.length > 0) {
+        for (const r of g.rows) {
+          if (!r.selected) continue;
+          const amt = r.debit > 0 ? r.debit : r.credit;
+          if (!amt || amt <= 0) continue;
+          const origRowParty =
+            cleanPartyName(r.partyName) || extractPartyFromParticulars(r.particulars) || '';
+          const finalParty = isPdfSingleAccountMode
+            ? resolvedGroupParty
+            : origRowParty || resolvedGroupParty;
+          const origDiffers =
+            origRowParty && normalizePartyKey(origRowParty) !== (isPdfSingleAccountMode ? targetKey : normalizePartyKey(finalParty));
+          const basePart = String(r.particulars || '').trim();
+          const preservedNote =
+            origDiffers && !basePart.toLowerCase().includes(origRowParty.toLowerCase())
+              ? `[Party: ${origRowParty}] ${basePart || `[Scanned Khatabook] ${origRowParty}`}`.trim()
+              : basePart || `[Scanned Khatabook] ${finalParty}`;
+          entriesToSave.push({
+            partyName: finalParty,
+            amount: Math.abs(Math.round(amt)),
+            direction: r.debit > 0 ? 'diya' : 'mila',
+            date: r.date || new Date().toISOString().slice(0, 10),
+            note: preservedNote,
+            staff,
+            pushedToMain: null,
+          });
+        }
+      } else {
+        const signed = g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
+        const absAmt = Math.abs(Math.round(signed));
+        if (absAmt > 0) {
+          entriesToSave.push({
+            partyName: resolvedGroupParty,
+            amount: absAmt,
+            direction: signed >= 0 ? 'diya' : 'mila',
+            date: new Date().toISOString().slice(0, 10),
+            note: '[Scanned Khatabook Summary]',
+            staff,
+            pushedToMain: null,
+          });
+        }
+      }
+    }
+    return entriesToSave;
+  };
+
+  const executeSaveGroupsToKhatabookVault = async () => {
+    if ((!onSaveToKhatabookVault && !onMergeKhatabookVaultAccounts) || groups.length === 0) return;
     setImporting(true);
     setFeedback(null);
     try {
-      const entriesToSave: Array<Omit<StandaloneKhatabookEntry, 'id' | 'createdAt'>> = [];
-      for (const g of groups) {
-        const resolvedGroupParty =
-          cleanPartyName(g.partyName) || cleanPartyName(pageAccountHints[0]) || 'Customer Ledger';
-        if (g.rows.length > 0) {
-          for (const r of g.rows) {
-            if (!r.selected) continue;
-            const amt = r.debit > 0 ? r.debit : r.credit;
-            if (!amt || amt <= 0) continue;
-            const rowParty =
-              cleanPartyName(r.partyName) ||
-              extractPartyFromParticulars(r.particulars) ||
-              resolvedGroupParty;
-            entriesToSave.push({
-              partyName: rowParty,
-              amount: Math.abs(Math.round(amt)),
-              direction: r.debit > 0 ? 'diya' : 'mila',
-              date: r.date || new Date().toISOString().slice(0, 10),
-              note: r.particulars || `[Scanned Khatabook] ${rowParty}`,
-              staff,
-              pushedToMain: null,
-            });
-          }
-        } else {
-          const signed = g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
-          const absAmt = Math.abs(Math.round(signed));
-          if (absAmt > 0) {
-            entriesToSave.push({
-              partyName: resolvedGroupParty,
-              amount: absAmt,
-              direction: signed >= 0 ? 'diya' : 'mila',
-              date: new Date().toISOString().slice(0, 10),
-              note: '[Scanned Khatabook Summary]',
-              staff,
-              pushedToMain: null,
-            });
-          }
-        }
-      }
-
+      const entriesToSave = buildSingleTargetKhatabookDrafts();
       if (entriesToSave.length === 0) {
         setFeedback({ type: 'err', msg: 'Khatabook Vault में सेव करने के लिए कोई valid राशि नहीं मिली।' });
         return;
       }
 
-      const savedCount = await onSaveToKhatabookVault(entriesToSave);
+      const targetParty = cleanPartyName(singleTargetDisplayName) || entriesToSave[0]?.partyName || 'Khatabook Party';
+      const extraKeys = checkedExtraKbParties.map((p) => p.partyKey);
+
+      let savedCount = entriesToSave.length;
+      let extraDeletedCount = 0;
+
+      if (onMergeKhatabookVaultAccounts && (isPdfSingleAccountMode || extraKeys.length > 0)) {
+        const res = await onMergeKhatabookVaultAccounts({
+          targetPartyName: targetParty,
+          extraPartyKeys: extraKeys,
+          newEntries: entriesToSave,
+        });
+        savedCount = res.addedEntries + res.movedEntries;
+        extraDeletedCount = res.deletedParties;
+      } else if (onSaveToKhatabookVault) {
+        savedCount = await onSaveToKhatabookVault(entriesToSave);
+      }
+
       const totalVaultAmt = entriesToSave.reduce((s, e) => s + Number(e.amount || 0), 0);
-      const firstParty = entriesToSave[0]?.partyName || 'Khatabook Party';
+      const firstParty = targetParty;
       const firstDir = entriesToSave[0]?.direction || 'diya';
 
+      setVaultMergeConfirmOpen(false);
       setConfirmSaveModalOpen(false);
       resetExtractionState(false);
       setFeedback({
         type: 'ok',
-        msg: `📒 ${savedCount} Khatabook entry(s) cleanly saved to Khatabook View-Only Section with extracted party names (0 automatic impact on main balances).`,
+        msg: `📒 ${savedCount} Khatabook entry(s) merged cleanly into 1 account ("${firstParty}")${
+          extraDeletedCount > 0 ? ` & ${extraDeletedCount} extra account(s) deleted` : ''
+        } (0 automatic impact on main balances).`,
       });
 
       if (onRequestPostSectionUpdate && totalVaultAmt > 0) {
@@ -1834,7 +2044,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           id: `kb_scan_sec_${Date.now()}`,
           origin: 'scanner',
           title: `Khatabook Saved (View-Only): ${firstParty} · ${formatINR(totalVaultAmt)}`,
-          subtitle: `${savedCount} entry(s) saved in Khatabook Vault — optional section update check`,
+          subtitle: `${savedCount} entry(s) saved in 1 Khatabook account "${firstParty}" — optional section update check`,
           direction: firstDir === 'mila' ? 'incoming' : 'outgoing',
           directionLabel: firstDir === 'mila' ? 'Khatabook Mila (Incoming)' : 'Khatabook Diya (Outgoing)',
           partyName: firstParty,
@@ -1853,6 +2063,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     } finally {
       setImporting(false);
     }
+  };
+
+  const handleSaveGroupsToKhatabookVault = () => {
+    if (groups.length === 0) return;
+    setVaultMergeConfirmOpen(true);
   };
 
   const mathValidCount = rows.filter((r) => r.mathValid === true).length;
@@ -2296,6 +2511,134 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Single-Account PDF Merge & Extra Account Cleanup Panel */}
+          {isPdfSingleAccountMode && primaryGroup && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-extrabold text-indigo-950">
+                    🎯 Single-Account PDF Merge Mode (All {primaryGroup.rows.length} entries → 1 Target Account: &quot;{singleTargetDisplayName}&quot;)
+                  </div>
+                  <p className="text-[11px] text-indigo-900 mt-0.5">
+                    100% entries exact amount, date aur Dr./Cr. ke saath sirf isi 1 account me merge hongi — koi extra new account split nahi hoga.
+                    {distinctOtherPdfParties.length > 0 && (
+                      <>
+                        {' '}
+                        Original names preserved inside notes:{' '}
+                        <strong>
+                          {distinctOtherPdfParties.slice(0, 6).join(', ')}
+                          {distinctOtherPdfParties.length > 6 ? ` (+${distinctOtherPdfParties.length - 6} more)` : ''}
+                        </strong>
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAllExtraAccountsPicker((v) => !v)}
+                  className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+                >
+                  {showAllExtraAccountsPicker
+                    ? 'Hide Extra Account Cleanup Picker'
+                    : `Clean Up Extra Accounts (${checkedExtraShopAccounts.length + checkedExtraKbParties.length} selected)`}
+                </button>
+              </div>
+
+              {(autoMatchedExtraShopAccounts.length > 0 ||
+                autoMatchedExtraKbParties.length > 0 ||
+                showAllExtraAccountsPicker) && (
+                <div className="rounded-lg border border-rose-200 bg-white p-3 space-y-2.5 text-xs">
+                  <div className="font-bold text-rose-900">
+                    🗑️ Extra / Duplicate Accounts to Merge into &quot;{singleTargetDisplayName}&quot; &amp; Delete Cleanly:
+                  </div>
+
+                  {khatabookPartiesSummary.parties.filter(
+                    (p) => p.partyKey !== singleTargetDisplayName.trim().toLowerCase()
+                  ).length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-600">
+                        Khatabook Vault Extra Accounts (Entries moved to &quot;{singleTargetDisplayName}&quot;, extra account removed):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {khatabookPartiesSummary.parties
+                          .filter((p) => p.partyKey !== singleTargetDisplayName.trim().toLowerCase())
+                          .map((p) => {
+                            const checked = Boolean(extraKbKeysToDelete[p.partyKey]);
+                            return (
+                              <label
+                                key={p.partyKey}
+                                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
+                                  checked
+                                    ? 'border-rose-500 bg-rose-50 font-bold text-rose-900'
+                                    : 'border-slate-200 bg-slate-50 text-slate-700'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setExtraKbKeysToDelete((prev) => ({
+                                      ...prev,
+                                      [p.partyKey]: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                <span>
+                                  {p.partyName} ({p.entryCount} entries)
+                                </span>
+                              </label>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
+                  {extraShopCandidateAccounts.length > 0 && (
+                    <div className="space-y-1 border-t border-slate-100 pt-2">
+                      <div className="text-[11px] font-semibold text-slate-600">
+                        Main Supabase Extra Accounts (Entries moved into 1 target account, extra account deleted from Supabase &amp; cache):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                        {(showAllExtraAccountsPicker
+                          ? extraShopCandidateAccounts
+                          : autoMatchedExtraShopAccounts
+                        ).map((acc) => {
+                          const checked = Boolean(extraShopIdsToDelete[acc.id]);
+                          const d = getDisplayBalance(acc);
+                          return (
+                            <label
+                              key={acc.id}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
+                                checked
+                                  ? 'border-rose-500 bg-rose-50 font-bold text-rose-900'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setExtraShopIdsToDelete((prev) => ({
+                                    ...prev,
+                                    [acc.id]: e.target.checked,
+                                  }))
+                                }
+                              />
+                              <span>
+                                {acc.name} ({formatINR(d.absAmount)} {d.side})
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-4">
             {groups.map((g) => {
@@ -2771,7 +3114,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                         </div>
                       </div>
 
-                      {/* Multi-Account Checkbox Picker */}
+                      {/* Multi-Account Checkbox Picker (disabled in Single-Account PDF Merge Mode) */}
+                      {!isPdfSingleAccountMode && (
                       <div className="border-t border-slate-100 pt-2.5 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] font-bold text-slate-700">
@@ -2861,6 +3205,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           })}
                         </div>
                       </div>
+                      )}
                     </div>
                   )}
 
@@ -3550,24 +3895,38 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             </div>
 
             <div className="flex-1 overflow-auto p-5 space-y-4">
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-950">
-                <span className="font-bold">
-                  🎯 Exact Target Account(s) ({groups.length}):
-                </span>{' '}
-                {groups
-                  .map((g) => {
-                    const selectedAccs = g.selectedAccountIds
-                      .map((id) => accounts.find((a) => a.id === id))
-                      .filter((a): a is ShopAccount => Boolean(a));
-                    if (selectedAccs.length > 0) {
-                      return selectedAccs.map((a) => a.name).join(' + ');
-                    }
-                    return `+ ${g.partyName} (New)`;
-                  })
-                  .join(', ')}{' '}
-                <span className="text-emerald-800">
-                  — koi extra ya default account add nahi hoga.
-                </span>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950 space-y-1.5">
+                <div>
+                  <span className="font-bold">
+                    🎯 1 Target Account Receiving All Entries ({groups.length}):
+                  </span>{' '}
+                  {groups
+                    .map((g) => {
+                      const selectedAccs = g.selectedAccountIds
+                        .map((id) => accounts.find((a) => a.id === id))
+                        .filter((a): a is ShopAccount => Boolean(a));
+                      if (selectedAccs.length > 0) {
+                        return `${selectedAccs.map((a) => a.name).join(' + ')} (${g.rows.length} entries)`;
+                      }
+                      return `+ ${g.partyName} (New Single Account · ${g.rows.length} entries)`;
+                    })
+                    .join(', ')}{' '}
+                  <span className="text-emerald-800">
+                    — koi extra ya default account add nahi hoga.
+                  </span>
+                </div>
+                {checkedExtraShopAccounts.length > 0 ? (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-rose-900">
+                    <span className="font-bold">
+                      🗑️ Extra Accounts to Delete Cleanly After Moving Entries ({checkedExtraShopAccounts.length}):
+                    </span>{' '}
+                    {checkedExtraShopAccounts.map((a) => a.name).join(', ')}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-emerald-800">
+                    🗑️ Extra Accounts Deleted: None (0 extra accounts created or left behind)
+                  </div>
+                )}
               </div>
 
               {unresolvedGroups.length > 0 && (
@@ -3808,6 +4167,101 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           </div>
         </div>
       )}
+      {/* "क्या यह सही है?" Confirmation Modal for Single-Account Khatabook Vault PDF Merge & Extra Account Deletion */}
+      {vaultMergeConfirmOpen && (() => {
+        const drafts = buildSingleTargetKhatabookDrafts();
+        const targetName = cleanPartyName(singleTargetDisplayName) || drafts[0]?.partyName || 'Khatabook Account';
+        const totalDiya = drafts.filter((d) => d.direction === 'diya').reduce((s, d) => s + d.amount, 0);
+        const totalMila = drafts.filter((d) => d.direction === 'mila').reduce((s, d) => s + d.amount, 0);
+        const movedEntryCount = checkedExtraKbParties.reduce((s, p) => s + p.entryCount, 0);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+            <div className="w-full max-w-lg rounded-2xl border border-indigo-200 bg-white p-5 shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">
+                    क्या यह सही है? (Kya ye sahi hai?) — Single Khatabook Account Merge
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    Confirm 1 target Khatabook account receiving 100% of entries and any extra accounts to delete cleanly.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => setVaultMergeConfirmOpen(false)}
+                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 text-xs">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-1">
+                  <div className="font-bold text-emerald-950">
+                    🎯 1 Account Receiving All Entries:
+                  </div>
+                  <div className="text-sm font-extrabold text-slate-900">{targetName}</div>
+                  <div className="text-[11px] text-emerald-900">
+                    {drafts.length} PDF entries (+{movedEntryCount} moved from extra accounts) · Diya{' '}
+                    <strong>{formatINR(totalDiya)}</strong> · Mila{' '}
+                    <strong>{formatINR(totalMila)}</strong> · Original party/notes preserved inside entries
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 space-y-1">
+                  <div className="font-bold text-rose-900">
+                    🗑️ Extra Accounts That Will Be Deleted Cleanly ({checkedExtraKbParties.length}):
+                  </div>
+                  {checkedExtraKbParties.length > 0 ? (
+                    <div className="font-semibold text-rose-800">
+                      {checkedExtraKbParties.map((p) => `${p.partyName} (${p.entryCount})`).join(', ')}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-600">
+                      None — 0 extra accounts will be created or deleted (all entries merged into 1 account).
+                    </div>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-slate-600">
+                  Syncs cleanly to local storage &amp; Supabase (DHANLAXMI-SHOP) with 0 auto impact on Main Hisab totals.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => setVaultMergeConfirmOpen(false)}
+                  className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel / Edit
+                </button>
+                <button
+                  type="button"
+                  disabled={importing || drafts.length === 0}
+                  onClick={executeSaveGroupsToKhatabookVault}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
+                >
+                  {importing ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Merging &amp; Syncing...
+                    </>
+                  ) : (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      ✓ Haan, Merge into 1 Account
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

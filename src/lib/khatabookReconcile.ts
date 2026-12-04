@@ -1377,6 +1377,7 @@ export function buildScannerAccountGroups(params: {
   manualOverrides?: Record<string, GroupManualOverride>;
   greenDebitRules?: GreenDebitRuleStore;
   defaultToPartyMode?: boolean;
+  forceSingleTargetAccount?: boolean;
 }): {
   detectedMode: Exclude<ScanPartyMode, 'auto'>;
   groups: ScannerAccountPreview[];
@@ -1397,6 +1398,7 @@ export function buildScannerAccountGroups(params: {
     manualOverrides = {},
     greenDebitRules = loadGreenDebitRules(),
     defaultToPartyMode = false,
+    forceSingleTargetAccount = false,
   } = params;
 
   const activeRows = rows.filter((r) => r.selected);
@@ -1430,6 +1432,8 @@ export function buildScannerAccountGroups(params: {
     detectedMode = scanPartyMode;
   } else if (hasBankReport && !defaultToPartyMode) {
     detectedMode = 'shop_account';
+  } else if (forceSingleTargetAccount) {
+    detectedMode = 'single_party';
   } else if (rowParties.size > 1 || (hasMultiReport && rowParties.size >= 1)) {
     detectedMode = 'multi_party';
   } else if (rowParties.size === 1 || hintParties.size === 1) {
@@ -1602,11 +1606,14 @@ export function buildScannerAccountGroups(params: {
   if (detectedMode === 'single_party') {
     const groupKey = '__single_party__';
     const ov = manualOverrides[groupKey] || {};
-    const firstKey = Array.from(rowParties)[0] || Array.from(hintParties)[0] || '';
+    const firstRowKey = Array.from(rowParties)[0] || '';
+    const firstHintKey = Array.from(hintParties)[0] || '';
+    const isConsolidatedMultiParty = rowParties.size > 1 || hintParties.size > 1;
     const detectedPartyName =
-      rowPartyDisplay[firstKey] ||
-      hintPartyDisplay[firstKey] ||
-      (!defaultToPartyMode ? targetShopAccount?.name : '') ||
+      (isConsolidatedMultiParty ? hintPartyDisplay[firstHintKey] : '') ||
+      rowPartyDisplay[firstRowKey] ||
+      hintPartyDisplay[firstHintKey] ||
+      (!(defaultToPartyMode || forceSingleTargetAccount) ? targetShopAccount?.name : '') ||
       'Customer Ledger';
     const finalPartyName = ov.partyName !== undefined ? ov.partyName : detectedPartyName;
 
@@ -1660,6 +1667,14 @@ export function buildScannerAccountGroups(params: {
     );
 
     const inferredOpening = (() => {
+      if (isConsolidatedMultiParty) {
+        if (alignedFirstOpening !== null) return alignedFirstOpening;
+        const summaryEntries = Object.values(partySummaryMap || {});
+        if (summaryEntries.length > 1 && summaryEntries.every((s) => s.openingSignedDr !== null)) {
+          return summaryEntries.reduce((acc, s) => acc + Number(s.openingSignedDr || 0), 0);
+        }
+        return 0;
+      }
       if (alignedFirstOpening !== null) return alignedFirstOpening;
       if (alignedPartyOpening !== null) {
         return alignedPartyOpening;
@@ -1703,10 +1718,21 @@ export function buildScannerAccountGroups(params: {
       bucket
     );
 
-    const statementSignedDr =
-      ov.statementSignedDr !== undefined
-        ? ov.statementSignedDr
-        : alignedLastClosing ?? alignedPartyClosing ?? latestRowBal;
+    const statementSignedDr = (() => {
+      if (ov.statementSignedDr !== undefined) return ov.statementSignedDr;
+      if (isConsolidatedMultiParty) {
+        const summaryValues = Object.values(partySummaryMap || {});
+        if (
+          summaryValues.length > 1 &&
+          rowParties.size <= summaryValues.length &&
+          summaryValues.every((s) => s.closingSignedDr !== null)
+        ) {
+          return summaryValues.reduce((acc, s) => acc + Number(s.closingSignedDr || 0), 0);
+        }
+        return null;
+      }
+      return alignedLastClosing ?? alignedPartyClosing ?? latestRowBal;
+    })();
 
     const ruleMatch = matchesLearnedGreenDebitRule(
       {
@@ -1933,6 +1959,75 @@ export function buildScannerAccountGroups(params: {
 
   groups.sort((a, b) => b.rows.length - a.rows.length);
   return { detectedMode, groups };
+}
+
+/**
+ * Extracts all distinct inner party names detected in a PDF/document
+ * excluding the chosen single target account name so they can be merged
+ * cleanly into entry notes and checked for extra-account cleanup.
+ */
+export function extractDistinctPdfPartyNames(
+  rows: ParsedScannerRow[],
+  pageAccountHints: string[],
+  excludeTargetName?: string
+): string[] {
+  const excludeKey = excludeTargetName ? normalizePartyKey(excludeTargetName) : '';
+  const seen = new Map<string, string>();
+
+  const addCandidate = (raw?: string | null) => {
+    const cleaned = cleanPartyName(raw || '');
+    if (!cleaned) return;
+    const key = normalizePartyKey(cleaned);
+    if (!key || (excludeKey && key === excludeKey)) return;
+    if (!seen.has(key)) {
+      seen.set(key, cleaned);
+    }
+  };
+
+  for (const h of pageAccountHints || []) addCandidate(h);
+  for (const r of rows || []) addCandidate(r.partyName);
+
+  return Array.from(seen.values());
+}
+
+/**
+ * Formats a merged transaction note preserving the original row's party name,
+ * particulars, and UTR when consolidated into a single target account.
+ */
+export function formatMergedEntryNote(params: {
+  sourceLabel?: string;
+  date?: string;
+  particulars?: string;
+  rawText?: string;
+  rowPartyName?: string;
+  targetAccountName?: string;
+  utr?: string;
+}): string {
+  const sourcePrefix = params.sourceLabel ? `[${params.sourceLabel}] ` : '';
+  const datePart = params.date ? `${params.date} — ` : '';
+  const cleanRowParty = cleanPartyName(params.rowPartyName || '');
+  const cleanTarget = cleanPartyName(params.targetAccountName || '');
+  const rowKey = normalizePartyKey(cleanRowParty);
+  const targetKey = normalizePartyKey(cleanTarget);
+
+  const partText = String(params.particulars || '').trim() || String(params.rawText || '').trim() || 'Entry';
+  const partyTag =
+    cleanRowParty &&
+    rowKey &&
+    rowKey !== targetKey &&
+    !partText.toLowerCase().includes(cleanRowParty.toLowerCase())
+      ? `[Party: ${cleanRowParty}] `
+      : '';
+  const rawTag =
+    params.rawText &&
+    params.rawText.trim() &&
+    params.rawText.trim() !== partText &&
+    !partText.includes(params.rawText.trim())
+      ? ` (${params.rawText.trim().slice(0, 80)})`
+      : '';
+  const utrPart = params.utr ? ` (UTR: ${params.utr})` : '';
+
+  return `${sourcePrefix}${datePart}${partyTag}${partText}${rawTag}${utrPart}`.trim();
 }
 
 export interface PdfTextItemLike {
