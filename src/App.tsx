@@ -41,6 +41,8 @@ import type {
   EditTransactionDraft,
   EntryMode,
   ItrClass,
+  KhatabookAccountMode,
+  KhatabookAccountModeRecord,
   KycPrefillEntryPayload,
   MainHisabPushOption,
   MainHisabPushRequest,
@@ -104,14 +106,22 @@ import {
   upsertKycCustomerToSupabase,
 } from './lib/kycVault';
 import {
+  KHATABOOK_MODES_VAULT_SOURCE_APP,
+  KHATABOOK_MODES_VAULT_STATUS,
   KHATABOOK_VAULT_SOURCE_APP,
   KHATABOOK_VAULT_STATUS,
   deleteKhatabookEntriesBatchFromSupabase,
   deleteKhatabookEntryFromSupabase,
+  loadLocalKhatabookAccountModes,
   loadLocalKhatabookEntries,
+  mergeKhatabookAccountModes,
   mergeKhatabookEntries,
+  normalizeKhatabookPartyKey,
   parseKhatabookAlertRow,
+  parseKhatabookModesAlertRow,
+  saveLocalKhatabookAccountModes,
   saveLocalKhatabookEntries,
+  syncKhatabookAccountModesToSupabase,
   upsertKhatabookEntryToSupabase,
 } from './lib/khatabookVault';
 import {
@@ -217,6 +227,9 @@ export default function App() {
   const [standaloneKhatabookEntries, setStandaloneKhatabookEntries] = useState<StandaloneKhatabookEntry[]>(() =>
     loadLocalKhatabookEntries()
   );
+  const [khatabookAccountModes, setKhatabookAccountModes] = useState<
+    Record<string, KhatabookAccountModeRecord>
+  >(() => loadLocalKhatabookAccountModes());
   const [pushModalRequest, setPushModalRequest] = useState<MainHisabPushRequest | null>(null);
   const [pushModalSubmitting, setPushModalSubmitting] = useState(false);
   const [postSectionRequest, setPostSectionRequest] = useState<PostEntrySectionRequest | null>(null);
@@ -335,6 +348,7 @@ export default function App() {
   const browserNotifRef = useRef(browserNotifEnabled);
   const accountsRef = useRef<ShopAccount[]>(accounts);
   const scannersRef = useRef<ShopQrScanner[]>(scanners);
+  const khatabookModesRef = useRef<Record<string, KhatabookAccountModeRecord>>(khatabookAccountModes);
   const autoPostRef = useRef<boolean>(autoPostEnabled);
   const hasRemoteScannersRef = useRef<boolean>(false);
   const inFlightFetchRef = useRef<Promise<void> | null>(null);
@@ -345,6 +359,7 @@ export default function App() {
   browserNotifRef.current = browserNotifEnabled;
   accountsRef.current = accounts;
   scannersRef.current = scanners;
+  khatabookModesRef.current = khatabookAccountModes;
   autoPostRef.current = autoPostEnabled;
 
   useEffect(() => {
@@ -508,7 +523,7 @@ export default function App() {
       else if (silent) setBgSyncing(true);
 
       try {
-        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes] = await Promise.all([
+        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes, kbModesRes] = await Promise.all([
           supabase
             .from('shop_accounts')
             .select('*')
@@ -527,7 +542,7 @@ export default function App() {
             .not(
               'status',
               'in',
-              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${SCANNER_VAULT_STATUS},${ACCOUNT_META_VAULT_STATUS})`
+              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${KHATABOOK_MODES_VAULT_STATUS},${SCANNER_VAULT_STATUS},${ACCOUNT_META_VAULT_STATUS})`
             )
             .order('created_at', { ascending: false })
             .limit(200),
@@ -557,6 +572,13 @@ export default function App() {
             .select('*')
             .eq('shop_id', SHOP_ID)
             .eq('status', ACCOUNT_META_VAULT_STATUS)
+            .order('id', { ascending: false })
+            .limit(1),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .eq('status', KHATABOOK_MODES_VAULT_STATUS)
             .order('id', { ascending: false })
             .limit(1),
         ]);
@@ -614,6 +636,19 @@ export default function App() {
           if (parsedMobiles) {
             setAccountMobiles(parsedMobiles);
             saveLocalAccountMobiles(parsedMobiles);
+          }
+        }
+
+        if (!kbModesRes.error && kbModesRes.data && kbModesRes.data.length > 0) {
+          const parsedModes = parseKhatabookModesAlertRow(kbModesRes.data[0] as PendingAlert);
+          if (parsedModes) {
+            const mergedModes = mergeKhatabookAccountModes(
+              parsedModes,
+              loadLocalKhatabookAccountModes()
+            );
+            khatabookModesRef.current = mergedModes;
+            setKhatabookAccountModes(mergedModes);
+            saveLocalKhatabookAccountModes(mergedModes);
           }
         }
 
@@ -806,12 +841,27 @@ export default function App() {
             }
             if (row.status === KHATABOOK_VAULT_STATUS || row.source_app === KHATABOOK_VAULT_SOURCE_APP) {
               const kbObj = parseKhatabookAlertRow(row);
-              if (kbObj) {
+              if (kbObj && !deletedKhatabookIdsRef.current.has(kbObj.id)) {
                 setStandaloneKhatabookEntries((prev) => {
-                  const next = mergeKhatabookEntries([kbObj], prev);
+                  const next = mergeKhatabookEntries([kbObj], prev).filter(
+                    (x) => !deletedKhatabookIdsRef.current.has(x.id)
+                  );
                   saveLocalKhatabookEntries(next);
                   return next;
                 });
+              }
+              return;
+            }
+            if (row.status === KHATABOOK_MODES_VAULT_STATUS || row.source_app === KHATABOOK_MODES_VAULT_SOURCE_APP) {
+              const parsedModes = parseKhatabookModesAlertRow(row);
+              if (parsedModes) {
+                const mergedModes = mergeKhatabookAccountModes(
+                  parsedModes,
+                  khatabookModesRef.current
+                );
+                khatabookModesRef.current = mergedModes;
+                setKhatabookAccountModes(mergedModes);
+                saveLocalKhatabookAccountModes(mergedModes);
               }
               return;
             }
@@ -2870,6 +2920,63 @@ export default function App() {
     }
   };
 
+  const pruneKhatabookModeKeys = async (partyKeys: string[]) => {
+    const removeSet = new Set(
+      partyKeys.map((k) => normalizeKhatabookPartyKey(k)).filter(Boolean)
+    );
+    if (removeSet.size === 0) return;
+    let changed = false;
+    const nextModes: Record<string, KhatabookAccountModeRecord> = {};
+    for (const [k, rec] of Object.entries(khatabookModesRef.current)) {
+      if (removeSet.has(k)) {
+        changed = true;
+      } else {
+        nextModes[k] = rec;
+      }
+    }
+    if (!changed) return;
+    khatabookModesRef.current = nextModes;
+    setKhatabookAccountModes(nextModes);
+    saveLocalKhatabookAccountModes(nextModes);
+    try {
+      await syncKhatabookAccountModesToSupabase(nextModes);
+    } catch {
+      // keep local cleanup
+    }
+  };
+
+  const handleChangeKhatabookAccountMode = async (
+    partyName: string,
+    nextMode: KhatabookAccountMode
+  ) => {
+    const key = normalizeKhatabookPartyKey(partyName);
+    if (!key) return;
+    const nextModes: Record<string, KhatabookAccountModeRecord> = {
+      ...khatabookModesRef.current,
+      [key]: {
+        mode: nextMode,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    khatabookModesRef.current = nextModes;
+    setKhatabookAccountModes(nextModes);
+    saveLocalKhatabookAccountModes(nextModes);
+    try {
+      await syncKhatabookAccountModesToSupabase(nextModes);
+      showToast(
+        nextMode === 'transaction'
+          ? `⚡ "${partyName}" switched to Transaction mode (entries, delete & push unlocked).`
+          : `👁️ "${partyName}" switched to Only View mode (read-only protected).`
+      );
+    } catch {
+      showToast(
+        nextMode === 'transaction'
+          ? `⚡ "${partyName}" switched to Transaction mode (saved locally).`
+          : `👁️ "${partyName}" switched to Only View mode (saved locally).`
+      );
+    }
+  };
+
   const handleDeleteStandaloneKhatabookEntriesBatch = async (
     entriesToDelete: StandaloneKhatabookEntry[],
     deletedAccountName?: string
@@ -2882,6 +2989,9 @@ export default function App() {
       saveLocalKhatabookEntries(next);
       return next;
     });
+    if (deletedAccountName) {
+      await pruneKhatabookModeKeys([deletedAccountName]);
+    }
     try {
       await deleteKhatabookEntriesBatchFromSupabase(entriesToDelete);
       if (deletedAccountName) {
@@ -2959,6 +3069,10 @@ export default function App() {
       saveLocalKhatabookEntries(next);
       return next;
     });
+
+    if (extraKeySet.size > 0) {
+      await pruneKhatabookModeKeys(Array.from(extraKeySet));
+    }
 
     for (const item of [...updatedMovedEntries, ...createdNewEntries]) {
       try {
@@ -4793,6 +4907,8 @@ Period: ${dateRange.label} | Staff: ${staff}
         {activeTab === 'khatabook' && (
           <StandaloneKhatabookSection
             entries={standaloneKhatabookEntries}
+            accountModes={khatabookAccountModes}
+            onChangeAccountMode={handleChangeKhatabookAccountMode}
             activeStaff={staff}
             onAddEntry={handleAddStandaloneKhatabookEntry}
             onDeleteEntry={handleDeleteStandaloneKhatabookEntry}

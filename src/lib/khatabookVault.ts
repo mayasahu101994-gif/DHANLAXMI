@@ -1,9 +1,18 @@
-import type { PendingAlert, StandaloneKhatabookEntry } from '../types/hisab';
+import type {
+  KhatabookAccountMode,
+  KhatabookAccountModeRecord,
+  PendingAlert,
+  StandaloneKhatabookEntry,
+} from '../types/hisab';
 import { SHOP_ID, supabase } from './supabase';
 
 export const KHATABOOK_VAULT_STATUS = 'khatabook_vault';
 export const KHATABOOK_VAULT_SOURCE_APP = 'KHATABOOK_VAULT_ENTRY';
 export const KHATABOOK_LOCAL_STORAGE_KEY = 'dhanlaxmi_standalone_khatabook_v1';
+
+export const KHATABOOK_MODES_VAULT_STATUS = 'khatabook_modes_vault';
+export const KHATABOOK_MODES_VAULT_SOURCE_APP = 'KHATABOOK_MODES_VAULT';
+export const KHATABOOK_MODES_STORAGE_KEY = 'dhanlaxmi_khatabook_modes_v1';
 
 export function loadLocalKhatabookEntries(): StandaloneKhatabookEntry[] {
   try {
@@ -306,4 +315,140 @@ export function computeStandaloneKhatabookParties(
     netBalance: totalDiya - totalMila,
     pushedCount,
   };
+}
+
+export function normalizeKhatabookPartyKey(partyName: string): string {
+  return (partyName || '').trim().toLowerCase();
+}
+
+export function resolveKhatabookAccountMode(
+  partyNameOrKey: string,
+  modesMap: Record<string, KhatabookAccountModeRecord>
+): KhatabookAccountMode {
+  const key = normalizeKhatabookPartyKey(partyNameOrKey);
+  if (!key) return 'viewOnly';
+  const rec = modesMap[key];
+  return rec?.mode === 'transaction' ? 'transaction' : 'viewOnly';
+}
+
+function sanitizeModesRecord(raw: unknown): Record<string, KhatabookAccountModeRecord> {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const source =
+    obj.modes && typeof obj.modes === 'object'
+      ? (obj.modes as Record<string, unknown>)
+      : obj;
+  const clean: Record<string, KhatabookAccountModeRecord> = {};
+  for (const [k, v] of Object.entries(source)) {
+    const key = normalizeKhatabookPartyKey(k);
+    if (!key || !v || typeof v !== 'object') continue;
+    const item = v as Partial<KhatabookAccountModeRecord>;
+    const mode: KhatabookAccountMode =
+      item.mode === 'transaction' ? 'transaction' : 'viewOnly';
+    const updatedAt =
+      typeof item.updatedAt === 'string' && item.updatedAt
+        ? item.updatedAt
+        : new Date(0).toISOString();
+    clean[key] = { mode, updatedAt };
+  }
+  return clean;
+}
+
+export function loadLocalKhatabookAccountModes(): Record<string, KhatabookAccountModeRecord> {
+  try {
+    const raw = localStorage.getItem(KHATABOOK_MODES_STORAGE_KEY);
+    if (!raw) return {};
+    return sanitizeModesRecord(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalKhatabookAccountModes(
+  modes: Record<string, KhatabookAccountModeRecord>
+): void {
+  try {
+    localStorage.setItem(
+      KHATABOOK_MODES_STORAGE_KEY,
+      JSON.stringify({ modes })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function parseKhatabookModesAlertRow(
+  row: PendingAlert
+): Record<string, KhatabookAccountModeRecord> | null {
+  if (
+    row.status !== KHATABOOK_MODES_VAULT_STATUS &&
+    row.source_app !== KHATABOOK_MODES_VAULT_SOURCE_APP
+  ) {
+    return null;
+  }
+  try {
+    return sanitizeModesRecord(JSON.parse(row.raw_text || '{}'));
+  } catch {
+    return null;
+  }
+}
+
+export function mergeKhatabookAccountModes(
+  remoteMap: Record<string, KhatabookAccountModeRecord>,
+  localMap: Record<string, KhatabookAccountModeRecord>
+): Record<string, KhatabookAccountModeRecord> {
+  const merged: Record<string, KhatabookAccountModeRecord> = { ...localMap };
+  for (const [key, remoteRec] of Object.entries(remoteMap)) {
+    const existing = merged[key];
+    if (!existing) {
+      merged[key] = remoteRec;
+      continue;
+    }
+    const remoteTs = new Date(remoteRec.updatedAt).getTime() || 0;
+    const localTs = new Date(existing.updatedAt).getTime() || 0;
+    if (remoteTs >= localTs) {
+      merged[key] = remoteRec;
+    }
+  }
+  return merged;
+}
+
+export async function syncKhatabookAccountModesToSupabase(
+  modesMap: Record<string, KhatabookAccountModeRecord>
+): Promise<void> {
+  const payload = JSON.stringify({ modes: modesMap });
+  const { data: existing, error: fetchErr } = await supabase
+    .from('pending_alerts')
+    .select('id')
+    .eq('shop_id', SHOP_ID)
+    .eq('status', KHATABOOK_MODES_VAULT_STATUS)
+    .order('id', { ascending: false })
+    .limit(1);
+
+  if (fetchErr) throw new Error(fetchErr.message);
+
+  if (existing && existing.length > 0) {
+    const { error: updErr } = await supabase
+      .from('pending_alerts')
+      .update({
+        raw_text: payload,
+        detected_amount: Object.keys(modesMap).length,
+      })
+      .eq('id', (existing[0] as { id: number }).id)
+      .eq('shop_id', SHOP_ID);
+    if (updErr) throw new Error(updErr.message);
+    return;
+  }
+
+  const { error: insErr } = await supabase.from('pending_alerts').insert({
+    shop_id: SHOP_ID,
+    source_app: KHATABOOK_MODES_VAULT_SOURCE_APP,
+    raw_text: payload,
+    detected_type: 'KHATABOOK_MODES_VAULT',
+    detected_amount: Object.keys(modesMap).length,
+    suggested_from_account: 'Khatabook Modes Vault',
+    suggested_to_account: 'viewOnly_transaction',
+    status: KHATABOOK_MODES_VAULT_STATUS,
+  });
+  if (insErr) throw new Error(insErr.message);
 }

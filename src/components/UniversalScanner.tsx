@@ -378,6 +378,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   const [importedFileName, setImportedFileName] = useState<string>('');
   const [extraShopIdsToDelete, setExtraShopIdsToDelete] = useState<Record<string, boolean>>({});
   const [extraKbKeysToDelete, setExtraKbKeysToDelete] = useState<Record<string, boolean>>({});
+  const [combineMergedShopBalances, setCombineMergedShopBalances] = useState(false);
   const [showAllExtraAccountsPicker, setShowAllExtraAccountsPicker] = useState(false);
   const [vaultMergeConfirmOpen, setVaultMergeConfirmOpen] = useState(false);
 
@@ -554,6 +555,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     setChoosingAccountForGroup({});
     setExtraShopIdsToDelete({});
     setExtraKbKeysToDelete({});
+    setCombineMergedShopBalances(false);
     setShowAllExtraAccountsPicker(false);
     setVaultMergeConfirmOpen(false);
     setTablePage(1);
@@ -1899,7 +1901,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           const mergeRes = await onMergeExtraShopAccounts({
             targetAccountId: resolvedTargetId,
             extraAccountIds: extraIds,
-            combineBalances: primaryGroup.balanceAction !== 'replace',
+            combineBalances: combineMergedShopBalances,
           });
           extraMergeSummary = ` · ${mergeRes.deletedAccounts} extra account(s) merged & deleted (${mergeRes.movedTransactions} tx moved)`;
         }
@@ -2633,6 +2635,16 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           );
                         })}
                       </div>
+                      <label className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={combineMergedShopBalances}
+                          onChange={(e) => setCombineMergedShopBalances(e.target.checked)}
+                        />
+                        <span>
+                          Also add deleted extra accounts&apos; existing ₹ balance to target (keep unchecked when PDF already contains all entries so amounts stay exact)
+                        </span>
+                      </label>
                     </div>
                   )}
                 </div>
@@ -3916,11 +3928,18 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                   </span>
                 </div>
                 {checkedExtraShopAccounts.length > 0 ? (
-                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-rose-900">
-                    <span className="font-bold">
-                      🗑️ Extra Accounts to Delete Cleanly After Moving Entries ({checkedExtraShopAccounts.length}):
-                    </span>{' '}
-                    {checkedExtraShopAccounts.map((a) => a.name).join(', ')}
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-rose-900 space-y-0.5">
+                    <div>
+                      <span className="font-bold">
+                        🗑️ Extra Accounts to Delete Cleanly After Moving Entries ({checkedExtraShopAccounts.length}):
+                      </span>{' '}
+                      {checkedExtraShopAccounts.map((a) => a.name).join(', ')}
+                    </div>
+                    <div className="text-[11px] text-rose-800">
+                      {combineMergedShopBalances
+                        ? 'Extra accounts existing ₹ balances will also be added to target.'
+                        : 'Exact PDF amounts locked — moving transaction history & deleting extra accounts without altering target balance.'}
+                    </div>
                   </div>
                 ) : (
                   <div className="text-[11px] text-emerald-800">

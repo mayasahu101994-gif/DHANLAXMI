@@ -265,6 +265,13 @@ export interface StandaloneKhatabookEntry {
   updatedAt?: string;
 }
 
+export type KhatabookAccountMode = 'viewOnly' | 'transaction';
+
+export interface KhatabookAccountModeRecord {
+  mode: KhatabookAccountMode;
+  updatedAt: string;
+}
+
 export interface MainHisabPushRequest {
   sourceKind: 'khatabook' | SpecialKhataKind;
   title: string;
