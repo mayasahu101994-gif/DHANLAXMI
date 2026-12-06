@@ -112,7 +112,8 @@ export interface ScannerAccountPreview {
   matchedAccountId: string | null;
   matchedAccountName: string | null;
   selectedAccountIds: string[];
-  multiAccountSplitMode: 'split' | 'each';
+  multiAccountSplitMode: 'split' | 'each' | 'custom';
+  perAccountAmounts?: Record<string, number>;
   matchConfirmed: boolean;
   candidates: AccountMatchCandidate[];
   bucket: BucketType;
@@ -136,7 +137,8 @@ export interface AccountImportBatch {
   partyName: string;
   matchedAccountId: string | null;
   selectedAccountIds?: string[];
-  multiAccountSplitMode?: 'split' | 'each';
+  multiAccountSplitMode?: 'split' | 'each' | 'custom';
+  perAccountAmounts?: Record<string, number>;
   bucket: BucketType;
   category: string;
   reconcileMode: 'exact_statement' | 'append_only';

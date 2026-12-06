@@ -2453,58 +2453,109 @@ export default function App() {
         }
       }
 
+      const isCustomPerAccountMode =
+        targetAccs.length > 1 &&
+        batch.multiAccountSplitMode === 'custom' &&
+        Boolean(batch.perAccountAmounts);
       const splitDivisor =
         targetAccs.length > 1 && batch.multiAccountSplitMode === 'split'
           ? targetAccs.length
           : 1;
 
       for (const targetAcc of targetAccs) {
+        const hasCustomAmt =
+          isCustomPerAccountMode &&
+          batch.perAccountAmounts?.[targetAcc.id] !== undefined &&
+          Number.isFinite(Number(batch.perAccountAmounts?.[targetAcc.id]));
+        const customAbs = hasCustomAmt
+          ? Math.abs(Math.round(Number(batch.perAccountAmounts?.[targetAcc.id])))
+          : null;
+
         let totalTxRawDelta = 0;
         const baseDateMs = new Map<string, number>();
 
-        const rawTxPayloads = batch.rows
-          .filter((r) => Number(r.debit || 0) > 0 || Number(r.credit || 0) > 0)
-          .map((r) => {
-            const debit = Math.round(Number(r.debit || 0) / splitDivisor);
-            const credit = Math.round(Number(r.credit || 0) / splitDivisor);
-            const amt = debit > 0 ? debit : credit;
-            const rawDelta =
-              batch.perspective === 'bank_statement' ? debit - credit : credit - debit;
-            totalTxRawDelta += rawDelta;
+        const rawTxPayloads =
+          customAbs !== null
+            ? customAbs > 0
+              ? (() => {
+                  const baseSigned = batch.statementSignedDr ?? batch.calculatedSignedDr;
+                  const isDr = baseSigned >= 0;
+                  const rawDelta =
+                    batch.perspective === 'bank_statement'
+                      ? isDr
+                        ? customAbs
+                        : -customAbs
+                      : isDr
+                      ? -customAbs
+                      : customAbs;
+                  totalTxRawDelta += rawDelta;
+                  const dayKey = batch.rows[0]?.date || new Date().toISOString().slice(0, 10);
+                  return [
+                    {
+                      shop_id: SHOP_ID,
+                      from_account_id: targetAcc.id,
+                      to_account_id: targetAcc.id,
+                      amount: customAbs,
+                      fee: 0,
+                      note: `[${batch.sourceLabel}] ${targetAcc.name} — Multi-Account Individual Allocation (${formatINR(customAbs)})`,
+                      staff,
+                      source:
+                        rawDelta < 0
+                          ? `Direct Debit (${batch.sourceLabel})`
+                          : `Direct Add (${batch.sourceLabel})`,
+                      created_at: new Date().toISOString(),
+                    },
+                  ];
+                })()
+              : []
+            : batch.rows
+                .filter((r) => Number(r.debit || 0) > 0 || Number(r.credit || 0) > 0)
+                .map((r) => {
+                  const debit = Math.round(Number(r.debit || 0) / splitDivisor);
+                  const credit = Math.round(Number(r.credit || 0) / splitDivisor);
+                  const amt = debit > 0 ? debit : credit;
+                  const rawDelta =
+                    batch.perspective === 'bank_statement' ? debit - credit : credit - debit;
+                  totalTxRawDelta += rawDelta;
 
-            const dayKey = r.date || new Date().toISOString().slice(0, 10);
-            const seq = baseDateMs.get(dayKey) || 0;
-            baseDateMs.set(dayKey, seq + 1);
-            const ts = new Date(`${dayKey}T10:00:00`);
-            ts.setSeconds(ts.getSeconds() + seq);
+                  const dayKey = r.date || new Date().toISOString().slice(0, 10);
+                  const seq = baseDateMs.get(dayKey) || 0;
+                  baseDateMs.set(dayKey, seq + 1);
+                  const ts = new Date(`${dayKey}T10:00:00`);
+                  ts.setSeconds(ts.getSeconds() + seq);
 
-            return {
-              shop_id: SHOP_ID,
-              from_account_id: targetAcc.id,
-              to_account_id: targetAcc.id,
-              amount: Math.abs(amt),
-              fee: 0,
-              note: formatMergedEntryNote({
-                sourceLabel: batch.sourceLabel,
-                date: dayKey,
-                particulars: r.particulars,
-                rawText: r.rawText,
-                rowPartyName: r.partyName,
-                targetAccountName: targetAcc.name,
-                utr: r.utr,
-              }),
-              staff,
-              source:
-                rawDelta < 0
-                  ? `Direct Debit (${batch.sourceLabel})`
-                  : `Direct Add (${batch.sourceLabel})`,
-              created_at: Number.isNaN(ts.getTime()) ? new Date().toISOString() : ts.toISOString(),
-            };
-          });
+                  return {
+                    shop_id: SHOP_ID,
+                    from_account_id: targetAcc.id,
+                    to_account_id: targetAcc.id,
+                    amount: Math.abs(amt),
+                    fee: 0,
+                    note: formatMergedEntryNote({
+                      sourceLabel: batch.sourceLabel,
+                      date: dayKey,
+                      particulars: r.particulars,
+                      rawText: r.rawText,
+                      rowPartyName: r.partyName,
+                      targetAccountName: targetAcc.name,
+                      utr: r.utr,
+                    }),
+                    staff,
+                    source:
+                      rawDelta < 0
+                        ? `Direct Debit (${batch.sourceLabel})`
+                        : `Direct Add (${batch.sourceLabel})`,
+                    created_at: Number.isNaN(ts.getTime()) ? new Date().toISOString() : ts.toISOString(),
+                  };
+                });
 
         const startingRaw = Number(targetAcc.balance || 0);
         const baseScannedSigned = batch.statementSignedDr ?? batch.calculatedSignedDr;
-        const scannedSigned = Math.round(baseScannedSigned / splitDivisor);
+        const scannedSigned =
+          customAbs !== null
+            ? baseScannedSigned < 0
+              ? -customAbs
+              : customAbs
+            : Math.round(baseScannedSigned / splitDivisor);
         const scannedAbs = Math.abs(scannedSigned);
         const txPayloads = [...rawTxPayloads];
 

@@ -1118,7 +1118,8 @@ export interface GroupManualOverride {
   partyName?: string;
   matchedAccountId?: string | null;
   selectedAccountIds?: string[];
-  multiAccountSplitMode?: 'split' | 'each';
+  multiAccountSplitMode?: 'split' | 'each' | 'custom';
+  perAccountAmounts?: Record<string, number>;
   matchConfirmed?: boolean;
   bucket?: BucketType;
   category?: string;
@@ -1691,6 +1692,7 @@ export function buildScannerAccountGroups(params: {
           matchedAccountName: matchedAcc?.name || null,
           selectedAccountIds,
           multiAccountSplitMode: ov.multiAccountSplitMode || 'each',
+          perAccountAmounts: ov.perAccountAmounts,
           matchConfirmed: ov.matchConfirmed ?? true,
           candidates,
           bucket,
@@ -1881,6 +1883,7 @@ export function buildScannerAccountGroups(params: {
           matchedAccountName: primaryMatchedAcc?.name || null,
           selectedAccountIds,
           multiAccountSplitMode: ov.multiAccountSplitMode || 'each',
+          perAccountAmounts: ov.perAccountAmounts,
           matchConfirmed,
           candidates,
           bucket: effectiveBucket,
@@ -2047,6 +2050,7 @@ export function buildScannerAccountGroups(params: {
       matchedAccountName: primaryMatchedAcc?.name || null,
       selectedAccountIds,
       multiAccountSplitMode: ov.multiAccountSplitMode || 'each',
+      perAccountAmounts: ov.perAccountAmounts,
       matchConfirmed,
       candidates,
       bucket: effectiveBucket,
