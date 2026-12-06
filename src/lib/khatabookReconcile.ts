@@ -319,7 +319,7 @@ export function transliterateDevanagariToLatin(input: string): string {
 
 // Hindi <-> English common shop ledger term equivalences
 const SHOP_SYNONYM_REPLACEMENTS: Array<[RegExp, string]> = [
-  [/\b(galla|nakad|rokad|cash\s*galla|dookan\s*galla|dukan\s*galla)\b/g, 'cash galla'],
+  [/\b(galla|nakad|rokad|cash\s*galla|kesh\s*galla|kaish\s*galla|kash\s*galla|kes\s*galla|kesgalla|dookan\s*galla|dukan\s*galla)\b/g, 'cash galla'],
   [/\b(s\.?b\.?i\.?\s*card|sbi\s*cc)\b/g, 'sbi card'],
   [/\b(h\.?d\.?f\.?c\.?\s*card|hdfc\s*cc)\b/g, 'hdfc card'],
   [/\b(axis\s*card|axis\s*cc)\b/g, 'axis card'],
@@ -556,7 +556,18 @@ export function extractPartyFromParticulars(particulars?: string): string {
     }
   }
 
-  // 5. Traditional side name followed directly by amount: "रमेश भाई 500/-" or "મહેશ પટેલ 1200 જમા"
+  // 5. Traditional Bahi-Khata "<amount> ) <Name>" or "<amount> - <Name>"
+  const amtRightPartyMatch = txt.match(
+    /^(?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d{1,2})?\s*(?:\/-)?\s*[)\]}>|–—:-]+\s*([A-Za-z\u0900-\u097F\u0A80-\u0AFF][A-Za-z0-9\u0900-\u097F\u0A80-\u0AFF\s.&]{1,36}?)(?=\s*(?:\(|\[|\||\/|-|₹|\b(?:rs\.?|inr)\b|\d{3,}|$))/i
+  );
+  if (amtRightPartyMatch?.[1]) {
+    const c = cleanPartyName(amtRightPartyMatch[1]);
+    if (c && !NON_PARTY_PARTICULAR_PREFIXES.has(c.toLowerCase()) && c.split(' ').length <= 4) {
+      return c;
+    }
+  }
+
+  // 6. Traditional side name followed directly by amount: "रमेश भाई 500/-" or "મહેશ પટેલ 1200 જમા"
   const sideAmtMatch = txt.match(
     /^([A-Za-z\u0900-\u097F\u0A80-\u0AFF][A-Za-z\u0900-\u097F\u0A80-\u0AFF\s.&]{1,30}?)\s+(?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*\/-)?/i
   );
@@ -1195,8 +1206,24 @@ export function normalizeBahiKhataRows(
 
   const cleanPageHint = cleanPartyName(opts.accountHint);
   const cleanFileHint = cleanPartyName(opts.fileFallbackHint || '');
-  const isSingleCustomer = opts.reportType === 'single_customer';
-  const isMultiCustomer = opts.reportType === 'multi_customer' || opts.reportType === 'rojmel';
+
+  // Detect if rows themselves explicitly name multiple different parties/accounts —
+  // never let a misclassified reportType="single_customer" overwrite distinct row names!
+  const distinctExplicitParties = new Set<string>();
+  for (const r of rows) {
+    const p =
+      cleanPartyName(r?.partyName) ||
+      extractPartyFromParticulars(r?.rawText) ||
+      extractPartyFromParticulars(r?.particulars);
+    const k = normalizePartyKey(p);
+    if (k) distinctExplicitParties.add(k);
+  }
+  const hasMultipleExplicitParties = distinctExplicitParties.size > 1;
+  const isSingleCustomer = opts.reportType === 'single_customer' && !hasMultipleExplicitParties;
+  const isMultiCustomer =
+    hasMultipleExplicitParties ||
+    opts.reportType === 'multi_customer' ||
+    opts.reportType === 'rojmel';
   const pageNum = opts.pageNumber ?? 1;
 
   let headerOnlyKhatedar = isSingleCustomer ? cleanPageHint : '';
@@ -1238,15 +1265,16 @@ export function normalizeBahiKhataRows(
       extractPartyFromParticulars(rawText) ||
       extractPartyFromParticulars(particularsBase);
 
-    // Fold arithmetic/break-up continuation lines into the preceding row's breakdown & particulars
-    // without spawning fake accounts or overwriting the main amount
+    // Only fold genuine 0-amount unlabelled arithmetic continuation sub-lines into prevRow;
+    // never swallow a priced transaction row (debit > 0 || credit > 0) even if it carries breakdown!
     const prevRow = result.length > 0 ? result[result.length - 1] : null;
-    const samePartyAsPrev =
-      Boolean(prevRow && explicitParty) &&
-      normalizePartyKey(explicitParty) === normalizePartyKey(prevRow?.partyName || '');
-    const hasDifferentParty = Boolean(explicitParty && prevRow && !samePartyAsPrev);
-
-    if (prevRow && isBreakupContinuationLine(breakdownRaw || particularsRaw || rawText, hasDifferentParty)) {
+    if (
+      prevRow &&
+      debit === 0 &&
+      credit === 0 &&
+      !explicitParty &&
+      isBreakupContinuationLine(breakdownRaw || particularsRaw || rawText, false)
+    ) {
       const frag = breakdownRaw || rawText || particularsRaw;
       if (frag) {
         const nextBreakdown = prevRow.breakdown
@@ -1273,10 +1301,9 @@ export function normalizeBahiKhataRows(
 
     if (isNoiseSummaryRow(particularsBase, debit, credit)) continue;
 
-    // Never allow a priced row of Party A to bleed onto an unrelated unlabelled row below;
-    // only 0-amount section headers carry forward automatically in multi-party/rojmel mode
+    // Never allow one row's explicit name to be overwritten by pageHint or bleed onto unrelated rows
     const rowParty = isSingleCustomer
-      ? cleanPageHint || explicitParty || cleanFileHint
+      ? explicitParty || cleanPageHint || cleanFileHint
       : isMultiCustomer
       ? explicitParty || headerOnlyKhatedar || ''
       : explicitParty || headerOnlyKhatedar || cleanPageHint || cleanFileHint;
@@ -1906,28 +1933,35 @@ export function buildScannerAccountGroups(params: {
     };
   }
 
-  // Multi-party mode: group rows by Hindi+English normalized party name
+  // Multi-party mode: group rows by Hindi+Gujarati+English normalized party name;
+  // never silently fold an unlabelled row into another party when multiple parties exist
   const groupedMap = new Map<string, { displayName: string; rows: ParsedScannerRow[] }>();
   const summaryNames = Object.keys(partySummaryMap || {});
   const fallbackPartyName =
-    cleanPartyName(pageAccountHints.find((h) => Boolean(cleanPartyName(h)))) ||
-    (summaryNames.length === 1 ? cleanPartyName(summaryNames[0]) : '') ||
-    '';
+    rowParties.size <= 1
+      ? cleanPartyName(pageAccountHints.find((h) => Boolean(cleanPartyName(h)))) ||
+        (summaryNames.length === 1 ? cleanPartyName(summaryNames[0]) : '') ||
+        ''
+      : '';
 
-  for (const r of activeRows) {
-    const rawName =
+  activeRows.forEach((r, idx) => {
+    const extracted =
       cleanPartyName(r.partyName) ||
-      extractPartyFromParticulars(r.particulars) ||
-      fallbackPartyName ||
-      'Customer Ledger';
-    const key = normalizePartyKey(rawName) || 'general_party';
+      extractPartyFromParticulars(r.rawText) ||
+      extractPartyFromParticulars(r.particulars);
+    const rawName = extracted || fallbackPartyName || `Unassigned Entry ${idx + 1}`;
+    const key = extracted
+      ? normalizePartyKey(extracted) || `row_${r.id}`
+      : fallbackPartyName
+      ? normalizePartyKey(fallbackPartyName) || 'general_party'
+      : `unassigned_${r.id}`;
     const existing = groupedMap.get(key);
     if (existing) {
       existing.rows.push(r);
     } else {
       groupedMap.set(key, { displayName: rawName, rows: [r] });
     }
-  }
+  });
 
   const groups: ScannerAccountPreview[] = [];
   for (const [key, entry] of groupedMap.entries()) {

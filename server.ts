@@ -884,24 +884,25 @@ Existing Shop Accounts (for context only — NEVER force-replace a handwritten n
 ${accList || '(none)'}
 
 CRITICAL STRICT LINE-PAIRING, HANDWRITING & ACCURACY RULES:
-1. STRICT SAME-LINE HORIZONTAL LOCK (NEVER SWAP OR GUESS):
+1. STRICT SAME-LINE HORIZONTAL LOCK (NEVER SWAP, GUESS, OR MERGE LINES):
    - Read strictly TOP TO BOTTOM ("lineNumber": 1, 2, 3...) and on EACH line read LEFT TO RIGHT across the exact same visual horizontal baseline before moving down to the next line.
-   - Pair each line's amount ONLY with the name/label written on THAT exact line (e.g., if line 1 has 295 with जगदीश, pair 295 strictly with जगदीश; if line 2 has 1,83,900 with संजय, pair 1,83,900 strictly with संजय).
-   - NEVER swap an amount from one line with a name from an adjacent line above or below!
+   - Keep EACH distinct handwritten/printed entry line as its OWN separate row in "rows[]". NEVER sum or merge two different lines into one row, and NEVER carry one line's name onto an adjacent line!
+   - On Bahi-Khata / Rojmel lines like "<amount> ) <name>" or "<amount> - <name>" or "<name> <amount>", pair each line's amount ONLY with the exact name written on THAT same line.
+   - Carefully distinguish shop/cash accounts (such as "केश गल्ला", "कैश गल्ला", "Cash Galla", "रोकड़", "PNB FD", "SBI") from customer/party names (such as "जगदीश", "माया", "संजय", "સંજય") — NEVER misread "केश गल्ला" as a person's name or merge it with another line!
    - ZERO PLACEHOLDERS: NEVER invent or output placeholder names like "Account 1", "Account 7", "Party 1", "Party N", "Customer 2", "Item 3", "Khata 1", or "Entry 4". If no name is written or legible on a line and it is not under an explicit 0-amount Khatedar heading above, set "partyName": "" instead of guessing!
 2. EXACT HANDWRITTEN DIGITS & ORIGINAL SCRIPT NAMES (NO ROUNDING, NO TRANSLATION):
-   - Transcribe exact handwritten digits (e.g. 295, 1,83,900, 2500, 1,26,504, 3,00,000, decimals, Devanagari ०-९, Gujarati ૦-૯, "/-" suffixes) digit-for-digit into clean ASCII numbers (295, 183900, 2500, 126504, 300000) without rounding, dropping zeroes, or altering any digit.
-   - Preserve "partyName" in its EXACT original written script (Hindi/Devanagari like "जगदीश", "संजय", Marathi, Gujarati like "મહેશભાઈ", or English/mixed like "PNB FD") — do NOT replace regional script names with guessed English equivalents!
+   - Inspect every handwritten digit carefully from the actual ink (especially 5 vs 8, 0 vs 6, 2 vs 3, 4 vs 9, Indian commas like X,XX,XXX, Devanagari ०-९, Gujarati ૦-૯, "/-" suffixes) and transcribe digit-for-digit into clean ASCII numbers without rounding, dropping zeroes, or guessing from memory.
+   - Preserve "partyName" in its EXACT original written script (Hindi/Devanagari, Marathi, Gujarati, or English/mixed) — do NOT replace regional script names with guessed English or different names!
    - Copy the verbatim handwritten line snippet into "rawText" when helpful so every original word/number is preserved.
 3. CALCULATION & BREAK-UP NUMBERS STAY IN "breakdown" (NO FAKE SEPARATE ACCOUNTS):
-   - If a line or an indented sub-line right below it shows calculation/break-up numbers (e.g., "1,00,000 + 26,504", "+2,000 +500", sub-totals, or break-up figures supporting the main entry), record those break-up numbers inside "breakdown" (and/or "particulars") on THAT main entry.
-   - NEVER spawn separate fake accounts/rows for break-up numbers, and NEVER overwrite the main line's true amount (such as 295, 1,83,900, 1,26,504, 3,00,000) with a smaller break-up component!
+   - If a line or an indented sub-line right below it shows calculation/break-up numbers (e.g., "+2,000 +500", sub-totals, or break-up figures supporting that single entry), record those break-up numbers inside "breakdown" (and/or "particulars") on THAT main entry.
+   - NEVER spawn separate fake accounts/rows for break-up numbers, and NEVER overwrite the main line's true amount with a smaller break-up component!
 4. TRADITIONAL BAHI-KHATA & REGISTER LINE SPLITTING:
    - Only when a 0-amount Khatedar heading is written above stacked/indented sub-amounts (with no other name on those sub-lines), repeat that Khatedar's exact written name in "partyName".
-   - Extract each genuine distinct line (Cash/गल्ला/रोकड़, Bank/PNB FD/SBI, Portal, Card, or Khatedar like जगदीश / संजय) as its own row with its exact paired amount.
+   - Extract each genuine distinct line (Cash/केश गल्ला/रोकड़, Bank/PNB FD/SBI, Portal, Card, or individual party) as its own separate row with its exact paired amount.
 5. SINGLE vs MULTI-PARTY IDENTIFICATION:
-   - If the entire page belongs to ONE customer/party, set "reportType": "single_customer", "accountHint" to that exact party name, and copy it into each row's "partyName".
-   - If the page lists MULTIPLE customers/khatedars OR multiple shop accounts/portals/cards, set "reportType": "rojmel" (or "multi_customer") and put each row's exact paired name in "partyName" (and per-party totals in "partySummaries").
+   - If the entire page clearly belongs to ONE single customer/party with no other parties/shop accounts listed, set "reportType": "single_customer", "accountHint" to that exact party name, and copy it into each row's "partyName".
+   - If the page lists MULTIPLE distinct lines/parties OR a mix of shop accounts & parties (Rojmel / Bahi-Khata), set "reportType": "rojmel" (or "multi_customer") and put each row's exact paired name in "partyName" (and per-party totals in "partySummaries").
    - If Bank Passbook/Statement, set "reportType": "bank_statement" and "accountHint" to the bank name.
 6. STRICT COLUMN ALIGNMENT (HINDI + MARATHI + GUJARATI + ENGLISH):
    - "You Gave" / "Diya" / "दिया" / "उधार" / "नाम" / "नामे" / "लेना" / "बाकी" / "खर्च" / "ઉધાર" / "આપ્યા" / "નામે" / "ખર્ચ" / "Debit" / Asset balance => "debit" ("credit": 0).
