@@ -214,7 +214,7 @@ export function computeCheckpointDiffForAccounts(
       currentRaw,
       targetRaw,
       rawDelta,
-      changed: Boolean(live) && Math.abs(rawDelta) >= 0.01,
+      changed: !live || Math.abs(rawDelta) >= 0.01,
       existsLive: Boolean(live),
     };
   });

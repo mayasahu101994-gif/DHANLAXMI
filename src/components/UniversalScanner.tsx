@@ -2094,7 +2094,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     });
   }, [accounts, khatabookPartiesSummary.parties]);
 
-  // Detect any existing extra shop_accounts matching the PDF's other inner party names
+  // Detect non-core extra shop_accounts matching other PDF party names for optional manual review ONLY (never auto-checked for deletion)
   const autoMatchedExtraShopAccounts = useMemo(() => {
     const targetId = primaryGroup?.matchedAccountId;
     const selectedSet = new Set(primaryGroup?.selectedAccountIds || []);
@@ -2103,9 +2103,21 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     for (const pName of distinctOtherPdfParties) {
       const cands = findAccountMatchCandidates(pName, accounts, recentAccountIds);
       for (const c of cands) {
-        if (c.score < 60) continue;
+        if (c.score < 75) continue;
         if (c.account.id === targetId || selectedSet.has(c.account.id)) continue;
         if (seenIds.has(c.account.id)) continue;
+        // Protect core Cash / Bank / Portal / Loan / Credit Card accounts from auto-suggestion
+        const catLow = String(c.account.category || '').toLowerCase();
+        const nameLow = String(c.account.name || '').toLowerCase();
+        const isProtectedCore =
+          catLow.includes('cash') ||
+          catLow.includes('bank') ||
+          catLow.includes('portal') ||
+          catLow.includes('loan') ||
+          catLow.includes('credit card') ||
+          nameLow.includes('cash galla') ||
+          nameLow.includes('upi');
+        if (isProtectedCore) continue;
         seenIds.add(c.account.id);
         matched.push(c.account);
       }
@@ -2130,22 +2142,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     });
   }, [khatabookPartiesSummary.parties, distinctOtherPdfParties, singleTargetDisplayName]);
 
-  // Auto-preselect strictly matched extra accounts from this PDF import whenever inner parties change
+  // Safety: never auto-select existing shop_accounts for deletion; require explicit manual user opt-in.
   useEffect(() => {
-    if (autoMatchedExtraShopAccounts.length > 0) {
-      setExtraShopIdsToDelete((prev) => {
-        const next = { ...prev };
-        let changed = false;
-        for (const acc of autoMatchedExtraShopAccounts) {
-          if (next[acc.id] === undefined) {
-            next[acc.id] = true;
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
-    }
-  }, [autoMatchedExtraShopAccounts]);
+    setExtraShopIdsToDelete({});
+  }, [primaryGroup?.matchedAccountId, importedFileName]);
 
   useEffect(() => {
     if (autoMatchedExtraKbParties.length > 0) {
@@ -3132,16 +3132,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                     </div>
                   )}
 
-                  {extraShopCandidateAccounts.length > 0 && (
+                  {extraShopCandidateAccounts.length > 0 && showAllExtraAccountsPicker && (
                     <div className="space-y-1 border-t border-slate-100 pt-2">
-                      <div className="text-[11px] font-semibold text-slate-600">
-                        Main Supabase Extra Accounts (Entries moved into 1 target account, extra account deleted from Supabase &amp; cache):
+                      <div className="text-[11px] font-semibold text-rose-800">
+                        ⚠️ Manual Opt-In Only — Main Supabase Extra Accounts (never auto-selected; check ONLY true duplicate accounts you want to delete after moving entries):
                       </div>
                       <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-                        {(showAllExtraAccountsPicker
-                          ? extraShopCandidateAccounts
-                          : autoMatchedExtraShopAccounts
-                        ).map((acc) => {
+                        {extraShopCandidateAccounts.map((acc) => {
                           const checked = Boolean(extraShopIdsToDelete[acc.id]);
                           const d = getDisplayBalance(acc);
                           return (
