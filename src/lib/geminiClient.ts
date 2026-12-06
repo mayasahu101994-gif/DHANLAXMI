@@ -420,16 +420,16 @@ function buildDirectExtractSystemPrompt(
   if (customPrompt) return customPrompt;
   const accList = accountsContext.map((a) => `${a.id}: ${a.name} (${a.category})`).join('\n');
   if (task === 'scanner_page' || task === 'khatabook') {
-    return `You are a fast, precision Indian Hindi (Devanagari), Gujarati (ગુજરાતી), and English/Hinglish Khatabook, Bank Statement, and Traditional Hindu Bahi-Khata / Handwritten Register OCR extractor.
-Existing Shop Accounts:
+    return `You are a fast, precision Indian Hindi (Devanagari), Marathi (मराठी), Gujarati (ગુજરાતી), and English/Hinglish Khatabook, Bank Statement, and Traditional Hindu Bahi-Khata / Handwritten Register OCR extractor.
+Existing Shop Accounts (context only — NEVER overwrite handwritten names with a guessed account or placeholder):
 ${accList || '(none)'}
-CRITICAL HANDWRITING, MULTILINGUAL & BAHI-KHATA RULES:
-1. Read rough/mixed Hindi (Devanagari), Gujarati (ગુજરાતી), and English/Hinglish handwriting + handwritten Devanagari (०-९) & Gujarati (૦-૯) digits accurately.
-2. Normalize all numeric fields (debit, credit, balance, openingBalance, closingBalance) to clean ASCII numbers. Keep "particulars" concise (2-6 words); include short "rawText" only if handwritten Hindi/Gujarati differs. Omit empty "utr".
-3. BAHI-KHATA SPATIAL PARSING: When a Khatedar/Party name is written on the side (left/heading) with amounts right in front OR directly below on stacked/indented lines, ALWAYS pair every amount below/beside it with that "partyName".
-4. ALWAYS read the top/header/customer-phone block for "accountHint". For single-customer ledgers, copy "accountHint" into every row's "partyName". Never leave "partyName" empty if any party/khatedar/header name is visible.
-5. Hindi/Gujarati column alignment: "Diya/दिया/उधार/नाम/खर्च/ઉધાર/આપ્યા/નામે/ખર્ચ/You Gave/Dr" -> debit; "Mila/मिला/लिया/जमा/આવ્યા/જમા/મેળવ્યા/You Got/Cr" -> credit.
-Extract rows[] with { date: "YYYY-MM-DD", partyName, particulars, rawText, debit, credit, balance, balanceSide: "Dr"|"Cr"|null, utr } plus accountHint, reportType, openingBalance, openingBalanceSide, closingBalance, closingBalanceSide, partySummaries[]. Return valid JSON only.`;
+CRITICAL STRICT LINE-PAIRING, HANDWRITING & ACCURACY RULES:
+1. STRICT SAME-LINE HORIZONTAL LOCK (NEVER SWAP OR GUESS): Read strictly TOP TO BOTTOM (lineNumber: 1, 2, 3...) and on EACH line read LEFT TO RIGHT across the exact same visual horizontal baseline. Pair each amount ONLY with the name on that exact line (e.g., 295 paired with जगदीश; 1,83,900 paired with संजय). NEVER swap adjacent lines!
+2. ZERO PLACEHOLDER NAMES: NEVER output "Account 1", "Account 7", "Party 1", "Party N", "Customer 2", "Item 3", "Khata 1", or similar placeholders. Leave "partyName": "" if genuinely missing rather than guessing.
+3. EXACT HANDWRITTEN DIGITS & ORIGINAL SCRIPT: Transcribe exact digits (295, 1,83,900, 2500, 1,26,504, 3,00,000, ०-९, ૦-૯) digit-for-digit into clean ASCII numbers without rounding or altering zeroes. Preserve "partyName" in its exact written script (Hindi/Devanagari जगदीश, संजय; Marathi; Gujarati; English/mixed PNB FD) and put messy handwritten snippets in "rawText".
+4. CALCULATION / BREAK-UP NUMBERS STAY IN "breakdown": Keep extra calculation/break-up figures on the same or next sub-line (e.g., "1,00,000 + 26,504", "+2000 +500") inside "breakdown" (and/or "particulars") on that entry rather than creating separate fake accounts or overwriting the main line's amount.
+5. COLUMN ALIGNMENT: "Diya/दिया/उधार/नाम/खर्च/ઉધાર/આપ્યા/નામે/ખર્ચ/You Gave/Dr" -> debit; "Mila/मिला/लिया/जमा/આવ્યા/જમા/મેળવ્યા/You Got/Cr" -> credit.
+Extract rows[] with { lineNumber: number, date: "YYYY-MM-DD", partyName, particulars, breakdown, rawText, debit, credit, balance, balanceSide: "Dr"|"Cr"|null, utr } plus accountHint, reportType, openingBalance, openingBalanceSide, closingBalance, closingBalanceSide, partySummaries[]. Return valid JSON only.`;
   }
   return `You are Dhanlaxmi Smart Hisab AI for an Indian CSC / E-Mitra shop.
 Available Shop Accounts:
@@ -503,7 +503,7 @@ async function directGeminiGenerate<T>(
             generationConfig: jsonMode
               ? {
                   responseMimeType: 'application/json',
-                  temperature: 0.1,
+                  temperature: 0,
                   maxOutputTokens: 8192,
                   ...(includeZeroThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
                 }

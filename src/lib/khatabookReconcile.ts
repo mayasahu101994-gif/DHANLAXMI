@@ -32,9 +32,11 @@ export interface PageExtractPayload {
   closingBalanceSide?: 'Dr' | 'Cr' | string | null;
   partySummaries?: PagePartySummaryHint[];
   rows?: Array<{
+    lineNumber?: number;
     date?: string;
     partyName?: string;
     particulars?: string;
+    breakdown?: string;
     rawText?: string;
     debit?: number | string;
     credit?: number | string;
@@ -409,10 +411,38 @@ function levenshteinDistance(a: string, b: string): number {
   return matrix[a.length][b.length];
 }
 
+export function isPlaceholderPartyLabel(raw?: string): boolean {
+  const s = normalizeIndicDigits(String(raw || ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return true;
+  if (GENERIC_HINT_WORDS.has(s.toLowerCase())) return true;
+  if (/^\d+$/.test(s)) return true;
+  if (
+    /^(?:account|acc|a\/c|ac|party|customer|client|entry|row|item|khata|ledger|person|name|user|line|unknown|test|temp|sample|sl|sr|no)\s*(?:no\.?|number|#|:|-|\.)*\s*\d+$/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  if (/^(?:unknown|unnamed|unlabelled|misc|other|temp|sample)\s+(?:account|party|customer|entry|name|item)$/i.test(s)) {
+    return true;
+  }
+  if (
+    /^(?:खाता|खातेदार|पार्टी|ग्राहक|नाम|एंट्री|मद|खातं|ખાતું|ખાતેદાર|પાર્ટી|ગ્રાહક|નામ)\s*(?:नं\.?|नंबर|क्रमांक|#|:|-|\.)*\s*\d+$/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function cleanPartyName(raw?: string): string {
   if (!raw) return '';
-  let name = normalizeIndicDigits(String(raw))
-    .replace(/\s+/g, ' ')
+  const trimmedRaw = normalizeIndicDigits(String(raw)).replace(/\s+/g, ' ').trim();
+  if (isPlaceholderPartyLabel(trimmedRaw)) return '';
+  let name = trimmedRaw
     .replace(
       /^(?:statement\s+(?:for|of)|ledger\s+(?:of|for)|khata\s+(?:of|for)|customer\s*name|party\s*name|account\s*holder(?:\s*name)?|account\s*name|party|customer|client|name|account|ledger|a\/c|ग्राहक\s*का\s*नाम|पार्टी\s*का\s*नाम|खातेदार(?:\s*का\s*नाम)?|नाम|खाता|ग्राहक|पार्टी|ખાતેદાર(?:\s*નું\s*નામ)?|ગ્રાહક(?:\s*નું\s*નામ)?|પાર્ટી(?:\s*નું\s*નામ)?|ખાતું|નામ)\s*[:\-]?\s*/i,
       ''
@@ -425,8 +455,7 @@ export function cleanPartyName(raw?: string): string {
     .replace(/^[:\-–—•|]+\s*/, '')
     .replace(/\s*[:\-–—•|]+$/, '')
     .trim();
-  if (GENERIC_HINT_WORDS.has(name.toLowerCase())) return '';
-  if (/^\d+$/.test(name)) return '';
+  if (isPlaceholderPartyLabel(name)) return '';
   return name.slice(0, 80);
 }
 
@@ -478,6 +507,13 @@ const NON_PARTY_PARTICULAR_PREFIXES = new Set([
   'jama',
   'baki',
   'rokad',
+  'breakup',
+  'break-up',
+  'breakdown',
+  'calc',
+  'calculation',
+  'account',
+  'party',
 ]);
 
 export function extractPartyFromParticulars(particulars?: string): string {
@@ -711,7 +747,10 @@ export function parseNumericAmount(val: unknown): number {
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
   if (val === null || val === undefined) return 0;
   const normalized = normalizeIndicDigits(String(val));
-  const cleaned = normalized
+  // If string contains an explicit calculation result like "1,00,000 + 26,504 = 1,26,504", extract the final RHS result
+  const eqParts = normalized.split('=');
+  const targetStr = eqParts.length > 1 ? eqParts[eqParts.length - 1] : normalized;
+  const cleaned = targetStr
     .replace(/\/-+/g, '')
     .replace(/\b(?:rs\.?|inr|only)\b/gi, '')
     .replace(/[₹,\s]/g, '')
@@ -719,7 +758,7 @@ export function parseNumericAmount(val: unknown): number {
     .trim();
   const direct = Number(cleaned);
   if (Number.isFinite(direct) && cleaned !== '') return direct;
-  const fallbackMatch = normalized.replace(/,/g, '').match(/-?\d+(?:\.\d{1,2})?/);
+  const fallbackMatch = targetStr.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
   if (fallbackMatch) {
     const parsed = Number(fallbackMatch[0]);
     return Number.isFinite(parsed) ? parsed : 0;
@@ -1030,7 +1069,14 @@ export function sortRowsChronological(rows: ParsedScannerRow[]): ParsedScannerRo
   if (firstDate && lastDate && firstDate > lastDate) {
     return [...rows].reverse();
   }
-  return [...rows].sort((a, b) => a.date.localeCompare(b.date));
+  return [...rows].sort((a, b) => {
+    const d = a.date.localeCompare(b.date);
+    if (d !== 0) return d;
+    if (a.lineNumber !== undefined && b.lineNumber !== undefined) {
+      return a.lineNumber - b.lineNumber;
+    }
+    return 0;
+  });
 }
 
 export function inferBucketFromName(
@@ -1109,39 +1155,66 @@ export interface BahiKhataRowNormalizerOptions {
   pageNumber?: number;
 }
 
+function isBreakupContinuationLine(
+  text: string,
+  hasExplicitDifferentParty: boolean
+): boolean {
+  if (hasExplicitDifferentParty) return false;
+  const norm = normalizeIndicDigits(String(text || '')).replace(/\s+/g, ' ').trim();
+  if (!norm) return false;
+  if (/^\s*[+(=\[]\s*[\d,]+/.test(norm)) return true;
+  if (/^\s*[\d,]+(?:\.\d+)?\s*(?:[+\-*×/]\s*[\d,]+(?:\.\d+)?)+\s*(?:=\s*[\d,]+(?:\.\d+)?)?\s*$/.test(norm)) {
+    return true;
+  }
+  if (/^(?:break\s*-?\s*up|breakdown|calc(?:ulation)?|sub\s*breakup|जोड़|हिसाब\s*जोड़)\b/i.test(norm)) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Spatial Bahi-Khata & Mixed Hindi/Gujarati/English row normalizer:
- * 1) Normalizes Devanagari (०-९) & Gujarati (૦-૯) handwritten digits cleanly into debit/credit/balance.
- * 2) Preserves original handwritten text in `rawText`.
- * 3) Carries forward a Khatedar/Party name written on the side or above a block of amounts so
- *    every sub-line directly below a Khatedar inherits its matching `partyName` instead of staying blank.
+ * Spatial Bahi-Khata & Mixed Hindi/Marathi/Gujarati/English row normalizer:
+ * 1) Preserves exact handwritten digits & Indic numerals (०-९ / ૦-૯) without rounding or swapping.
+ * 2) Rejects placeholder labels ("Account 1", "Party N") so genuine names stay in original script.
+ * 3) Only carries forward 0-amount Khatedar section headers to stacked sub-lines — never bleeds
+ *    one customer's priced entry name onto an unrelated line below.
+ * 4) Keeps calculation/break-up lines inside the parent row's `breakdown` / `particulars` instead
+ *    of spawning fake extra accounts or overwriting the main amount.
  */
 export function normalizeBahiKhataRows(
   rawRows: PageExtractPayload['rows'],
   opts: BahiKhataRowNormalizerOptions = {}
 ): ParsedScannerRow[] {
-  const rows = Array.isArray(rawRows) ? rawRows : [];
+  const inputRows = Array.isArray(rawRows) ? rawRows : [];
+  const hasLineNumbers =
+    inputRows.length > 1 && inputRows.every((r) => typeof r?.lineNumber === 'number' && Number.isFinite(r.lineNumber));
+  const rows = hasLineNumbers
+    ? [...inputRows].sort((a, b) => Number(a.lineNumber) - Number(b.lineNumber))
+    : inputRows;
+
   const cleanPageHint = cleanPartyName(opts.accountHint);
   const cleanFileHint = cleanPartyName(opts.fileFallbackHint || '');
   const isSingleCustomer = opts.reportType === 'single_customer';
+  const isMultiCustomer = opts.reportType === 'multi_customer' || opts.reportType === 'rojmel';
   const pageNum = opts.pageNumber ?? 1;
 
-  let activeKhatedar = cleanPageHint || '';
+  let headerOnlyKhatedar = isSingleCustomer ? cleanPageHint : '';
   const result: ParsedScannerRow[] = [];
 
   for (let idx = 0; idx < rows.length; idx++) {
     const r = rows[idx];
     const rawText = String(r.rawText || '').replace(/\s+/g, ' ').trim();
+    const breakdownRaw = String(r.breakdown || '').replace(/\s+/g, ' ').trim();
     const particularsRaw = String(r.particulars || '').replace(/\s+/g, ' ').trim();
-    const particulars = particularsRaw || rawText || 'Entry';
+    const particularsBase = particularsRaw || rawText || 'Entry';
 
     let debit = Math.abs(parseNumericAmount(r.debit));
     let credit = Math.abs(parseNumericAmount(r.credit));
 
-    // Recover Indic/handwritten numerals from rawText/particulars if model left both columns 0
-    if (debit === 0 && credit === 0) {
-      const sourceText = normalizeIndicDigits(rawText || particulars);
-      const amtCandidate = sourceText.match(/(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(?:\/-)?/i);
+    // Recover Indic/handwritten numerals from rawText/particulars ONLY if model left both columns 0
+    if (debit === 0 && credit === 0 && !isBreakupContinuationLine(particularsRaw || rawText, false)) {
+      const sourceText = normalizeIndicDigits(rawText || particularsBase);
+      const amtCandidate = sourceText.match(/(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(?:\/-)?/i);
       if (amtCandidate?.[1]) {
         const val = Math.abs(parseNumericAmount(amtCandidate[1]));
         if (val > 0 && val < 100000000) {
@@ -1158,28 +1231,59 @@ export function normalizeBahiKhataRows(
       }
     }
 
+    const explicitFromField = cleanPartyName(r.partyName);
     const explicitParty =
-      cleanPartyName(r.partyName) ||
+      explicitFromField ||
       extractPartyFromParticulars(rawText) ||
-      extractPartyFromParticulars(particulars);
+      extractPartyFromParticulars(particularsBase);
 
-    // If this is a pure Khatedar header line (name present, 0 amounts), remember it for lines below!
-    if (debit <= 0 && credit <= 0) {
-      if (explicitParty && !isNoiseSummaryRow(particulars, 1, 0)) {
-        activeKhatedar = explicitParty;
+    // Fold arithmetic/break-up continuation lines into the preceding row's breakdown & particulars
+    // without spawning fake accounts or overwriting the main amount
+    const prevRow = result.length > 0 ? result[result.length - 1] : null;
+    const samePartyAsPrev =
+      Boolean(prevRow && explicitParty) &&
+      normalizePartyKey(explicitParty) === normalizePartyKey(prevRow?.partyName || '');
+    const hasDifferentParty = Boolean(explicitParty && prevRow && !samePartyAsPrev);
+
+    if (prevRow && isBreakupContinuationLine(breakdownRaw || particularsRaw || rawText, hasDifferentParty)) {
+      const frag = breakdownRaw || rawText || particularsRaw;
+      if (frag) {
+        const nextBreakdown = prevRow.breakdown
+          ? prevRow.breakdown.includes(frag)
+            ? prevRow.breakdown
+            : `${prevRow.breakdown}; ${frag}`
+          : frag;
+        const breakupTag = `[Breakup: ${frag}]`;
+        prevRow.breakdown = nextBreakdown;
+        if (!prevRow.particulars.includes(frag)) {
+          prevRow.particulars = `${prevRow.particulars} ${breakupTag}`.trim();
+        }
       }
       continue;
     }
 
-    if (isNoiseSummaryRow(particulars, debit, credit)) continue;
-
-    if (explicitParty && !isSingleCustomer) {
-      activeKhatedar = explicitParty;
+    // Pure 0-amount Khatedar heading above stacked sub-lines
+    if (debit <= 0 && credit <= 0) {
+      if (explicitParty && !isNoiseSummaryRow(particularsBase, 1, 0)) {
+        headerOnlyKhatedar = explicitParty;
+      }
+      continue;
     }
 
+    if (isNoiseSummaryRow(particularsBase, debit, credit)) continue;
+
+    // Never allow a priced row of Party A to bleed onto an unrelated unlabelled row below;
+    // only 0-amount section headers carry forward automatically in multi-party/rojmel mode
     const rowParty = isSingleCustomer
       ? cleanPageHint || explicitParty || cleanFileHint
-      : explicitParty || activeKhatedar || cleanPageHint || cleanFileHint;
+      : isMultiCustomer
+      ? explicitParty || headerOnlyKhatedar || ''
+      : explicitParty || headerOnlyKhatedar || cleanPageHint || cleanFileHint;
+
+    const finalParticulars =
+      breakdownRaw && !particularsBase.includes(breakdownRaw)
+        ? `${particularsBase} [Breakup: ${breakdownRaw}]`.trim()
+        : particularsBase;
 
     const balRaw =
       r.balance !== null && r.balance !== undefined && String(r.balance).trim() !== ''
@@ -1189,9 +1293,11 @@ export function normalizeBahiKhataRows(
 
     result.push({
       id: `pg${pageNum}_r${idx}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ...(typeof r.lineNumber === 'number' && Number.isFinite(r.lineNumber) ? { lineNumber: r.lineNumber } : {}),
       date: normalizeDateStr(r.date),
       partyName: rowParty,
-      particulars,
+      particulars: finalParticulars,
+      ...(breakdownRaw ? { breakdown: breakdownRaw } : {}),
       ...(rawText ? { rawText } : {}),
       debit,
       credit,
@@ -1208,8 +1314,8 @@ export function normalizeBahiKhataRows(
 
 /**
  * Merges horizontally split page bands (e.g. Top Half + Bottom Half, or 3 bands)
- * cleanly in top-to-bottom order, carrying active Khatedar party names across cuts
- * and removing overlap-zone duplicates without discarding genuine repeated entries.
+ * cleanly in top-to-bottom order, carrying active 0-amount Khatedar headings across cuts
+ * and removing overlap-zone duplicates without swapping or dropping genuine entries.
  */
 export function mergeBandPayloads(bandPayloads: PageExtractPayload[]): PageExtractPayload {
   const validBands = (bandPayloads || []).filter(Boolean);
@@ -1227,7 +1333,7 @@ export function mergeBandPayloads(bandPayloads: PageExtractPayload[]): PageExtra
   type RawPayloadRow = NonNullable<PageExtractPayload['rows']>[number];
   const mergedRows: RawPayloadRow[] = [];
   let prevBandTailStart = 0;
-  let activePartyAcrossBands = '';
+  let activeHeaderAcrossBands = '';
 
   for (let bIdx = 0; bIdx < validBands.length; bIdx++) {
     const band = validBands[bIdx];
@@ -1244,14 +1350,15 @@ export function mergeBandPayloads(bandPayloads: PageExtractPayload[]): PageExtra
     }
     if (Array.isArray(band.partySummaries)) {
       for (const ps of band.partySummaries) {
-        const k = normalizePartyKey(ps.partyName);
+        const cleanSummaryName = cleanPartyName(ps.partyName);
+        const k = normalizePartyKey(cleanSummaryName);
         if (!k) continue;
         const prev = partySummariesMap.get(k);
         if (!prev) {
-          partySummariesMap.set(k, { ...ps });
+          partySummariesMap.set(k, { ...ps, partyName: cleanSummaryName });
         } else {
           partySummariesMap.set(k, {
-            partyName: prev.partyName || ps.partyName,
+            partyName: prev.partyName || cleanSummaryName,
             openingBalance: prev.openingBalance ?? ps.openingBalance,
             openingSide: prev.openingSide ?? ps.openingSide,
             closingBalance: ps.closingBalance ?? prev.closingBalance,
@@ -1265,30 +1372,33 @@ export function mergeBandPayloads(bandPayloads: PageExtractPayload[]): PageExtra
     const consumedTailIndices = new Set<number>();
     const tailStart = Math.max(prevBandTailStart, mergedRows.length - 8);
     const tailSliceEnd = mergedRows.length;
+    const isBandSingleCustomer = (band.reportType || reportType) === 'single_customer';
 
-    let bandAddedStart = mergedRows.length;
+    const bandAddedStart = mergedRows.length;
     for (let rIdx = 0; rIdx < bandRows.length; rIdx++) {
       const r = bandRows[rIdx];
       const debit = Math.abs(parseNumericAmount(r.debit));
       const credit = Math.abs(parseNumericAmount(r.credit));
-      const explicitRowParty = cleanPartyName(r.partyName);
-      if (explicitRowParty) {
-        activePartyAcrossBands = explicitRowParty;
+      const explicitRowParty =
+        cleanPartyName(r.partyName) ||
+        extractPartyFromParticulars(r.rawText) ||
+        extractPartyFromParticulars(r.particulars);
+
+      if (debit === 0 && credit === 0 && explicitRowParty) {
+        activeHeaderAcrossBands = explicitRowParty;
+      } else if (explicitRowParty) {
+        activeHeaderAcrossBands = '';
       }
 
-      const fallbackParticularsParty =
-        !explicitRowParty && !activePartyAcrossBands
-          ? extractPartyFromParticulars(r.rawText) || extractPartyFromParticulars(r.particulars)
-          : '';
-      if (fallbackParticularsParty) {
-        activePartyAcrossBands = fallbackParticularsParty;
-      }
-
-      const resolvedParty = explicitRowParty || activePartyAcrossBands || bandHint;
-      const candidateRow: RawPayloadRow =
-        !explicitRowParty && resolvedParty
-          ? { ...r, partyName: resolvedParty }
-          : r;
+      const resolvedParty =
+        explicitRowParty ||
+        activeHeaderAcrossBands ||
+        (isBandSingleCustomer ? bandHint || accountHint : '');
+      const candidateRow: RawPayloadRow = {
+        ...r,
+        partyName: resolvedParty,
+        lineNumber: mergedRows.length + 1,
+      };
 
       // Cross-band overlap deduplication only on the first 8 rows of subsequent bands
       let isSeamDupe = false;

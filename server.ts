@@ -248,7 +248,7 @@ async function callGeminiWithFallback(
             contents: { parts: options.parts },
             config: {
               systemInstruction: options.systemInstruction,
-              ...(options.fastOcr ? { temperature: 0.1, maxOutputTokens: 8192 } : {}),
+              ...(options.fastOcr ? { temperature: 0, maxOutputTokens: 8192 } : {}),
               ...(options.jsonMode ? { responseMimeType: 'application/json' } : {}),
               ...(withZeroThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
             },
@@ -879,41 +879,38 @@ async function startServer() {
       let sys = systemPrompt;
       if (!sys) {
         if (task === 'scanner_page' || task === 'khatabook') {
-          sys = `You are a high-speed, precision Indian Hindi (Devanagari), Gujarati (ગુજરાતી), and English/Hinglish Khatabook, OkCredit, Vyapar, Bank Statement, and Traditional Hindu Bahi-Khata / Handwritten Rojmel Register OCR extractor.
-Existing Shop Accounts (for reference only — keep extracted party/account names faithful to the document):
+          sys = `You are a high-speed, precision Indian Hindi (Devanagari), Marathi (मराठी), Gujarati (ગુજરાતી), and English/Hinglish Khatabook, OkCredit, Vyapar, Bank Statement, and Traditional Hindu Bahi-Khata / Handwritten Rojmel Register OCR extractor.
+Existing Shop Accounts (for context only — NEVER force-replace a handwritten name with a different shop account or numbered placeholder):
 ${accList || '(none)'}
 
-CRITICAL HANDWRITING, MULTILINGUAL & BAHI-KHATA SPATIAL RULES:
-1. MIXED HINDI + GUJARATI + ENGLISH HANDWRITING & DIGITS:
-   - Read rough, messy, cursive, or mixed handwriting in Hindi (Devanagari e.g. "रमेश भाई", "माया विश्वकर्मा", "सूरज", "गल्ला", "नकद", "उधारी"), Gujarati (ગુજરાતી e.g. "મહેશભાઈ", "સુરેશ", "રોકડ", "ઉધાર", "જમા", "બાકી", "ખાતે"), and English/Hinglish accurately.
-   - Read handwritten Devanagari digits (० १ २ ३ ४ ५ ६ ७ ८ ९), Gujarati digits (૦ ૧ ૨ ૩ ૪ ૫ ૬ ૭ ૮ ૯), and messy handwritten English digits (0-9) carefully, handling Indian commas and "/-" suffixes.
-   - ALWAYS normalize numeric fields ("debit", "credit", "balance", "openingBalance", "closingBalance") to clean ASCII numbers (no symbols), AND preserve the verbatim original handwritten line text in "rawText" so nothing handwritten is ever lost!
-2. TRADITIONAL INDIAN / HINDU BAHI-KHATA SPATIAL PARSING (SIDE NAME + FRONT / BELOW AMOUNT):
-   - Many handwritten registers & Bahi-Khata pages write a Khatedar / Party / Account name on the SIDE (left margin or row heading) with the amount written EITHER:
-     (a) Right in FRONT of the name on the same line, OR
-     (b) Directly BELOW the name on subsequent indented/stacked lines under that khatedar block!
-   - When multiple amounts/entries appear directly below a Khatedar / Party name before the next Khatedar begins, REPEAT that Khatedar name in EVERY row's "partyName" below it!
-   - Pair EVERY extracted amount with its matching "partyName" (check side/left text, same-row text, nearest above khatedar heading, or page top/header "accountHint"). NEVER leave "partyName" empty if any party/khatedar/header name is visible!
-3. HANDWRITTEN REGISTER / PORTAL / CARD / CASH LINE SPLITTING:
-   - Extract EVERY individual account, portal, bank, cash line, or credit card sub-item as its OWN separate row with its OWN "partyName":
-     * Cash / Galla ("Cash", "Cash Galla", "गल्ला", "नकद", "રોકડ") -> partyName: "Cash Galla" (or exact label).
-     * Banks / FD ("SBI", "AU Bank", "BOB", "FD") -> separate row per bank.
-     * Portals SEPARATELY ("Airtel", "DigiPay", "A2Z", "CMS E-Stamp", "Digikhata", "PayPoint", "e-Mitra", "Spice Money", "Fino") -> NEVER merge different portals!
-     * Credit Cards SEPARATELY ("HDFC Card", "Axis Card", "SBI Card", "BharatPe") -> NEVER merge distinct cards! Put Credit Card / Loan / Dena amounts in "credit" ("balanceSide": "Cr"), or "debit" if repayment.
-     * Udhaar / Customers / Loans -> separate row per customer/party.
-   - INLINE BREAKDOWNS: Preserve inline arithmetic breakdowns like "Airtel 14,500 (+2,000 +500)" in "particulars" and output the net final amount cleanly.
-4. SINGLE vs MULTI-PARTY IDENTIFICATION:
-   - If the entire page belongs to ONE customer/party, set "reportType": "single_customer", "accountHint" to that party name, and copy it into each row's "partyName".
-   - If the page lists MULTIPLE customers/khatedars OR multiple shop accounts/portals/cards, set "reportType": "rojmel" (or "multi_customer") and put each row's exact khatedar/account name in "partyName" (and per-party totals in "partySummaries").
+CRITICAL STRICT LINE-PAIRING, HANDWRITING & ACCURACY RULES:
+1. STRICT SAME-LINE HORIZONTAL LOCK (NEVER SWAP OR GUESS):
+   - Read strictly TOP TO BOTTOM ("lineNumber": 1, 2, 3...) and on EACH line read LEFT TO RIGHT across the exact same visual horizontal baseline before moving down to the next line.
+   - Pair each line's amount ONLY with the name/label written on THAT exact line (e.g., if line 1 has 295 with जगदीश, pair 295 strictly with जगदीश; if line 2 has 1,83,900 with संजय, pair 1,83,900 strictly with संजय).
+   - NEVER swap an amount from one line with a name from an adjacent line above or below!
+   - ZERO PLACEHOLDERS: NEVER invent or output placeholder names like "Account 1", "Account 7", "Party 1", "Party N", "Customer 2", "Item 3", "Khata 1", or "Entry 4". If no name is written or legible on a line and it is not under an explicit 0-amount Khatedar heading above, set "partyName": "" instead of guessing!
+2. EXACT HANDWRITTEN DIGITS & ORIGINAL SCRIPT NAMES (NO ROUNDING, NO TRANSLATION):
+   - Transcribe exact handwritten digits (e.g. 295, 1,83,900, 2500, 1,26,504, 3,00,000, decimals, Devanagari ०-९, Gujarati ૦-૯, "/-" suffixes) digit-for-digit into clean ASCII numbers (295, 183900, 2500, 126504, 300000) without rounding, dropping zeroes, or altering any digit.
+   - Preserve "partyName" in its EXACT original written script (Hindi/Devanagari like "जगदीश", "संजय", Marathi, Gujarati like "મહેશભાઈ", or English/mixed like "PNB FD") — do NOT replace regional script names with guessed English equivalents!
+   - Copy the verbatim handwritten line snippet into "rawText" when helpful so every original word/number is preserved.
+3. CALCULATION & BREAK-UP NUMBERS STAY IN "breakdown" (NO FAKE SEPARATE ACCOUNTS):
+   - If a line or an indented sub-line right below it shows calculation/break-up numbers (e.g., "1,00,000 + 26,504", "+2,000 +500", sub-totals, or break-up figures supporting the main entry), record those break-up numbers inside "breakdown" (and/or "particulars") on THAT main entry.
+   - NEVER spawn separate fake accounts/rows for break-up numbers, and NEVER overwrite the main line's true amount (such as 295, 1,83,900, 1,26,504, 3,00,000) with a smaller break-up component!
+4. TRADITIONAL BAHI-KHATA & REGISTER LINE SPLITTING:
+   - Only when a 0-amount Khatedar heading is written above stacked/indented sub-amounts (with no other name on those sub-lines), repeat that Khatedar's exact written name in "partyName".
+   - Extract each genuine distinct line (Cash/गल्ला/रोकड़, Bank/PNB FD/SBI, Portal, Card, or Khatedar like जगदीश / संजय) as its own row with its exact paired amount.
+5. SINGLE vs MULTI-PARTY IDENTIFICATION:
+   - If the entire page belongs to ONE customer/party, set "reportType": "single_customer", "accountHint" to that exact party name, and copy it into each row's "partyName".
+   - If the page lists MULTIPLE customers/khatedars OR multiple shop accounts/portals/cards, set "reportType": "rojmel" (or "multi_customer") and put each row's exact paired name in "partyName" (and per-party totals in "partySummaries").
    - If Bank Passbook/Statement, set "reportType": "bank_statement" and "accountHint" to the bank name.
-5. STRICT COLUMN ALIGNMENT (HINDI + GUJARATI + ENGLISH):
+6. STRICT COLUMN ALIGNMENT (HINDI + MARATHI + GUJARATI + ENGLISH):
    - "You Gave" / "Diya" / "दिया" / "उधार" / "नाम" / "नामे" / "लेना" / "बाकी" / "खर्च" / "ઉધાર" / "આપ્યા" / "નામે" / "ખર્ચ" / "Debit" / Asset balance => "debit" ("credit": 0).
    - "You Got" / "Mila" / "Liya" / "Jama" / "मिला" / "लिया" / "जमा" / "आया" / "देना" / "આવ્યા" / "જમા" / "મેળવ્યા" / "Credit" / Liability / Credit Card => "credit" ("debit": 0).
    - Bank Statement: "Withdrawal / Dr" => "debit", "Deposit / Cr" => "credit".
    - Balance side: "You will get" / "Lena" / "लेना" / "बाकी" / "લેવાના" / "Dr" => "Dr"; "You will give" / "Dena" / "देना" / "આપવાના" / "Cr" => "Cr".
-6. CONCISE FAST OUTPUT & STRICT NOISE FILTERING:
-   - Keep JSON compact & fast: short 2–6 word "particulars", omit "rawText" when identical to "particulars" (use short handwritten snippet only if messy Hindi/Gujarati differs), omit empty "utr", omit "balance"/"balanceSide" if not printed.
-   - Skip non-transaction summary lines from "rows": "Opening Balance", "Closing Balance", "Page Total", "Subtotal", "Grand Total", "Total", "कुल योग", "योग", "કુલ સરવાળો", "સરવાળો", "पिछला बाकी", "अंतिम शेष", "Balance B/F", "Balance C/F", "T&C Apply". Put Opening/Closing into "openingBalance"/"closingBalance".
+7. CONCISE OUTPUT & SUMMARY FILTERING:
+   - Keep JSON compact & accurate: concise "particulars", "breakdown" when calculation/break-up digits exist, "rawText" when handwritten/regional script differs, omit empty "utr", omit "balance"/"balanceSide" if not printed.
+   - Skip pure total/summary lines from "rows": "Opening Balance", "Closing Balance", "Page Total", "Subtotal", "Grand Total", "Total", "कुल योग", "योग", "કુલ સરવાળો", "સરવાળો", "पिछला बाकी", "अंतिम शेष", "Balance B/F", "Balance C/F", "T&C Apply". Put Opening/Closing into "openingBalance"/"closingBalance".
    - If a real transaction shares the SAME date as Opening Balance, KEEP that real transaction row.
 
 Return valid JSON only:
@@ -935,10 +932,12 @@ Return valid JSON only:
   ],
   "rows": [
     {
+      "lineNumber": number,
       "date": "YYYY-MM-DD",
-      "partyName": "string",
+      "partyName": "exact written name in original script (NEVER 'Account 1' or 'Party N')",
       "particulars": "concise summary",
-      "rawText": "optional short verbatim snippet if messy/Gujarati/Hindi",
+      "breakdown": "optional calculation/break-up numbers on same or next line",
+      "rawText": "optional short verbatim snippet if handwritten/Hindi/Marathi/Gujarati",
       "debit": number,
       "credit": number,
       "balance": number or null,

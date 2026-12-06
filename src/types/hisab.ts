@@ -78,9 +78,11 @@ export type StatementPerspective = 'our_books' | 'bank_statement';
 
 export interface ParsedScannerRow {
   id: string;
+  lineNumber?: number;
   date: string;
   partyName?: string;
   particulars: string;
+  breakdown?: string;
   rawText?: string;
   debit: number;
   credit: number;

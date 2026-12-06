@@ -99,8 +99,8 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 
 async function compressImageDataUrl(
   dataUrl: string,
-  maxDim = 1024,
-  quality = 0.68
+  maxDim = 1536,
+  quality = 0.82
 ): Promise<{ dataUrl: string; base64: string; mimeType: string; width: number; height: number }> {
   if (typeof window === 'undefined' || !dataUrl.startsWith('data:image/')) {
     return {
@@ -172,8 +172,8 @@ interface HorizontalImageBand {
 async function cropImageIntoHorizontalBands(
   dataUrl: string,
   bandCount: 2 | 3 = 2,
-  maxDim = 1024,
-  quality = 0.68
+  maxDim = 1536,
+  quality = 0.82
 ): Promise<HorizontalImageBand[]> {
   if (typeof window === 'undefined' || !dataUrl.startsWith('data:image/')) {
     return [];
@@ -513,7 +513,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     const video = videoRef.current;
     if (!video || !video.videoWidth) return;
     const canvas = document.createElement('canvas');
-    const maxDim = 1024;
+    const maxDim = 1536;
     const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
     canvas.width = Math.round(video.videoWidth * scale);
     canvas.height = Math.round(video.videoHeight * scale);
@@ -522,7 +522,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const outW = canvas.width;
     const outH = canvas.height;
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
     canvas.width = 0;
     canvas.height = 0;
     setCameraPhotos((prev) => [
@@ -640,7 +640,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       return res.data || {};
     };
 
-    const basePrompt = `Fast Concise OCR Page ${params.pageNumber} (mixed Hindi Devanagari, Gujarati, English handwriting & digits ०-९ / ૦-૯). ${params.contextHint} Keep JSON concise (short 2-6 word particulars, optional rawText, omit empty utr). Pair side/top Khatedar names with amounts in front or below and normalize numeric Debit/Credit/Balance.`;
+    const basePrompt = `Precision Line-by-Line OCR Page ${params.pageNumber} (mixed Hindi Devanagari, Marathi, Gujarati, English handwriting & digits ०-९ / ૦-૯). ${params.contextHint} Read strictly top-to-bottom (lineNumber 1,2,3...) and left-to-right on each exact horizontal line: NEVER swap an amount with a neighbor line's name, NEVER invent placeholders like "Account 1" or "Party 1" (leave partyName "" if unreadable), keep names in exact original script (e.g. जगदीश, संजय, PNB FD), extract exact unrounded digits (e.g. 295, 183900, 126504, 300000), and keep extra calculation/break-up numbers inside "breakdown" instead of separate fake accounts or overwriting the main amount.`;
 
     const runLightweightSplitFallback = async (
       priorFullPageErr: unknown
@@ -653,7 +653,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       params.onStatus?.(
         `Page ${params.pageNumber}: Single fast pass timed out — trying lightweight Top/Bottom split...`
       );
-      const bands = await cropImageIntoHorizontalBands(params.dataUrl, 2, 1024, 0.68);
+      const bands = await cropImageIntoHorizontalBands(params.dataUrl, 2, 1536, 0.82);
       if (bands.length === 0) {
         throw priorFullPageErr instanceof Error
           ? priorFullPageErr
@@ -688,10 +688,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         );
 
         const carryContext = carriedParty
-          ? ` Previous band trailing Khatedar/party was "${carriedParty}"${carriedHint && carriedHint !== carriedParty ? ` (page header "${carriedHint}")` : ''}; assign top unlabelled rows of this band to "${carriedParty}" if they continue the same Khata.`
+          ? ` Previous band context had "${carriedParty}"${carriedHint && carriedHint !== carriedParty ? ` (header "${carriedHint}")` : ''}; only reuse if top rows clearly continue that single Khata heading — if a row has its own name, keep its own exact name and NEVER guess.`
           : '';
 
-        const bandPrompt = `Fast Concise OCR Page ${params.pageNumber} (${band.label} ${band.bandIndex}/${band.totalBands}, mixed Hindi/Gujarati/English handwriting & digits ०-९/૦-૯). ${params.contextHint}${carryContext} Keep JSON concise (short 2-6 word particulars, omit empty utr). Pair side/top Khatedar names with amounts cleanly.`;
+        const bandPrompt = `Precision Line-by-Line OCR Page ${params.pageNumber} (${band.label} ${band.bandIndex}/${band.totalBands}, mixed Hindi/Marathi/Gujarati/English handwriting & digits ०-९/૦-૯). ${params.contextHint}${carryContext} Read top-to-bottom, left-to-right per line without swapping adjacent lines, NEVER output "Account 1"/"Party N", preserve original script & exact unrounded digits, and put calculation breakups in "breakdown".`;
 
         try {
           const bandPayload = await callOnce(band.base64, band.mimeType, bandPrompt, 24000);
@@ -757,7 +757,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     };
 
     const activeModelLabel = getStoredGeminiModel() || PRIMARY_DEFAULT_GEMINI_MODEL;
-    // Always try a single fast pass first (24s) with lightweight 1024px image before any split
+    // Always try a single fast pass first (24s) with crisp 1536px image before any split
     params.onStatus?.(
       `Page ${params.pageNumber}: Fast single-pass AI scan (${activeModelLabel}, max 24s)...`
     );
@@ -857,22 +857,32 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   const backfillMissingPartyNames = (
     collectedRows: ParsedScannerRow[],
     docHints: string[],
-    fallbackFileHint?: string | null
+    fallbackFileHint?: string | null,
+    repTypes: string[] = []
   ) => {
-    const firstValidRowParty =
-      collectedRows.map((r) => cleanPartyName(r.partyName)).find(Boolean) || '';
-    const bestFallback =
-      cleanPartyName(docHints[0]) ||
-      firstValidRowParty ||
-      cleanPartyName(fallbackFileHint || '') ||
-      '';
+    const distinctParties = new Set(
+      collectedRows.map((r) => cleanPartyName(r.partyName)).filter(Boolean)
+    );
+    const isMultiPartyDoc =
+      distinctParties.size > 1 ||
+      repTypes.some((t) => t === 'multi_customer' || t === 'rojmel');
+    const firstValidRowParty = isMultiPartyDoc ? '' : Array.from(distinctParties)[0] || '';
+    const bestFallback = isMultiPartyDoc
+      ? ''
+      : cleanPartyName(docHints[0]) ||
+        firstValidRowParty ||
+        cleanPartyName(fallbackFileHint || '') ||
+        '';
     for (let i = 0; i < collectedRows.length; i++) {
-      if (!cleanPartyName(collectedRows[i].partyName)) {
+      const existingClean = cleanPartyName(collectedRows[i].partyName);
+      if (!existingClean) {
         const inferred =
-          extractPartyFromParticulars(collectedRows[i].particulars) || bestFallback;
-        if (inferred) {
-          collectedRows[i] = { ...collectedRows[i], partyName: inferred };
-        }
+          extractPartyFromParticulars(collectedRows[i].rawText) ||
+          extractPartyFromParticulars(collectedRows[i].particulars) ||
+          bestFallback;
+        collectedRows[i] = { ...collectedRows[i], partyName: inferred || '' };
+      } else if (existingClean !== collectedRows[i].partyName) {
+        collectedRows[i] = { ...collectedRows[i], partyName: existingClean };
       }
     }
   };
@@ -978,8 +988,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
             const baseVp = page.getViewport({ scale: 1 });
             const renderScale = Math.min(
-              1.4,
-              Math.max(0.9, 1024 / Math.max(1, baseVp.width, baseVp.height))
+              2.0,
+              Math.max(1.15, 1536 / Math.max(1, baseVp.width, baseVp.height))
             );
             const viewport = page.getViewport({ scale: renderScale });
             const canvas = document.createElement('canvas');
@@ -996,7 +1006,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               );
               width = canvas.width;
               height = canvas.height;
-              dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+              dataUrl = canvas.toDataURL('image/jpeg', 0.82);
               base64 = dataUrl.split(',')[1] || '';
 
               if (thumbAcc.length < MAX_THUMBNAILS_IN_MEMORY) {
@@ -1113,7 +1123,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             }
           } finally {
             doneCount++;
-            backfillMissingPartyNames(allExtracted, hints, fileNamePartyHint);
+            backfillMissingPartyNames(allExtracted, hints, fileNamePartyHint, repTypes);
             const finalHints =
               hints.length > 0 ? [...hints] : fileNamePartyHint ? [fileNamePartyHint] : [];
             setThumbnails([...thumbAcc]);
@@ -1370,7 +1380,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         if (rateLimitDetectedRef.current) break;
 
         const lastFileHint = extractPartyHintFromFileName(batchSlice[batchSlice.length - 1]?.label || '');
-        backfillMissingPartyNames(existingRows, hints, lastFileHint);
+        backfillMissingPartyNames(existingRows, hints, lastFileHint, repTypes);
         if (thumbAcc.length > 0) {
           setThumbnails([...thumbAcc]);
         }
@@ -1445,7 +1455,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             reader.onerror = () => reject(new Error(`Photo "${f.name}" पढ़ी नहीं जा सकी`));
             reader.readAsDataURL(f);
           });
-          const compressed = await compressImageDataUrl(rawDataUrl, 1024, 0.68);
+          const compressed = await compressImageDataUrl(rawDataUrl, 1536, 0.82);
           return {
             label: f.name || `Photo ${i + 1}`,
             dataUrl: compressed.dataUrl,
@@ -1577,7 +1587,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       if (hints.length === 0 && filePartyHint) {
         hints.push(filePartyHint);
       }
-      backfillMissingPartyNames(mapped, hints, filePartyHint);
+      backfillMissingPartyNames(mapped, hints, filePartyHint, hints.length > 1 ? ['multi_customer'] : []);
 
       const verified = verifyMathRunningBalances(mapped);
       setRows(verified);
@@ -3639,6 +3649,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           }}
                           className="w-full min-w-[180px] rounded border border-slate-200 px-2 py-1"
                         />
+                        {r.breakdown && (
+                          <div className="mt-0.5 text-[10px] font-medium text-indigo-700 truncate max-w-[260px]" title={r.breakdown}>
+                            Breakup: {r.breakdown}
+                          </div>
+                        )}
                         {r.rawText && r.rawText !== r.particulars && (
                           <div className="mt-0.5 text-[10px] text-slate-500 truncate max-w-[260px]" title={r.rawText}>
                             Raw: {r.rawText}
