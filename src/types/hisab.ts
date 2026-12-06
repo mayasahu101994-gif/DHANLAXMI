@@ -368,3 +368,39 @@ export interface PostEntrySectionConfirmPayload {
   discardPendingPrimary?: boolean;
 }
 
+export type BalanceHistorySource =
+  | 'scanner'
+  | 'khatabook'
+  | 'closing'
+  | 'edit'
+  | 'undo'
+  | 'restore'
+  | 'entry'
+  | 'merge'
+  | 'manual'
+  | 'auto';
+
+export interface BalanceCheckpointAccount {
+  id: string;
+  name: string;
+  category: string;
+  balance: number;
+}
+
+export interface BalanceHistoryCheckpoint {
+  id: string;
+  createdAt: string;
+  dateKey: string;
+  actionLabel: string;
+  source: BalanceHistorySource;
+  staff: StaffMember;
+  accountBalances: BalanceCheckpointAccount[];
+  bucket1Assets: number;
+  bucket2Udhari: number;
+  bucket3Liabilities: number;
+  netShuddhHisab: number;
+  cashGallaRaw: number;
+  khatabookTotalDiya?: number;
+  khatabookTotalMila?: number;
+  khatabookCount?: number;
+}

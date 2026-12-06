@@ -10,6 +10,7 @@ import {
   Copy,
   Check,
   Download,
+  History,
 } from 'lucide-react';
 import type { ShopAccount, ShopTransaction, StaffMember } from '../types/hisab';
 import {
@@ -40,6 +41,7 @@ interface NightClosingProps {
   initialSubTab?: 'daily' | 'monthly' | 'ca_itr';
   targetRegisterTotal?: number | null;
   onOpenExport?: () => void;
+  onOpenBalanceHistory?: () => void;
   onLogZeroImpactVerify: (
     cashAccount: ShopAccount,
     verifiedAmount: number,
@@ -65,6 +67,7 @@ export const NightClosing: React.FC<NightClosingProps> = ({
   initialSubTab = 'daily',
   targetRegisterTotal = null,
   onOpenExport,
+  onOpenBalanceHistory,
   onLogZeroImpactVerify,
   onAdjustCashGallaClosing,
 }) => {
@@ -363,6 +366,16 @@ Date: ${new Date().toLocaleDateString('en-IN')} | Staff: ${staff}
               {cashGallaVisual ? formatRawBalance(cashGallaVisual.raw) : '₹0'}
             </span>
           </div>
+          {onOpenBalanceHistory && (
+            <button
+              type="button"
+              onClick={onOpenBalanceHistory}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+            >
+              <History className="h-3.5 w-3.5" />
+              Balance History (Date &amp; Time)
+            </button>
+          )}
           {onOpenExport && (
             <button
               type="button"

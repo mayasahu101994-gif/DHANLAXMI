@@ -14,6 +14,7 @@ import {
   ArrowUpRight,
   ArrowLeftRight,
   Phone,
+  History,
 } from 'lucide-react';
 import type {
   MainHisabPushRequest,
@@ -59,6 +60,7 @@ interface PassbookModalProps {
   onOpenSwipeConvert?: (req: SwipeConvertModalRequest) => void;
   onUpdateAccountMobile?: (account: ShopAccount, nextMobile: string) => Promise<void>;
   onDeleteAccount?: (account: ShopAccount) => Promise<void>;
+  onOpenBalanceHistory?: (account: ShopAccount) => void;
 }
 
 export const PassbookModal: React.FC<PassbookModalProps> = ({
@@ -74,6 +76,7 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
   onOpenSwipeConvert,
   onUpdateAccountMobile,
   onDeleteAccount,
+  onOpenBalanceHistory,
 }) => {
   const [reconciledIds, setReconciledIds] = useState<Record<number, boolean>>(() => {
     try {
@@ -259,6 +262,17 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenBalanceHistory && (
+              <button
+                type="button"
+                onClick={() => onOpenBalanceHistory(account)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+                title="View date-wise & time-wise balance history and restore earlier balance"
+              >
+                <History className="h-4 w-4 text-blue-700" />
+                History &amp; Restore
+              </button>
+            )}
             {onRequestTxAction && latestReversibleTx && (
               <button
                 type="button"

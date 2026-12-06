@@ -29,10 +29,13 @@ import {
   ArrowRight,
   ArrowLeftRight,
   Download,
+  History,
 } from 'lucide-react';
 import type {
   AccountImportBatch,
   BalanceChangeRecord,
+  BalanceHistoryCheckpoint,
+  BalanceHistorySource,
   BalanceUpdateNotice,
   BucketType,
   BulkPortalUpdateItem,
@@ -183,6 +186,20 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { downloadVerifiedZip } from './lib/downloadBackup';
 import { PostEntrySectionModal } from './components/PostEntrySectionModal';
 import { computeSectionUpdateDelta } from './lib/postEntrySectionMath';
+import {
+  BALANCE_HISTORY_VAULT_SOURCE_APP,
+  BALANCE_HISTORY_VAULT_STATUS,
+  appendBalanceCheckpoint,
+  buildBalanceCheckpoint,
+  formatCheckpointDate,
+  formatCheckpointTime,
+  loadLocalBalanceCheckpoints,
+  mergeBalanceCheckpoints,
+  parseBalanceHistoryVaultRow,
+  saveLocalBalanceCheckpoints,
+  syncBalanceCheckpointsToSupabase,
+} from './lib/balanceHistoryVault';
+import { BalanceHistoryModal } from './components/BalanceHistoryModal';
 
 type WorkspaceTab =
   | 'overview'
@@ -309,6 +326,13 @@ export default function App() {
   const [kycFocusTrigger, setKycFocusTrigger] = useState(0);
   const [toastMsg, setToastMsg] = useState('');
   const [lastBalanceUpdate, setLastBalanceUpdate] = useState<BalanceUpdateNotice | null>(null);
+  const [balanceHistory, setBalanceHistory] = useState<BalanceHistoryCheckpoint[]>(() =>
+    loadLocalBalanceCheckpoints()
+  );
+  const [balanceHistoryModalOpen, setBalanceHistoryModalOpen] = useState(false);
+  const [balanceHistoryFocusAccount, setBalanceHistoryFocusAccount] =
+    useState<ShopAccount | null>(null);
+  const [restoringCheckpoint, setRestoringCheckpoint] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [targetRegisterTotalInput, setTargetRegisterTotalInput] = useState<string>(() => {
     try {
@@ -349,6 +373,8 @@ export default function App() {
   const accountsRef = useRef<ShopAccount[]>(accounts);
   const scannersRef = useRef<ShopQrScanner[]>(scanners);
   const khatabookModesRef = useRef<Record<string, KhatabookAccountModeRecord>>(khatabookAccountModes);
+  const khatabookEntriesRef = useRef<StandaloneKhatabookEntry[]>(standaloneKhatabookEntries);
+  const balanceHistoryRef = useRef<BalanceHistoryCheckpoint[]>(balanceHistory);
   const autoPostRef = useRef<boolean>(autoPostEnabled);
   const hasRemoteScannersRef = useRef<boolean>(false);
   const inFlightFetchRef = useRef<Promise<void> | null>(null);
@@ -360,6 +386,8 @@ export default function App() {
   accountsRef.current = accounts;
   scannersRef.current = scanners;
   khatabookModesRef.current = khatabookAccountModes;
+  khatabookEntriesRef.current = standaloneKhatabookEntries;
+  balanceHistoryRef.current = balanceHistory;
   autoPostRef.current = autoPostEnabled;
 
   useEffect(() => {
@@ -381,6 +409,51 @@ export default function App() {
     }, 3600);
   };
 
+  const inferBalanceSourceFromLabel = (label: string): BalanceHistorySource => {
+    const low = label.toLowerCase();
+    if (low.includes('restore')) return 'restore';
+    if (low.includes('merge')) return 'merge';
+    if (low.includes('closing') || low.includes('galla')) return 'closing';
+    if (low.includes('undo')) return 'undo';
+    if (low.includes('scan') || low.includes('import') || low.includes('batch')) return 'scanner';
+    if (low.includes('khatabook')) return 'khatabook';
+    if (low.includes('edit') || low.includes('swipe') || low.includes('bulk')) return 'edit';
+    return 'entry';
+  };
+
+  const recordBalanceCheckpoint = (
+    actionLabel: string,
+    source: BalanceHistorySource,
+    accountsOverride?: ShopAccount[],
+    opts?: { force?: boolean; syncRemote?: boolean }
+  ): BalanceHistoryCheckpoint | null => {
+    const targetAccs = accountsOverride || accountsRef.current;
+    if (!targetAccs || targetAccs.length === 0) return null;
+    const cp = buildBalanceCheckpoint({
+      accounts: targetAccs,
+      khatabookEntries: khatabookEntriesRef.current,
+      actionLabel,
+      source,
+      staff,
+    });
+    const res = appendBalanceCheckpoint(balanceHistoryRef.current, cp, {
+      force: opts?.force,
+    });
+    if (!res.added) return null;
+    balanceHistoryRef.current = res.list;
+    setBalanceHistory(res.list);
+    saveLocalBalanceCheckpoints(res.list);
+    if (opts?.syncRemote !== false) {
+      syncBalanceCheckpointsToSupabase(res.list).catch(() => {});
+    }
+    return cp;
+  };
+
+  const openBalanceHistoryModal = (focusAcc?: ShopAccount | null) => {
+    setBalanceHistoryFocusAccount(focusAcc || null);
+    setBalanceHistoryModalOpen(true);
+  };
+
   const publishBalanceUpdate = (
     actionLabel: string,
     changes: BalanceChangeRecord[],
@@ -395,6 +468,15 @@ export default function App() {
       txIds: txIds && txIds.length > 0 ? txIds : undefined,
       timestamp: new Date().toISOString(),
     });
+    const afterMap = new Map(valid.map((c) => [c.accountId, c.afterRaw]));
+    const updatedAccSnapshot = accountsRef.current.map((a) =>
+      afterMap.has(a.id) ? { ...a, balance: afterMap.get(a.id)! } : a
+    );
+    recordBalanceCheckpoint(
+      actionLabel,
+      inferBalanceSourceFromLabel(actionLabel),
+      updatedAccSnapshot
+    );
     const summary = valid
       .slice(0, 2)
       .map((c) => `Updated ${c.accountName}: ${c.beforeLabel} → ${c.afterLabel}`)
@@ -523,7 +605,7 @@ export default function App() {
       else if (silent) setBgSyncing(true);
 
       try {
-        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes, kbModesRes] = await Promise.all([
+        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes, kbModesRes, bhRes] = await Promise.all([
           supabase
             .from('shop_accounts')
             .select('*')
@@ -542,7 +624,7 @@ export default function App() {
             .not(
               'status',
               'in',
-              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${KHATABOOK_MODES_VAULT_STATUS},${SCANNER_VAULT_STATUS},${ACCOUNT_META_VAULT_STATUS})`
+              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${KHATABOOK_MODES_VAULT_STATUS},${SCANNER_VAULT_STATUS},${ACCOUNT_META_VAULT_STATUS},${BALANCE_HISTORY_VAULT_STATUS})`
             )
             .order('created_at', { ascending: false })
             .limit(200),
@@ -579,6 +661,13 @@ export default function App() {
             .select('*')
             .eq('shop_id', SHOP_ID)
             .eq('status', KHATABOOK_MODES_VAULT_STATUS)
+            .order('id', { ascending: false })
+            .limit(1),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .eq('status', BALANCE_HISTORY_VAULT_STATUS)
             .order('id', { ascending: false })
             .limit(1),
         ]);
@@ -650,6 +739,25 @@ export default function App() {
             setKhatabookAccountModes(mergedModes);
             saveLocalKhatabookAccountModes(mergedModes);
           }
+        }
+
+        if (!bhRes.error && bhRes.data && bhRes.data.length > 0) {
+          const parsedHistory = parseBalanceHistoryVaultRow(bhRes.data[0] as PendingAlert);
+          if (parsedHistory) {
+            const mergedHistory = mergeBalanceCheckpoints(
+              parsedHistory,
+              loadLocalBalanceCheckpoints()
+            );
+            balanceHistoryRef.current = mergedHistory;
+            setBalanceHistory(mergedHistory);
+            saveLocalBalanceCheckpoints(mergedHistory);
+          }
+        }
+
+        if (nextAccounts.length > 0) {
+          recordBalanceCheckpoint('Auto Sync Baseline', 'auto', nextAccounts, {
+            syncRemote: !bhRes.error && (!bhRes.data || bhRes.data.length === 0),
+          });
         }
 
         if (!scannerRes.error && scannerRes.data && scannerRes.data.length > 0) {
@@ -870,6 +978,19 @@ export default function App() {
               if (parsedMobiles) {
                 setAccountMobiles(parsedMobiles);
                 saveLocalAccountMobiles(parsedMobiles);
+              }
+              return;
+            }
+            if (row.status === BALANCE_HISTORY_VAULT_STATUS || row.source_app === BALANCE_HISTORY_VAULT_SOURCE_APP) {
+              const parsedHistory = parseBalanceHistoryVaultRow(row);
+              if (parsedHistory) {
+                const mergedHistory = mergeBalanceCheckpoints(
+                  parsedHistory,
+                  balanceHistoryRef.current
+                );
+                balanceHistoryRef.current = mergedHistory;
+                setBalanceHistory(mergedHistory);
+                saveLocalBalanceCheckpoints(mergedHistory);
               }
               return;
             }
@@ -1159,6 +1280,9 @@ export default function App() {
       ? { ...(updated as ShopAccount), balance: Number((updated as ShopAccount).balance ?? nextBal) }
       : { ...(freshAcc as ShopAccount), balance: nextBal };
 
+    accountsRef.current = accountsRef.current.map((a) =>
+      a.id === accountId ? normalizedRow : a
+    );
     setAccounts((prev) => prev.map((a) => (a.id === accountId ? normalizedRow : a)));
 
     const afterRaw = Number(normalizedRow.balance || 0);
@@ -1408,6 +1532,9 @@ export default function App() {
 
   const handleBatchUndo = async (txs: ShopTransaction[]) => {
     if (txs.length === 0) return;
+    recordBalanceCheckpoint(`Before Undo (${txs.length} entry)`, 'undo', accountsRef.current, {
+      force: true,
+    });
     // Accumulate net revert delta per account across all selected entries cleanly
     const revertByAcc: Record<string, number> = {};
     for (const tx of txs) {
@@ -1542,6 +1669,14 @@ export default function App() {
       const newDeltas = getTransactionRawDeltas(candidateTx);
 
       const allAccIds = new Set([...Object.keys(oldDeltas), ...Object.keys(newDeltas)]);
+      const hasAnyDiff = Array.from(allAccIds).some(
+        (accId) => Math.abs((newDeltas[accId] || 0) - (oldDeltas[accId] || 0)) >= 0.01
+      );
+      if (hasAnyDiff) {
+        recordBalanceCheckpoint(`Before Edit Entry #${original.id}`, 'edit', accountsRef.current, {
+          force: true,
+        });
+      }
       const changes: BalanceChangeRecord[] = [];
       for (const accId of allAccIds) {
         const diff = (newDeltas[accId] || 0) - (oldDeltas[accId] || 0);
@@ -1642,6 +1777,10 @@ export default function App() {
   ): Promise<BalanceChangeRecord[]> => {
     const actionable = items.filter((i) => Math.abs(i.rawDelta) >= 0.01);
     if (actionable.length === 0) return [];
+
+    recordBalanceCheckpoint('Before Bulk Portal Update', 'edit', accountsRef.current, {
+      force: true,
+    });
 
     const todayStr = new Date().toISOString().slice(0, 10);
     const changes: BalanceChangeRecord[] = [];
@@ -2380,6 +2519,10 @@ export default function App() {
       .eq('shop_id', SHOP_ID);
     const liveAccounts: ShopAccount[] = (freshAccountsData as ShopAccount[]) || [...accounts];
 
+    recordBalanceCheckpoint('Before Scanner / Ledger Import', 'scanner', liveAccounts, {
+      force: true,
+    });
+
     for (let bIdx = 0; bIdx < batches.length; bIdx++) {
       const batch = batches[bIdx];
       const cleanName = batch.partyName.trim() || 'Customer Ledger';
@@ -2715,6 +2858,10 @@ export default function App() {
       .eq('shop_id', SHOP_ID);
     const liveAccounts: ShopAccount[] = (freshAccountsData as ShopAccount[]) || [...accounts];
 
+    recordBalanceCheckpoint('Before Single-Account Merge', 'merge', liveAccounts, {
+      force: true,
+    });
+
     const targetAcc =
       liveAccounts.find((a) => a.id === params.targetAccountId) ||
       accounts.find((a) => a.id === params.targetAccountId);
@@ -2855,6 +3002,9 @@ export default function App() {
     systemAmount: number,
     breakdownText: string
   ) => {
+    recordBalanceCheckpoint('Before Cash Galla Closing Adjust', 'closing', accountsRef.current, {
+      force: true,
+    });
     const targetRaw = -Math.abs(verifiedAmount);
     const rawDelta = targetRaw - Number(cashAccount.balance || 0);
     if (rawDelta !== 0) {
@@ -2889,6 +3039,102 @@ export default function App() {
 
     if (error) throw new Error(error.message);
     if (data) setTransactions((prev) => [data as ShopTransaction, ...prev]);
+  };
+
+  const handleRestoreBalanceCheckpoint = async (
+    checkpoint: BalanceHistoryCheckpoint,
+    targetAccountIds: string[]
+  ) => {
+    const targetSet = new Set(targetAccountIds);
+    if (targetSet.size === 0) return;
+    setRestoringCheckpoint(true);
+    try {
+      const { data: freshAccountsData } = await supabase
+        .from('shop_accounts')
+        .select('*')
+        .eq('shop_id', SHOP_ID);
+      const liveAccounts: ShopAccount[] =
+        (freshAccountsData as ShopAccount[]) || [...accountsRef.current];
+
+      recordBalanceCheckpoint('Before Balance Restore', 'restore', liveAccounts, {
+        force: true,
+      });
+
+      const liveMap = new Map(liveAccounts.map((a) => [a.id, a]));
+      const dateStr = formatCheckpointDate(checkpoint.dateKey);
+      const timeStr = formatCheckpointTime(checkpoint.createdAt);
+      const changes: BalanceChangeRecord[] = [];
+      const txPayloads: Array<{
+        shop_id: string;
+        from_account_id: string;
+        to_account_id: string;
+        amount: number;
+        fee: number;
+        note: string;
+        staff: string;
+        source: string;
+      }> = [];
+
+      for (const snap of checkpoint.accountBalances) {
+        if (!targetSet.has(snap.id)) continue;
+        const liveAcc = liveMap.get(snap.id);
+        if (!liveAcc) continue;
+        const beforeRaw = Number(liveAcc.balance || 0);
+        const targetRaw = Number(snap.balance || 0);
+        const rawDelta = targetRaw - beforeRaw;
+        if (Math.abs(rawDelta) < 0.01) continue;
+
+        const change = await applyAccountDelta(liveAcc.id, rawDelta);
+        changes.push(change);
+
+        txPayloads.push({
+          shop_id: SHOP_ID,
+          from_account_id: liveAcc.id,
+          to_account_id: liveAcc.id,
+          amount: Math.abs(Math.round(rawDelta)),
+          fee: 0,
+          note: `[Balance Restore → ${dateStr} ${timeStr}] ${liveAcc.name}: ${change.beforeLabel} → ${change.afterLabel} (Ref: ${checkpoint.actionLabel})`,
+          staff,
+          source:
+            rawDelta < 0
+              ? 'Direct Debit (Balance Restore)'
+              : 'Direct Add (Balance Restore)',
+        });
+      }
+
+      if (changes.length === 0) {
+        showToast('Selected accounts pehle se is Date & Time balance par hain.');
+        return;
+      }
+
+      let restoredTxIds: number[] = [];
+      if (txPayloads.length > 0) {
+        const { data: insertedTxs, error: txErr } = await supabase
+          .from('shop_transactions')
+          .insert(txPayloads)
+          .select();
+        if (txErr) throw new Error(txErr.message);
+        if (insertedTxs && insertedTxs.length > 0) {
+          restoredTxIds = (insertedTxs as ShopTransaction[]).map((t) => t.id);
+          setTransactions((prev) => {
+            const existingIds = new Set(prev.map((t) => t.id));
+            const fresh = (insertedTxs as ShopTransaction[])
+              .filter((t) => !existingIds.has(t.id))
+              .reverse();
+            return [...fresh, ...prev];
+          });
+        }
+      }
+
+      publishBalanceUpdate(
+        `Restored to ${dateStr} · ${timeStr}`,
+        changes,
+        restoredTxIds
+      );
+      setBalanceHistoryModalOpen(false);
+    } finally {
+      setRestoringCheckpoint(false);
+    }
   };
 
   const handleAddStandaloneKhatabookEntry = async (
@@ -4257,6 +4503,15 @@ Period: ${dateRange.label} | Staff: ${staff}
             </span>
             <button
               type="button"
+              onClick={() => openBalanceHistoryModal(null)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+              title="Date-wise & time-wise balance history aur earlier balance restore"
+            >
+              <History className="h-3.5 w-3.5" />
+              Balance History
+            </button>
+            <button
+              type="button"
               onClick={() => setReportsModalOpen(true)}
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
             >
@@ -4952,6 +5207,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             onSaveKycCustomer={handleSaveKycCustomer}
             onDeleteKycCustomer={handleDeleteKycCustomer}
             onUseKycInCurrentEntry={handleUseKycInEntry}
+            onOpenBalanceHistory={(acc) => openBalanceHistoryModal(acc || null)}
           />
         )}
 
@@ -5023,6 +5279,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             initialSubTab={closingSubTab}
             targetRegisterTotal={parsedTargetRegister}
             onOpenExport={() => setReportsModalOpen(true)}
+            onOpenBalanceHistory={() => openBalanceHistoryModal(null)}
             onLogZeroImpactVerify={handleLogZeroImpactVerify}
             onAdjustCashGallaClosing={handleAdjustCashGallaClosing}
           />
@@ -5163,6 +5420,7 @@ Period: ${dateRange.label} | Staff: ${staff}
         onRequestMainPush={setPushModalRequest}
         onOpenSwipeConvert={setSwipeConvertRequest}
         onUpdateAccountMobile={handleUpdateAccountMobile}
+        onOpenBalanceHistory={(acc) => openBalanceHistoryModal(acc)}
         onDeleteAccount={async (acc) => {
           await handleDeleteAccount(acc, { deleteEntries: true });
           showToast(`🗑️ Deleted account "${acc.name}" and its entries cleanly.`);
@@ -5242,6 +5500,27 @@ Period: ${dateRange.label} | Staff: ${staff}
         onSave={handleEditTransaction}
         onCancel={() => {
           if (!editTxLoading) setEditingTx(null);
+        }}
+      />
+
+      <BalanceHistoryModal
+        open={balanceHistoryModalOpen}
+        checkpoints={balanceHistory}
+        accounts={accounts}
+        focusAccount={balanceHistoryFocusAccount}
+        restoring={restoringCheckpoint}
+        onSaveSnapshotNow={(customLabel) => {
+          recordBalanceCheckpoint(
+            customLabel || 'Manual Balance Checkpoint',
+            'manual',
+            accountsRef.current,
+            { force: true }
+          );
+          showToast('Saved current Date & Time balance snapshot cleanly.');
+        }}
+        onRestoreCheckpoint={handleRestoreBalanceCheckpoint}
+        onClose={() => {
+          if (!restoringCheckpoint) setBalanceHistoryModalOpen(false);
         }}
       />
 

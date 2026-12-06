@@ -1627,6 +1627,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     setRows((prev) =>
       verifyMathRunningBalances(prev.map((x) => (x.id === rowId ? updated : x)))
     );
+    clearStaleGroupClosingOnRowMutation(oldKey);
+    if (newKey && newKey !== oldKey) {
+      clearStaleGroupClosingOnRowMutation(newKey);
+    }
     setReviewRowDrafts((prev) => {
       const next = { ...prev };
       delete next[rowId];
@@ -1640,6 +1644,95 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         return copy;
       });
     }, 1800);
+    return true;
+  };
+
+  const handleCommitAllRowEdits = (): boolean => {
+    const affectedKeys = new Set<string>();
+    const nextRows: ParsedScannerRow[] = [];
+
+    for (const existingRow of rows) {
+      const draft = reviewRowDrafts[existingRow.id];
+      if (!draft) {
+        nextRows.push(existingRow);
+        continue;
+      }
+      const updated = resolveDraftPartyAndAmount(existingRow, draft);
+      if (!updated) {
+        setFeedback({
+          type: 'err',
+          msg: 'Placeholder names like "Account 1" or "Party 1" allowed nahi hain — sahi account ya customer naam dalein.',
+        });
+        return false;
+      }
+      const oldKey = normalizePartyKey(existingRow.partyName);
+      const newKey = normalizePartyKey(updated.partyName);
+      if (oldKey) affectedKeys.add(oldKey);
+      if (newKey) affectedKeys.add(newKey);
+      nextRows.push(updated);
+    }
+
+    const matchedUpdates: Record<string, { partyName: string; matchedAccountId?: string }> = {};
+    for (const r of nextRows) {
+      const newKey = normalizePartyKey(r.partyName);
+      if (!newKey) continue;
+      const matchedTarget = accounts.find(
+        (a) =>
+          normalizePartyKey(a.name) === newKey ||
+          a.name.trim().toLowerCase() === (r.partyName || '').trim().toLowerCase()
+      );
+      if (matchedTarget) {
+        matchedUpdates[newKey] = {
+          partyName: matchedTarget.name,
+          matchedAccountId: matchedTarget.id,
+        };
+      }
+    }
+
+    if (Object.keys(matchedUpdates).length > 0) {
+      setGroupOverrides((prev) => {
+        const next = { ...prev };
+        for (const [k, info] of Object.entries(matchedUpdates)) {
+          if (info.matchedAccountId) {
+            next[k] = {
+              ...next[k],
+              partyName: info.partyName,
+              matchedAccountId: info.matchedAccountId,
+              selectedAccountIds:
+                next[k]?.selectedAccountIds && next[k].selectedAccountIds!.length > 1
+                  ? next[k].selectedAccountIds
+                  : [info.matchedAccountId],
+              matchConfirmed: true,
+            };
+          }
+        }
+        return next;
+      });
+    }
+
+    setRows(verifyMathRunningBalances(nextRows));
+    for (const k of affectedKeys) {
+      clearStaleGroupClosingOnRowMutation(k);
+    }
+    const pendingCount = Object.keys(reviewRowDrafts).length;
+    setReviewRowDrafts({});
+
+    const flashed: Record<string, boolean> = {};
+    for (const r of nextRows) {
+      flashed[r.id] = true;
+    }
+    setRowUpdateFlash(flashed);
+    setTimeout(() => {
+      setRowUpdateFlash({});
+    }, 1800);
+
+    setFeedback({
+      type: 'ok',
+      msg:
+        pendingCount > 0
+          ? `Updated ${pendingCount} edited row(s) & synced all ${nextRows.length} entries with detail cards.`
+          : `All ${nextRows.length} rows verified & synced with detail cards.`,
+    });
     return true;
   };
 
@@ -4454,6 +4547,15 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
               <button
                 type="button"
+                onClick={handleCommitAllRowEdits}
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Update All
+              </button>
+
+              <button
+                type="button"
                 onClick={() => resetExtractionState(false)}
                 className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:bg-slate-100"
               >
@@ -4536,16 +4638,20 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                               if (v === '__custom__') return;
                               if (v.startsWith('kb:')) {
                                 const kbName = v.slice(3);
-                                const next = [...rows];
-                                next[realIdx] = { ...r, partyName: kbName };
-                                setRows(next);
+                                handleCardRowReassignParty(
+                                  r.id,
+                                  kbName,
+                                  normalizePartyKey(r.partyName)
+                                );
                                 return;
                               }
                               const acc = accounts.find((a) => a.id === v);
                               if (!acc) return;
-                              const next = [...rows];
-                              next[realIdx] = { ...r, partyName: acc.name };
-                              setRows(next);
+                              handleCardRowReassignParty(
+                                r.id,
+                                acc.name,
+                                normalizePartyKey(r.partyName)
+                              );
                             }}
                             className="w-full rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px] font-medium text-slate-700"
                           >
@@ -4573,9 +4679,16 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                             placeholder="Type account / party..."
                             onChange={(e) => {
                               if (realIdx < 0) return;
+                              const oldKey = normalizePartyKey(r.partyName);
+                              const newVal = e.target.value;
+                              const newKey = normalizePartyKey(newVal);
                               const next = [...rows];
-                              next[realIdx] = { ...r, partyName: e.target.value };
+                              next[realIdx] = { ...r, partyName: newVal, balance: null };
                               setRows(next);
+                              if (oldKey) clearStaleGroupClosingOnRowMutation(oldKey);
+                              if (newKey && newKey !== oldKey) {
+                                clearStaleGroupClosingOnRowMutation(newKey);
+                              }
                             }}
                             className={`w-full rounded border px-1.5 py-1 font-medium ${
                               !r.partyName?.trim() || isPlaceholderPartyLabel(r.partyName)
@@ -4616,8 +4729,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           onChange={(e) => {
                             if (realIdx < 0) return;
                             const next = [...rows];
-                            next[realIdx] = { ...r, debit: Number(e.target.value || 0) };
+                            next[realIdx] = { ...r, debit: Number(e.target.value || 0), balance: null };
                             setRows(verifyMathRunningBalances(next));
+                            clearStaleGroupClosingOnRowMutation(normalizePartyKey(r.partyName));
                           }}
                           className="w-24 rounded border border-slate-200 px-1.5 py-1 text-right text-rose-700 font-semibold"
                         />
@@ -4630,8 +4744,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           onChange={(e) => {
                             if (realIdx < 0) return;
                             const next = [...rows];
-                            next[realIdx] = { ...r, credit: Number(e.target.value || 0) };
+                            next[realIdx] = { ...r, credit: Number(e.target.value || 0), balance: null };
                             setRows(verifyMathRunningBalances(next));
+                            clearStaleGroupClosingOnRowMutation(normalizePartyKey(r.partyName));
                           }}
                           className="w-24 rounded border border-slate-200 px-1.5 py-1 text-right text-emerald-700 font-semibold"
                         />
@@ -5220,14 +5335,24 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                       Fix swapped pairs or amounts in seconds: Select/Replace Account (or type custom name), edit ₹ amount, click <strong>Update</strong>, <strong>Add Row / Account</strong>, or <strong>Delete</strong>.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleAddManualRow()}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 text-xs font-bold text-blue-800 hover:bg-blue-100"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Add Row / Account
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAddManualRow()}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 text-xs font-bold text-blue-800 hover:bg-blue-100"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Row / Account
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCommitAllRowEdits}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Update All ({Object.keys(reviewRowDrafts).length > 0 ? `${Object.keys(reviewRowDrafts).length} edited` : rows.length})
+                    </button>
+                  </div>
                 </div>
 
                 <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white">

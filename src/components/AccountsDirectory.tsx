@@ -17,6 +17,7 @@ import {
   Undo2,
   Phone,
   RefreshCw,
+  History,
 } from 'lucide-react';
 import type {
   BalanceChangeRecord,
@@ -169,6 +170,7 @@ interface AccountsDirectoryProps {
   onSaveKycCustomer: (customer: WalkInCustomer, isNew: boolean) => Promise<void>;
   onDeleteKycCustomer: (customer: WalkInCustomer) => Promise<void>;
   onUseKycInCurrentEntry: (customer: WalkInCustomer) => void;
+  onOpenBalanceHistory?: (account?: ShopAccount | null) => void;
 }
 
 type BucketFilter = 'all' | BucketType | SpecialKhataKind;
@@ -200,6 +202,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   onSaveKycCustomer,
   onDeleteKycCustomer,
   onUseKycInCurrentEntry,
+  onOpenBalanceHistory,
 }) => {
   const [subTab, setSubTab] = useState<'buckets' | 'kyc'>(initialSubTab);
 
@@ -1480,6 +1483,17 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                   >
                     <X className="h-3 w-3" />
                     Reset Filters
+                  </button>
+                )}
+                {onOpenBalanceHistory && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenBalanceHistory(null)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-800 hover:bg-blue-100"
+                    title="View date-wise & time-wise balance checkpoints and restore earlier balances"
+                  >
+                    <History className="h-3 w-3" />
+                    Balance History (Date &amp; Time)
                   </button>
                 )}
                 {onForceReload && (
