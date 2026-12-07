@@ -404,3 +404,64 @@ export interface BalanceHistoryCheckpoint {
   khatabookTotalMila?: number;
   khatabookCount?: number;
 }
+
+export interface BucketUndoRedoAccountSnapshot {
+  accountId: string;
+  accountName: string;
+  category: string;
+  opening: number;
+  existedBefore: boolean;
+  existedAfter: boolean;
+  beforeRaw: number;
+  afterRaw: number;
+}
+
+export interface BucketUndoRedoTxSnapshot {
+  from_account_id: string;
+  to_account_id: string;
+  amount: number;
+  fee: number;
+  note: string;
+  staff: string;
+  source: string;
+  created_at?: string;
+}
+
+export interface BucketUndoRedoAction {
+  id: string;
+  label: string;
+  buckets: BucketType[];
+  isBatchImport?: boolean;
+  sourceLabel?: string;
+  timestamp: string;
+  accountChanges: BucketUndoRedoAccountSnapshot[];
+  txIds: number[];
+  txSnapshots: BucketUndoRedoTxSnapshot[];
+}
+
+export type CloudSyncStateSource = 'cloud_synced' | 'local_cache' | 'syncing';
+
+export interface CloudSyncStateMeta {
+  source: CloudSyncStateSource;
+  savedAt: string | null;
+  accountCount: number;
+}
+
+export interface BatchBucketPushEntryItem {
+  id: string;
+  partyName: string;
+  amount: number;
+  direction: 'diya' | 'mila';
+  date: string;
+  note: string;
+  khatabookEntryId?: string;
+}
+
+export interface BatchBucketPushPayload {
+  targetBucket: BucketType;
+  targetAccountId: string;
+  createNewAccountName?: string;
+  items: BatchBucketPushEntryItem[];
+  sourceOrigin: 'khatabook' | 'scanner' | 'ledger';
+}
+

@@ -21,6 +21,7 @@ import {
   AudioLines,
   QrCode,
   Undo2,
+  Redo2,
   Trash2,
   CheckCircle2,
   X,
@@ -30,6 +31,9 @@ import {
   ArrowLeftRight,
   Download,
   History,
+  Cloud,
+  CloudUpload,
+  CloudOff,
 } from 'lucide-react';
 import type {
   AccountImportBatch,
@@ -37,9 +41,14 @@ import type {
   BalanceHistoryCheckpoint,
   BalanceHistorySource,
   BalanceUpdateNotice,
+  BatchBucketPushPayload,
   BucketType,
+  BucketUndoRedoAccountSnapshot,
+  BucketUndoRedoAction,
+  BucketUndoRedoTxSnapshot,
   BulkPortalUpdateItem,
   BulkPortalUpdateMeta,
+  CloudSyncStateSource,
   DatePeriod,
   EditTransactionDraft,
   EntryMode,
@@ -138,15 +147,23 @@ import {
 } from './lib/accountMetaVault';
 import {
   loadLocalAccountsCache,
+  loadLocalAccountsCacheMeta,
   loadLocalTransactionsCache,
   mergeAccountsSafely,
   mergeTransactionsSafely,
   overwriteLocalAccountsCache,
+  overwriteLocalTransactionsCache,
   sanitizeShopAccount,
   sanitizeShopTransaction,
   saveLocalAccountsCache,
   saveLocalTransactionsCache,
 } from './lib/accountsCache';
+import {
+  discoverRecoverableMissingAccounts,
+  loadAccountsBackupRing,
+  saveAccountsBackupSnapshot,
+  type RecoverableMissingAccount,
+} from './lib/accountRecovery';
 import { getStoredGeminiApiKey } from './lib/geminiClient';
 import { computeCaItrSummary } from './lib/exportUtils';
 import { ApiKeyModal } from './components/ApiKeyModal';
@@ -200,6 +217,14 @@ import {
   syncBalanceCheckpointsToSupabase,
 } from './lib/balanceHistoryVault';
 import { BalanceHistoryModal } from './components/BalanceHistoryModal';
+import {
+  UndoRedoConfirmModal,
+  type PendingUndoRedoRequest,
+} from './components/UndoRedoConfirmModal';
+import {
+  BatchBucketPushModal,
+  type BatchBucketPushModalRequest,
+} from './components/BatchBucketPushModal';
 
 type WorkspaceTab =
   | 'overview'
@@ -231,7 +256,16 @@ export default function App() {
   const [alerts, setAlerts] = useState<PendingAlert[]>([]);
   const [loading, setLoading] = useState<boolean>(() => loadLocalAccountsCache().length === 0);
   const [bgSyncing, setBgSyncing] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(
+    () => loadLocalAccountsCacheMeta()?.savedAt || null
+  );
+  const [syncSource, setSyncSource] = useState<CloudSyncStateSource>(() =>
+    loadLocalAccountsCache().length > 0 ? 'local_cache' : 'syncing'
+  );
+  const [cloudAccountCount, setCloudAccountCount] = useState<number | null>(
+    () => loadLocalAccountsCacheMeta()?.accountCount ?? null
+  );
+  const [pushingToCloud, setPushingToCloud] = useState(false);
   const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'live' | 'polling'>('connecting');
   const [dbError, setDbError] = useState('');
 
@@ -333,6 +367,13 @@ export default function App() {
   const [balanceHistoryFocusAccount, setBalanceHistoryFocusAccount] =
     useState<ShopAccount | null>(null);
   const [restoringCheckpoint, setRestoringCheckpoint] = useState(false);
+  const [undoStack, setUndoStack] = useState<BucketUndoRedoAction[]>([]);
+  const [redoStack, setRedoStack] = useState<BucketUndoRedoAction[]>([]);
+  const [pendingUndoRedo, setPendingUndoRedo] = useState<PendingUndoRedoRequest | null>(null);
+  const [undoRedoLoading, setUndoRedoLoading] = useState(false);
+  const [batchBucketPushRequest, setBatchBucketPushRequest] =
+    useState<BatchBucketPushModalRequest | null>(null);
+  const [batchBucketPushLoading, setBatchBucketPushLoading] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [targetRegisterTotalInput, setTargetRegisterTotalInput] = useState<string>(() => {
     try {
@@ -364,6 +405,7 @@ export default function App() {
   const migratedLocalKhatabookIdsRef = useRef<Set<string>>(new Set());
   const deletedAccountIdsRef = useRef<Set<string>>(new Set());
   const knownRemoteAccountIdsRef = useRef<Set<string>>(new Set());
+  const pendingLocalAccountIdsRef = useRef<Set<string>>(new Set());
   const deletedTxIdsRef = useRef<Set<number>>(new Set());
   const deletedKhatabookIdsRef = useRef<Set<string>>(new Set());
   const autoPostedAlertIdsRef = useRef<Set<number>>(new Set());
@@ -392,9 +434,9 @@ export default function App() {
 
   useEffect(() => {
     if (accounts.length > 0) {
-      saveLocalAccountsCache(accounts);
+      saveLocalAccountsCache(accounts, syncSource === 'cloud_synced' ? 'cloud' : 'local');
     }
-  }, [accounts]);
+  }, [accounts, syncSource]);
 
   useEffect(() => {
     if (transactions.length > 0) {
@@ -429,6 +471,7 @@ export default function App() {
   ): BalanceHistoryCheckpoint | null => {
     const targetAccs = accountsOverride || accountsRef.current;
     if (!targetAccs || targetAccs.length === 0) return null;
+    saveAccountsBackupSnapshot(targetAccs, source);
     const cp = buildBalanceCheckpoint({
       accounts: targetAccs,
       khatabookEntries: khatabookEntriesRef.current,
@@ -452,6 +495,40 @@ export default function App() {
   const openBalanceHistoryModal = (focusAcc?: ShopAccount | null) => {
     setBalanceHistoryFocusAccount(focusAcc || null);
     setBalanceHistoryModalOpen(true);
+  };
+
+  const pushUndoRedoAction = (
+    action: Omit<BucketUndoRedoAction, 'id' | 'timestamp'>
+  ) => {
+    if (action.accountChanges.length === 0 && action.txIds.length === 0) return;
+    const fullAction: BucketUndoRedoAction = {
+      ...action,
+      id: `act_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      timestamp: new Date().toISOString(),
+    };
+    setUndoStack((prev) => [fullAction, ...prev].slice(0, 25));
+    setRedoStack([]);
+  };
+
+  const deriveBucketsFromChanges = (
+    changes: Array<{ accountId: string; category?: string }>
+  ): BucketType[] => {
+    const set = new Set<BucketType>();
+    for (const c of changes) {
+      const acc = accountsRef.current.find((a) => a.id === c.accountId);
+      const cat = c.category || acc?.category || '';
+      const synthetic: ShopAccount = acc || {
+        id: c.accountId,
+        shop_id: SHOP_ID,
+        name: c.accountId,
+        category: cat,
+        opening: 0,
+        balance: 0,
+      };
+      if (getSpecialKhataKind(synthetic) !== null) continue;
+      set.add(getAccountBucket(synthetic));
+    }
+    return Array.from(set);
   };
 
   const publishBalanceUpdate = (
@@ -603,6 +680,7 @@ export default function App() {
       if (!silent) setDbError('');
       if (manualRefresh) setLoading(true);
       else if (silent) setBgSyncing(true);
+      setSyncSource('syncing');
 
       try {
         const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes, kbModesRes, bhRes] = await Promise.all([
@@ -677,23 +755,37 @@ export default function App() {
         let nextAccounts: ShopAccount[] = accountsRef.current;
         if (accRes.error) {
           errors.push(accRes.error.message);
+          setSyncSource('local_cache');
         } else {
           const rawRemote = Array.isArray(accRes.data) ? accRes.data : [];
+          if (rawRemote.length > 0) {
+            for (const item of rawRemote) {
+              const s = sanitizeShopAccount(item);
+              if (s) {
+                knownRemoteAccountIdsRef.current.add(s.id);
+                pendingLocalAccountIdsRef.current.delete(s.id);
+              }
+            }
+          }
           const cached = loadLocalAccountsCache();
           const baseline = accountsRef.current.length > 0 ? accountsRef.current : cached;
           const mergedAccs = mergeAccountsSafely(rawRemote, baseline, {
             deletedIds: deletedAccountIdsRef.current,
             knownRemoteIds: knownRemoteAccountIdsRef.current,
+            pendingLocalIds: pendingLocalAccountIdsRef.current,
           });
-          if (rawRemote.length > 0) {
-            for (const item of rawRemote) {
-              const s = sanitizeShopAccount(item);
-              if (s) knownRemoteAccountIdsRef.current.add(s.id);
-            }
-          }
           nextAccounts = mergedAccs;
+          accountsRef.current = mergedAccs;
           setAccounts(mergedAccs);
-          saveLocalAccountsCache(mergedAccs);
+          if (rawRemote.length > 0) {
+            overwriteLocalAccountsCache(mergedAccs, 'cloud');
+            saveAccountsBackupSnapshot(mergedAccs, 'cloud-sync');
+            setSyncSource('cloud_synced');
+            setCloudAccountCount(rawRemote.length);
+          } else {
+            saveLocalAccountsCache(mergedAccs, 'local');
+            setSyncSource('local_cache');
+          }
         }
 
         if (txRes.error) {
@@ -705,7 +797,8 @@ export default function App() {
           setTransactions((prev) => {
             const base = prev.length > 0 ? prev : txBaseline;
             const mergedTxs = mergeTransactionsSafely(rawTxs, base, deletedTxIdsRef.current);
-            saveLocalTransactionsCache(mergedTxs);
+            if (rawTxs.length > 0) overwriteLocalTransactionsCache(mergedTxs);
+            else saveLocalTransactionsCache(mergedTxs);
             return mergedTxs;
           });
         }
@@ -842,9 +935,10 @@ export default function App() {
         if (!silent && errors.length === 0) setDbError('');
 
         if (manualRefresh && errors.length === 0) {
-          showToast(`Live Supabase data refreshed! (${nextAccounts.length} accounts)`);
+          showToast(`☁️ Live Cloud Data Synced! (${nextAccounts.length} accounts · Mobile & PC aligned)`);
         }
       } catch (err) {
+        setSyncSource('local_cache');
         if (!silent) {
           setDbError(err instanceof Error ? err.message : 'Failed to connect to Supabase');
         }
@@ -858,6 +952,52 @@ export default function App() {
     const promise = run();
     inFlightFetchRef.current = promise;
     return promise;
+  };
+
+  const handleSyncLatestFromCloud = async () => {
+    deletedAccountIdsRef.current.clear();
+    pendingLocalAccountIdsRef.current.clear();
+    deletedTxIdsRef.current.clear();
+    await fetchAllData(true, false);
+  };
+
+  const handlePushCurrentStateToCloud = async () => {
+    if (pushingToCloud) return;
+    setPushingToCloud(true);
+    setDbError('');
+    try {
+      let kbSynced = 0;
+      for (const item of standaloneKhatabookEntries) {
+        if (!item.supabaseId) {
+          const saved = await upsertKhatabookEntryToSupabase(item);
+          kbSynced++;
+          setStandaloneKhatabookEntries((prev) => {
+            const next = prev.map((e) => (e.id === saved.id ? saved : e));
+            saveLocalKhatabookEntries(next);
+            return next;
+          });
+        }
+      }
+      await Promise.all([
+        syncKhatabookAccountModesToSupabase(khatabookModesRef.current).catch(() => {}),
+        syncAccountMobilesToSupabase(accountMobiles).catch(() => {}),
+        syncScannersToSupabase(scannersRef.current).catch(() => {}),
+      ]);
+      recordBalanceCheckpoint('Manual Cloud Sync Snapshot', 'manual', accountsRef.current, {
+        force: true,
+        syncRemote: true,
+      });
+      await fetchAllData(false, false);
+      showToast(
+        `☁️ Pushed state & synced with Cloud (${accountsRef.current.length} a/c${
+          kbSynced > 0 ? `, ${kbSynced} Khatabook entries` : ''
+        }).`
+      );
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to push state to cloud');
+    } finally {
+      setPushingToCloud(false);
+    }
   };
 
   useEffect(() => {
@@ -1205,6 +1345,48 @@ export default function App() {
     return { latestBucket1Tx: b1, latestBucket2Tx: b2, latestBucket3Tx: b3 };
   }, [reversibleTxs, accMap]);
 
+  const recoverableAccounts = useMemo(
+    () =>
+      discoverRecoverableMissingAccounts({
+        liveAccounts: accounts,
+        transactions,
+        checkpoints: balanceHistory,
+        backupSnapshots: loadAccountsBackupRing(),
+      }),
+    [accounts, balanceHistory, transactions]
+  );
+
+  const latestUndoAny = undoStack[0] || null;
+  const latestBatchUndoAction = useMemo(
+    () => undoStack.find((a) => a.isBatchImport) || null,
+    [undoStack]
+  );
+  const latestRedoAny = redoStack[0] || null;
+  const latestUndoBucket1 = useMemo(
+    () => undoStack.find((a) => a.buckets.includes('bucket1')) || null,
+    [undoStack]
+  );
+  const latestUndoBucket2 = useMemo(
+    () => undoStack.find((a) => a.buckets.includes('bucket2')) || null,
+    [undoStack]
+  );
+  const latestUndoBucket3 = useMemo(
+    () => undoStack.find((a) => a.buckets.includes('bucket3')) || null,
+    [undoStack]
+  );
+  const latestRedoBucket1 = useMemo(
+    () => redoStack.find((a) => a.buckets.includes('bucket1')) || null,
+    [redoStack]
+  );
+  const latestRedoBucket2 = useMemo(
+    () => redoStack.find((a) => a.buckets.includes('bucket2')) || null,
+    [redoStack]
+  );
+  const latestRedoBucket3 = useMemo(
+    () => redoStack.find((a) => a.buckets.includes('bucket3')) || null,
+    [redoStack]
+  );
+
   const periodFlows = useMemo(() => {
     let assetsIn = 0;
     let assetsOut = 0;
@@ -1416,6 +1598,39 @@ export default function App() {
       changes,
       insertedTxId ? [insertedTxId] : undefined
     );
+
+    if (changes.length > 0) {
+      pushUndoRedoAction({
+        label: finalNote || 'Quick Entry',
+        buckets: deriveBucketsFromChanges(changes),
+        accountChanges: changes.map((c) => {
+          const acc = accountsRef.current.find((a) => a.id === c.accountId);
+          return {
+            accountId: c.accountId,
+            accountName: c.accountName,
+            category: acc?.category || 'Cash',
+            opening: acc?.opening ?? 0,
+            existedBefore: true,
+            existedAfter: true,
+            beforeRaw: c.beforeRaw,
+            afterRaw: c.afterRaw,
+          };
+        }),
+        txIds: insertedTxId ? [insertedTxId] : [],
+        txSnapshots: [
+          {
+            from_account_id: insertFrom,
+            to_account_id: insertTo,
+            amount: amt,
+            fee,
+            note: finalNote,
+            staff,
+            source: payload.source,
+            created_at: (insertedTx as ShopTransaction | undefined)?.created_at,
+          },
+        ],
+      });
+    }
 
     if (payload.kycCustomer) {
       const nowIso = new Date().toISOString();
@@ -1768,6 +1983,39 @@ export default function App() {
       [change],
       txData ? [(txData as ShopTransaction).id] : undefined
     );
+    if (Math.abs(change.afterRaw - change.beforeRaw) >= 0.01) {
+      pushUndoRedoAction({
+        label: `${type === 'credit' ? '+ Add' : '− Minus'} (${account.name})`,
+        buckets: deriveBucketsFromChanges([change]),
+        accountChanges: [
+          {
+            accountId: account.id,
+            accountName: account.name,
+            category: account.category,
+            opening: account.opening,
+            existedBefore: true,
+            existedAfter: true,
+            beforeRaw: change.beforeRaw,
+            afterRaw: change.afterRaw,
+          },
+        ],
+        txIds: txData ? [(txData as ShopTransaction).id] : [],
+        txSnapshots: txData
+          ? [
+              {
+                from_account_id: account.id,
+                to_account_id: account.id,
+                amount,
+                fee: 0,
+                note: (txData as ShopTransaction).note,
+                staff,
+                source: (txData as ShopTransaction).source,
+                created_at: (txData as ShopTransaction).created_at,
+              },
+            ]
+          : [],
+      });
+    }
     return change;
   };
 
@@ -1894,6 +2142,37 @@ export default function App() {
         : `Bulk Portal Update (${changes.length} Portals)`;
 
     publishBalanceUpdate(bannerLabel, changes, insertedTxIds);
+    if (changes.length > 0) {
+      pushUndoRedoAction({
+        label: bannerLabel,
+        buckets: deriveBucketsFromChanges(changes),
+        isBatchImport: changes.length > 1,
+        accountChanges: changes.map((c) => {
+          const acc = accountsRef.current.find((a) => a.id === c.accountId);
+          return {
+            accountId: c.accountId,
+            accountName: c.accountName,
+            category: acc?.category || 'Portal',
+            opening: acc?.opening ?? 0,
+            existedBefore: true,
+            existedAfter: true,
+            beforeRaw: c.beforeRaw,
+            afterRaw: c.afterRaw,
+          };
+        }),
+        txIds: insertedTxIds,
+        txSnapshots: txPayloads.map((p) => ({
+          from_account_id: p.from_account_id,
+          to_account_id: p.to_account_id,
+          amount: p.amount,
+          fee: p.fee,
+          note: p.note,
+          staff: p.staff,
+          source: p.source,
+          created_at: p.created_at,
+        })),
+      });
+    }
     return changes;
   };
 
@@ -1984,6 +2263,7 @@ export default function App() {
     if (error) throw new Error(error.message);
     if (data) {
       const created = data as ShopAccount;
+      pendingLocalAccountIdsRef.current.add(created.id);
       setAccounts((prev) => [...prev, created]);
       const cleanedMobile = mobile?.trim() ? normalizeMobileNumber(mobile) : '';
       if (cleanedMobile) {
@@ -2523,6 +2803,11 @@ export default function App() {
       force: true,
     });
 
+    const batchUndoSnapshots = new Map<string, BucketUndoRedoAccountSnapshot>();
+    const allBatchTxIds: number[] = [];
+    const allBatchTxSnapshots: BucketUndoRedoTxSnapshot[] = [];
+    const batchNoticeChanges: BalanceChangeRecord[] = [];
+
     for (let bIdx = 0; bIdx < batches.length; bIdx++) {
       const batch = batches[bIdx];
       const cleanName = batch.partyName.trim() || 'Customer Ledger';
@@ -2578,11 +2863,22 @@ export default function App() {
           throw new Error(createErr?.message || `Failed to create account ${cleanName}`);
         }
         const created = createdAcc as ShopAccount;
+        pendingLocalAccountIdsRef.current.add(created.id);
         liveAccounts.push(created);
         setAccounts((prev) => {
           const next = prev.some((a) => a.id === created.id) ? prev : [...prev, created];
           overwriteLocalAccountsCache(next);
           return next;
+        });
+        batchUndoSnapshots.set(created.id, {
+          accountId: created.id,
+          accountName: created.name,
+          category: created.category,
+          opening: created.opening,
+          existedBefore: false,
+          existedAfter: true,
+          beforeRaw: 0,
+          afterRaw: Number(created.balance || 0),
         });
         targetAccs = [created];
         accountsCreated++;
@@ -2632,7 +2928,6 @@ export default function App() {
                       ? -customAbs
                       : customAbs;
                   totalTxRawDelta += rawDelta;
-                  const dayKey = batch.rows[0]?.date || new Date().toISOString().slice(0, 10);
                   return [
                     {
                       shop_id: SHOP_ID,
@@ -2793,23 +3088,37 @@ export default function App() {
 
         if (balErr) throw new Error(balErr.message);
         if (updatedAcc) {
+          targetAcc.balance = targetRaw;
           setAccounts((prev) =>
             prev.map((a) => (a.id === targetAcc.id ? (updatedAcc as ShopAccount) : a))
           );
           if (getAccountBucket(updatedAcc as ShopAccount) === 'bucket1' && targetRaw < -0.01) {
             learnGreenDebitAccounts([updatedAcc as ShopAccount]);
           }
+          const existingSnap = batchUndoSnapshots.get(targetAcc.id);
+          if (existingSnap) {
+            existingSnap.afterRaw = targetRaw;
+          } else {
+            batchUndoSnapshots.set(targetAcc.id, {
+              accountId: targetAcc.id,
+              accountName: targetAcc.name,
+              category: targetAcc.category,
+              opening: targetAcc.opening,
+              existedBefore: true,
+              existedAfter: true,
+              beforeRaw: startingRaw,
+              afterRaw: targetRaw,
+            });
+          }
           if (Math.abs(targetRaw - startingRaw) >= 0.01) {
-            publishBalanceUpdate(`Batch Import (${targetAcc.name})`, [
-              {
-                accountId: targetAcc.id,
-                accountName: targetAcc.name,
-                beforeRaw: startingRaw,
-                afterRaw: targetRaw,
-                beforeLabel: formatRawBalance(startingRaw),
-                afterLabel: formatRawBalance(targetRaw),
-              },
-            ]);
+            batchNoticeChanges.push({
+              accountId: targetAcc.id,
+              accountName: targetAcc.name,
+              beforeRaw: startingRaw,
+              afterRaw: targetRaw,
+              beforeLabel: formatRawBalance(startingRaw),
+              afterLabel: formatRawBalance(targetRaw),
+            });
           }
         }
 
@@ -2824,6 +3133,20 @@ export default function App() {
           if (insChunk) insertedAll.push(...(insChunk as ShopTransaction[]));
         }
 
+        for (const txRow of insertedAll) {
+          allBatchTxIds.push(txRow.id);
+          allBatchTxSnapshots.push({
+            from_account_id: txRow.from_account_id,
+            to_account_id: txRow.to_account_id,
+            amount: txRow.amount,
+            fee: txRow.fee,
+            note: txRow.note,
+            staff: txRow.staff,
+            source: txRow.source,
+            created_at: txRow.created_at,
+          });
+        }
+
         transactionsSaved += insertedAll.length;
         if (insertedAll.length > 0) {
           setTransactions((prev) => {
@@ -2833,6 +3156,26 @@ export default function App() {
           });
         }
       }
+    }
+
+    const finalSnaps = Array.from(batchUndoSnapshots.values());
+    if (finalSnaps.length > 0 || allBatchTxIds.length > 0) {
+      const batchLabel =
+        batches.length === 1
+          ? `Import: ${batches[0].partyName}`
+          : `Rozamel / Scan Batch (${batches.length} Accounts)`;
+      if (batchNoticeChanges.length > 0) {
+        publishBalanceUpdate(batchLabel, batchNoticeChanges, allBatchTxIds);
+      }
+      pushUndoRedoAction({
+        label: batchLabel,
+        buckets: deriveBucketsFromChanges(finalSnaps),
+        isBatchImport: true,
+        sourceLabel: batches[0]?.sourceLabel || 'Batch Import',
+        accountChanges: finalSnaps,
+        txIds: allBatchTxIds,
+        txSnapshots: allBatchTxSnapshots,
+      });
     }
 
     return { accountsCreated, accountsUpdated, transactionsSaved, targetAccountIds };
@@ -3064,6 +3407,7 @@ export default function App() {
       const dateStr = formatCheckpointDate(checkpoint.dateKey);
       const timeStr = formatCheckpointTime(checkpoint.createdAt);
       const changes: BalanceChangeRecord[] = [];
+      const undoSnapshots: BucketUndoRedoAccountSnapshot[] = [];
       const txPayloads: Array<{
         shop_id: string;
         from_account_id: string;
@@ -3078,7 +3422,71 @@ export default function App() {
       for (const snap of checkpoint.accountBalances) {
         if (!targetSet.has(snap.id)) continue;
         const liveAcc = liveMap.get(snap.id);
-        if (!liveAcc) continue;
+
+        if (!liveAcc) {
+          // Re-create missing account safely in Supabase without touching Khatabook
+          const targetRaw = Number(snap.balance || 0);
+          const { data: recreated, error: recErr } = await supabase
+            .from('shop_accounts')
+            .insert({
+              id: snap.id,
+              shop_id: SHOP_ID,
+              name: snap.name,
+              category: snap.category || 'Udhari',
+              opening: targetRaw,
+              balance: targetRaw,
+            })
+            .select()
+            .single();
+          if (recErr) throw new Error(recErr.message);
+          const accObj: ShopAccount = (recreated as ShopAccount) || {
+            id: snap.id,
+            shop_id: SHOP_ID,
+            name: snap.name,
+            category: snap.category || 'Udhari',
+            opening: targetRaw,
+            balance: targetRaw,
+          };
+          deletedAccountIdsRef.current.delete(accObj.id);
+          knownRemoteAccountIdsRef.current.add(accObj.id);
+          pendingLocalAccountIdsRef.current.add(accObj.id);
+          setAccounts((prev) => {
+            const next = prev.some((a) => a.id === accObj.id) ? prev : [...prev, accObj];
+            overwriteLocalAccountsCache(next);
+            return next;
+          });
+          const change: BalanceChangeRecord = {
+            accountId: accObj.id,
+            accountName: accObj.name,
+            beforeRaw: 0,
+            afterRaw: targetRaw,
+            beforeLabel: 'Missing',
+            afterLabel: formatRawBalance(targetRaw),
+          };
+          changes.push(change);
+          undoSnapshots.push({
+            accountId: accObj.id,
+            accountName: accObj.name,
+            category: accObj.category,
+            opening: accObj.opening,
+            existedBefore: false,
+            existedAfter: true,
+            beforeRaw: 0,
+            afterRaw: targetRaw,
+          });
+          txPayloads.push({
+            shop_id: SHOP_ID,
+            from_account_id: accObj.id,
+            to_account_id: accObj.id,
+            amount: Math.abs(Math.round(targetRaw)),
+            fee: 0,
+            note: `[Recover Missing Account → ${dateStr} ${timeStr}] ${accObj.name} restored (${formatRawBalance(targetRaw)})`,
+            staff,
+            source: targetRaw < 0 ? 'Direct Debit (Account Recover)' : 'Direct Add (Account Recover)',
+          });
+          continue;
+        }
+
         const beforeRaw = Number(liveAcc.balance || 0);
         const targetRaw = Number(snap.balance || 0);
         const rawDelta = targetRaw - beforeRaw;
@@ -3086,6 +3494,16 @@ export default function App() {
 
         const change = await applyAccountDelta(liveAcc.id, rawDelta);
         changes.push(change);
+        undoSnapshots.push({
+          accountId: liveAcc.id,
+          accountName: liveAcc.name,
+          category: liveAcc.category,
+          opening: liveAcc.opening,
+          existedBefore: true,
+          existedAfter: true,
+          beforeRaw,
+          afterRaw: targetRaw,
+        });
 
         txPayloads.push({
           shop_id: SHOP_ID,
@@ -3108,6 +3526,7 @@ export default function App() {
       }
 
       let restoredTxIds: number[] = [];
+      let restoredTxSnaps: BucketUndoRedoTxSnapshot[] = [];
       if (txPayloads.length > 0) {
         const { data: insertedTxs, error: txErr } = await supabase
           .from('shop_transactions')
@@ -3116,6 +3535,16 @@ export default function App() {
         if (txErr) throw new Error(txErr.message);
         if (insertedTxs && insertedTxs.length > 0) {
           restoredTxIds = (insertedTxs as ShopTransaction[]).map((t) => t.id);
+          restoredTxSnaps = (insertedTxs as ShopTransaction[]).map((t) => ({
+            from_account_id: t.from_account_id,
+            to_account_id: t.to_account_id,
+            amount: t.amount,
+            fee: t.fee,
+            note: t.note,
+            staff: t.staff,
+            source: t.source,
+            created_at: t.created_at,
+          }));
           setTransactions((prev) => {
             const existingIds = new Set(prev.map((t) => t.id));
             const fresh = (insertedTxs as ShopTransaction[])
@@ -3131,9 +3560,531 @@ export default function App() {
         changes,
         restoredTxIds
       );
+      pushUndoRedoAction({
+        label: `Restored to ${dateStr} · ${timeStr}`,
+        buckets: deriveBucketsFromChanges(undoSnapshots),
+        accountChanges: undoSnapshots,
+        txIds: restoredTxIds,
+        txSnapshots: restoredTxSnaps,
+      });
       setBalanceHistoryModalOpen(false);
     } finally {
       setRestoringCheckpoint(false);
+    }
+  };
+
+  const handleRecoverMissingAccounts = async (items: RecoverableMissingAccount[]) => {
+    if (items.length === 0) return;
+    setRestoringCheckpoint(true);
+    try {
+      recordBalanceCheckpoint('Before Missing Account Recovery', 'restore', accountsRef.current, {
+        force: true,
+      });
+      const changes: BalanceChangeRecord[] = [];
+      const undoSnapshots: BucketUndoRedoAccountSnapshot[] = [];
+      for (const item of items) {
+        const recoveredBal = Number(item.suggestedBalance || 0);
+        const { data: created, error } = await supabase
+          .from('shop_accounts')
+          .insert({
+            id: item.id,
+            shop_id: SHOP_ID,
+            name: item.name,
+            category: item.category,
+            opening: recoveredBal,
+            balance: recoveredBal,
+          })
+          .select()
+          .single();
+        if (error) throw new Error(error.message);
+        const accObj = (created as ShopAccount) || {
+          id: item.id,
+          shop_id: SHOP_ID,
+          name: item.name,
+          category: item.category,
+          opening: recoveredBal,
+          balance: recoveredBal,
+        };
+        deletedAccountIdsRef.current.delete(accObj.id);
+        knownRemoteAccountIdsRef.current.add(accObj.id);
+        pendingLocalAccountIdsRef.current.add(accObj.id);
+        setAccounts((prev) => {
+          const next = prev.some((a) => a.id === accObj.id) ? prev : [...prev, accObj];
+          overwriteLocalAccountsCache(next);
+          return next;
+        });
+        changes.push({
+          accountId: accObj.id,
+          accountName: accObj.name,
+          beforeRaw: 0,
+          afterRaw: recoveredBal,
+          beforeLabel: 'Missing',
+          afterLabel: formatRawBalance(recoveredBal),
+        });
+        undoSnapshots.push({
+          accountId: accObj.id,
+          accountName: accObj.name,
+          category: accObj.category,
+          opening: accObj.opening,
+          existedBefore: false,
+          existedAfter: true,
+          beforeRaw: 0,
+          afterRaw: recoveredBal,
+        });
+      }
+      if (changes.length > 0) {
+        publishBalanceUpdate(`Recovered ${changes.length} Missing Account(s)`, changes);
+        pushUndoRedoAction({
+          label: `Recovered ${changes.length} Missing Account(s)`,
+          buckets: deriveBucketsFromChanges(undoSnapshots),
+          accountChanges: undoSnapshots,
+          txIds: [],
+          txSnapshots: [],
+        });
+      }
+    } finally {
+      setRestoringCheckpoint(false);
+    }
+  };
+
+  const executePendingUndoRedo = async () => {
+    if (!pendingUndoRedo) return;
+    setUndoRedoLoading(true);
+    setDbError('');
+    const { direction, action } = pendingUndoRedo;
+    const isUndo = direction === 'undo';
+
+    try {
+      recordBalanceCheckpoint(
+        `Before ${isUndo ? 'Undo' : 'Redo'}: ${action.label}`,
+        'undo',
+        accountsRef.current,
+        { force: true }
+      );
+
+      const liveChanges: BalanceChangeRecord[] = [];
+      for (const ch of action.accountChanges) {
+        if (isUndo) {
+          if (!ch.existedBefore && ch.existedAfter) {
+            const { error } = await supabase
+              .from('shop_accounts')
+              .delete()
+              .eq('id', ch.accountId)
+              .eq('shop_id', SHOP_ID);
+            if (error) throw new Error(error.message);
+            deletedAccountIdsRef.current.add(ch.accountId);
+            pendingLocalAccountIdsRef.current.delete(ch.accountId);
+            setAccounts((prev) => {
+              const next = prev.filter((a) => a.id !== ch.accountId);
+              overwriteLocalAccountsCache(next);
+              return next;
+            });
+            liveChanges.push({
+              accountId: ch.accountId,
+              accountName: ch.accountName,
+              beforeRaw: ch.afterRaw,
+              afterRaw: 0,
+              beforeLabel: formatRawBalance(ch.afterRaw),
+              afterLabel: 'Removed',
+            });
+          } else if (ch.existedBefore && !ch.existedAfter) {
+            const { data, error } = await supabase
+              .from('shop_accounts')
+              .insert({
+                id: ch.accountId,
+                shop_id: SHOP_ID,
+                name: ch.accountName,
+                category: ch.category,
+                opening: ch.opening,
+                balance: ch.beforeRaw,
+              })
+              .select()
+              .single();
+            if (error) throw new Error(error.message);
+            deletedAccountIdsRef.current.delete(ch.accountId);
+            if (data) {
+              const restored = data as ShopAccount;
+              setAccounts((prev) => {
+                const next = prev.some((a) => a.id === restored.id) ? prev : [...prev, restored];
+                overwriteLocalAccountsCache(next);
+                return next;
+              });
+            }
+            liveChanges.push({
+              accountId: ch.accountId,
+              accountName: ch.accountName,
+              beforeRaw: 0,
+              afterRaw: ch.beforeRaw,
+              beforeLabel: 'Removed',
+              afterLabel: formatRawBalance(ch.beforeRaw),
+            });
+          } else {
+            const { data, error } = await supabase
+              .from('shop_accounts')
+              .update({ balance: ch.beforeRaw })
+              .eq('id', ch.accountId)
+              .eq('shop_id', SHOP_ID)
+              .select()
+              .single();
+            if (error) throw new Error(error.message);
+            if (data) {
+              setAccounts((prev) =>
+                prev.map((a) => (a.id === ch.accountId ? (data as ShopAccount) : a))
+              );
+            }
+            liveChanges.push({
+              accountId: ch.accountId,
+              accountName: ch.accountName,
+              beforeRaw: ch.afterRaw,
+              afterRaw: ch.beforeRaw,
+              beforeLabel: formatRawBalance(ch.afterRaw),
+              afterLabel: formatRawBalance(ch.beforeRaw),
+            });
+          }
+        } else {
+          // REDO
+          if (!ch.existedBefore && ch.existedAfter) {
+            const { data, error } = await supabase
+              .from('shop_accounts')
+              .insert({
+                id: ch.accountId,
+                shop_id: SHOP_ID,
+                name: ch.accountName,
+                category: ch.category,
+                opening: ch.opening,
+                balance: ch.afterRaw,
+              })
+              .select()
+              .single();
+            if (error) throw new Error(error.message);
+            deletedAccountIdsRef.current.delete(ch.accountId);
+            pendingLocalAccountIdsRef.current.add(ch.accountId);
+            if (data) {
+              const recreated = data as ShopAccount;
+              setAccounts((prev) => {
+                const next = prev.some((a) => a.id === recreated.id) ? prev : [...prev, recreated];
+                overwriteLocalAccountsCache(next);
+                return next;
+              });
+            }
+            liveChanges.push({
+              accountId: ch.accountId,
+              accountName: ch.accountName,
+              beforeRaw: 0,
+              afterRaw: ch.afterRaw,
+              beforeLabel: 'Removed',
+              afterLabel: formatRawBalance(ch.afterRaw),
+            });
+          } else if (ch.existedBefore && !ch.existedAfter) {
+            const { error } = await supabase
+              .from('shop_accounts')
+              .delete()
+              .eq('id', ch.accountId)
+              .eq('shop_id', SHOP_ID);
+            if (error) throw new Error(error.message);
+            deletedAccountIdsRef.current.add(ch.accountId);
+            setAccounts((prev) => {
+              const next = prev.filter((a) => a.id !== ch.accountId);
+              overwriteLocalAccountsCache(next);
+              return next;
+            });
+            liveChanges.push({
+              accountId: ch.accountId,
+              accountName: ch.accountName,
+              beforeRaw: ch.beforeRaw,
+              afterRaw: 0,
+              beforeLabel: formatRawBalance(ch.beforeRaw),
+              afterLabel: 'Removed',
+            });
+          } else {
+            const { data, error } = await supabase
+              .from('shop_accounts')
+              .update({ balance: ch.afterRaw })
+              .eq('id', ch.accountId)
+              .eq('shop_id', SHOP_ID)
+              .select()
+              .single();
+            if (error) throw new Error(error.message);
+            if (data) {
+              setAccounts((prev) =>
+                prev.map((a) => (a.id === ch.accountId ? (data as ShopAccount) : a))
+              );
+            }
+            liveChanges.push({
+              accountId: ch.accountId,
+              accountName: ch.accountName,
+              beforeRaw: ch.beforeRaw,
+              afterRaw: ch.afterRaw,
+              beforeLabel: formatRawBalance(ch.beforeRaw),
+              afterLabel: formatRawBalance(ch.afterRaw),
+            });
+          }
+        }
+      }
+
+      let nextAction = action;
+      if (isUndo) {
+        if (action.txIds.length > 0) {
+          for (let i = 0; i < action.txIds.length; i += 100) {
+            const chunk = action.txIds.slice(i, i + 100);
+            const { error } = await supabase
+              .from('shop_transactions')
+              .delete()
+              .in('id', chunk)
+              .eq('shop_id', SHOP_ID);
+            if (error) throw new Error(error.message);
+            for (const id of chunk) deletedTxIdsRef.current.add(id);
+          }
+          const idSet = new Set(action.txIds);
+          setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
+        }
+        setUndoStack((prev) => prev.filter((a) => a.id !== action.id));
+        setRedoStack((prev) => [action, ...prev].slice(0, 25));
+      } else {
+        const newTxIds: number[] = [];
+        if (action.txSnapshots.length > 0) {
+          const payloads = action.txSnapshots.map((s) => ({
+            shop_id: SHOP_ID,
+            from_account_id: s.from_account_id,
+            to_account_id: s.to_account_id,
+            amount: s.amount,
+            fee: s.fee,
+            note: s.note,
+            staff: s.staff,
+            source: s.source,
+            created_at: s.created_at || new Date().toISOString(),
+          }));
+          const insertedAll: ShopTransaction[] = [];
+          for (let i = 0; i < payloads.length; i += 100) {
+            const chunk = payloads.slice(i, i + 100);
+            const { data: insChunk, error } = await supabase
+              .from('shop_transactions')
+              .insert(chunk)
+              .select();
+            if (error) throw new Error(error.message);
+            if (insChunk) insertedAll.push(...(insChunk as ShopTransaction[]));
+          }
+          for (const t of insertedAll) newTxIds.push(t.id);
+          if (insertedAll.length > 0) {
+            setTransactions((prev) => {
+              const existingIds = new Set(prev.map((t) => t.id));
+              const fresh = insertedAll.filter((t) => !existingIds.has(t.id)).reverse();
+              return [...fresh, ...prev];
+            });
+          }
+        }
+        nextAction = { ...action, txIds: newTxIds };
+        setRedoStack((prev) => prev.filter((a) => a.id !== action.id));
+        setUndoStack((prev) => [nextAction, ...prev].slice(0, 25));
+      }
+
+      if (liveChanges.length > 0) {
+        publishBalanceUpdate(
+          `${isUndo ? 'Undo' : 'Redo'}: ${action.label}`,
+          liveChanges,
+          isUndo ? undefined : nextAction.txIds
+        );
+      } else {
+        showToast(`${isUndo ? '↩️ Undid' : '↪️ Redid'} "${action.label}" cleanly.`);
+      }
+      setPendingUndoRedo(null);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : `${direction} failed`);
+    } finally {
+      setUndoRedoLoading(false);
+    }
+  };
+
+  const handleConfirmBatchBucketPush = async (payload: BatchBucketPushPayload) => {
+    if (!payload.items.length) return;
+    setBatchBucketPushLoading(true);
+    setDbError('');
+    try {
+      recordBalanceCheckpoint(
+        `Before Batch Push → ${payload.targetBucket}`,
+        payload.sourceOrigin === 'khatabook' ? 'khatabook' : 'scanner',
+        accountsRef.current,
+        { force: true }
+      );
+
+      let targetAccount: ShopAccount | null =
+        payload.targetAccountId && payload.targetAccountId !== '__create_new__'
+          ? accounts.find((a) => a.id === payload.targetAccountId) || null
+          : null;
+      let existedBefore = Boolean(targetAccount);
+
+      if (!targetAccount) {
+        const cleanName = (
+          payload.createNewAccountName ||
+          payload.items[0]?.partyName ||
+          'Batch Account'
+        ).trim();
+        const baseCat =
+          payload.targetBucket === 'bucket1'
+            ? 'Cash'
+            : payload.targetBucket === 'bucket3'
+            ? 'Loan'
+            : 'Udhari';
+        const suffixedCategory = withBucketSuffix(baseCat, payload.targetBucket);
+        const id = `acc_${Date.now()}`;
+        const { data: created, error: createErr } = await supabase
+          .from('shop_accounts')
+          .insert({
+            id,
+            shop_id: SHOP_ID,
+            name: cleanName,
+            category: suffixedCategory,
+            opening: 0,
+            balance: 0,
+          })
+          .select()
+          .single();
+        if (createErr || !created) {
+          throw new Error(createErr?.message || 'Failed to create target account');
+        }
+        targetAccount = created as ShopAccount;
+        existedBefore = false;
+        pendingLocalAccountIdsRef.current.add(targetAccount.id);
+        setAccounts((prev) => {
+          const next = prev.some((a) => a.id === targetAccount!.id)
+            ? prev
+            : [...prev, targetAccount!];
+          overwriteLocalAccountsCache(next);
+          return next;
+        });
+      }
+
+      const startingRaw = Number(targetAccount.balance || 0);
+      let totalRawDelta = 0;
+      const txPayloads = payload.items
+        .filter((item) => Number(item.amount || 0) > 0)
+        .map((item, idx) => {
+          const amt = Math.abs(Math.round(Number(item.amount || 0)));
+          const rawDelta = item.direction === 'mila' ? amt : -amt;
+          totalRawDelta += rawDelta;
+          const ts = new Date(`${item.date || new Date().toISOString().slice(0, 10)}T12:00:00`);
+          ts.setSeconds(ts.getSeconds() + idx);
+          return {
+            shop_id: SHOP_ID,
+            from_account_id: targetAccount!.id,
+            to_account_id: targetAccount!.id,
+            amount: amt,
+            fee: 0,
+            note: `[Batch Push → ${
+              payload.targetBucket === 'bucket1'
+                ? 'Assets'
+                : payload.targetBucket === 'bucket3'
+                ? 'Loan/Dena'
+                : 'Udhari'
+            }] ${item.partyName}: ${item.note || ''}`.trim(),
+            staff,
+            source:
+              rawDelta < 0
+                ? `Direct Debit (Batch Push ${payload.sourceOrigin})`
+                : `Direct Add (Batch Push ${payload.sourceOrigin})`,
+            created_at: Number.isNaN(ts.getTime()) ? new Date().toISOString() : ts.toISOString(),
+          };
+        });
+
+      const change = await applyAccountDelta(targetAccount.id, totalRawDelta);
+      const insertedAll: ShopTransaction[] = [];
+      for (let i = 0; i < txPayloads.length; i += 100) {
+        const chunk = txPayloads.slice(i, i + 100);
+        const { data: insChunk, error: insErr } = await supabase
+          .from('shop_transactions')
+          .insert(chunk)
+          .select();
+        if (insErr) throw new Error(insErr.message);
+        if (insChunk) insertedAll.push(...(insChunk as ShopTransaction[]));
+      }
+
+      if (insertedAll.length > 0) {
+        setTransactions((prev) => {
+          const existingIds = new Set(prev.map((t) => t.id));
+          const fresh = insertedAll.filter((t) => !existingIds.has(t.id)).reverse();
+          return [...fresh, ...prev];
+        });
+      }
+
+      // Mark pushedToMain on Khatabook entries when pushed from Khatabook tab
+      const kbIds = new Set(
+        payload.items.map((i) => i.khatabookEntryId).filter((x): x is string => Boolean(x))
+      );
+      if (kbIds.size > 0) {
+        const optionName: MainHisabPushOption =
+          payload.targetBucket === 'bucket1'
+            ? 'assets'
+            : payload.targetBucket === 'bucket3'
+            ? 'loan'
+            : 'udhari';
+        const nowIso = new Date().toISOString();
+        const updatedKbItems: StandaloneKhatabookEntry[] = [];
+        setStandaloneKhatabookEntries((prev) => {
+          const next = prev.map((e) => {
+            if (!kbIds.has(e.id)) return e;
+            const upd: StandaloneKhatabookEntry = {
+              ...e,
+              pushedToMain: {
+                option: optionName,
+                targetAccountId: targetAccount!.id,
+                targetAccountName: targetAccount!.name,
+                pushedAt: nowIso,
+                txId: insertedAll[0]?.id,
+              },
+            };
+            updatedKbItems.push(upd);
+            return upd;
+          });
+          saveLocalKhatabookEntries(next);
+          return next;
+        });
+        for (const kbItem of updatedKbItems) {
+          upsertKhatabookEntryToSupabase(kbItem).catch(() => {});
+        }
+      }
+
+      const insertedIds = insertedAll.map((t) => t.id);
+      const bucketName =
+        payload.targetBucket === 'bucket1'
+          ? 'Assets'
+          : payload.targetBucket === 'bucket3'
+          ? 'Loan / Dena'
+          : 'Udhari';
+      const label = `Push ${payload.items.length} → ${bucketName} (${targetAccount.name})`;
+      publishBalanceUpdate(label, [change], insertedIds);
+      pushUndoRedoAction({
+        label,
+        buckets: [payload.targetBucket],
+        isBatchImport: payload.items.length > 1,
+        accountChanges: [
+          {
+            accountId: targetAccount.id,
+            accountName: targetAccount.name,
+            category: targetAccount.category,
+            opening: targetAccount.opening,
+            existedBefore,
+            existedAfter: true,
+            beforeRaw: existedBefore ? startingRaw : 0,
+            afterRaw: change.afterRaw,
+          },
+        ],
+        txIds: insertedIds,
+        txSnapshots: insertedAll.map((t) => ({
+          from_account_id: t.from_account_id,
+          to_account_id: t.to_account_id,
+          amount: t.amount,
+          fee: t.fee,
+          note: t.note,
+          staff: t.staff,
+          source: t.source,
+          created_at: t.created_at,
+        })),
+      });
+      setBatchBucketPushRequest(null);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Batch push failed');
+    } finally {
+      setBatchBucketPushLoading(false);
     }
   };
 
@@ -3580,6 +4531,39 @@ export default function App() {
         [change],
         txData ? [(txData as ShopTransaction).id] : undefined
       );
+      if (Math.abs(change.afterRaw - change.beforeRaw) >= 0.01) {
+        pushUndoRedoAction({
+          label: `Main Hisab Push (${targetAccount.name})`,
+          buckets: deriveBucketsFromChanges([change]),
+          accountChanges: [
+            {
+              accountId: targetAccount.id,
+              accountName: targetAccount.name,
+              category: targetAccount.category,
+              opening: targetAccount.opening,
+              existedBefore: true,
+              existedAfter: true,
+              beforeRaw: change.beforeRaw,
+              afterRaw: change.afterRaw,
+            },
+          ],
+          txIds: txData ? [(txData as ShopTransaction).id] : [],
+          txSnapshots: txData
+            ? [
+                {
+                  from_account_id: targetAccount.id,
+                  to_account_id: targetAccount.id,
+                  amount: (txData as ShopTransaction).amount,
+                  fee: 0,
+                  note: (txData as ShopTransaction).note,
+                  staff: (txData as ShopTransaction).staff,
+                  source: (txData as ShopTransaction).source,
+                  created_at: (txData as ShopTransaction).created_at,
+                },
+              ]
+            : [],
+        });
+      }
       setPushModalRequest(null);
     } catch (err) {
       setDbError(err instanceof Error ? err.message : 'Failed to push entry to Main Hisab');
@@ -4356,27 +5340,27 @@ Period: ${dateRange.label} | Staff: ${staff}
 
             <div
               className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-                realtimeStatus === 'live'
+                syncSource === 'local_cache' || dbError
+                  ? 'border-amber-300 bg-amber-50 text-amber-900'
+                  : realtimeStatus === 'live' && syncSource === 'cloud_synced'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-blue-200 bg-blue-50 text-blue-800'
               }`}
-              title="Real-time cross-device sync (Mobile & PC)"
+              title={`Cross-device sync status (Mobile & PC · DHANLAXMI-SHOP)${
+                lastSyncedAt ? ` · Last synced ${new Date(lastSyncedAt).toLocaleString('en-IN')}` : ''
+              }`}
             >
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  bgSyncing
-                    ? 'bg-blue-600 animate-ping'
-                    : realtimeStatus === 'live'
-                    ? 'bg-emerald-600'
-                    : 'bg-amber-500 animate-pulse'
-                }`}
-              />
+              {syncSource === 'local_cache' || dbError ? (
+                <CloudOff className="h-3.5 w-3.5 text-amber-700" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5 text-emerald-700" />
+              )}
               <span>
-                {bgSyncing
-                  ? 'Syncing...'
-                  : realtimeStatus === 'live'
-                  ? 'Live Sync'
-                  : 'Auto Poll'}
+                {bgSyncing || syncSource === 'syncing'
+                  ? 'Syncing Cloud...'
+                  : syncSource === 'local_cache'
+                  ? `Local Cache (${accounts.length} a/c)`
+                  : `Cloud Synced (${cloudAccountCount ?? accounts.length} a/c)`}
               </span>
               {lastSyncedAt && (
                 <span className="font-mono text-[10px] opacity-80">
@@ -4391,11 +5375,24 @@ Period: ${dateRange.label} | Staff: ${staff}
 
             <button
               type="button"
-              onClick={() => fetchAllData(true)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              onClick={handleSyncLatestFromCloud}
+              disabled={loading || bgSyncing}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+              title="Pull latest authoritative accounts & ledger from Supabase Cloud (align Mobile & PC)"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading || bgSyncing ? 'animate-spin' : ''}`} />
-              Refresh
+              Sync Cloud
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePushCurrentStateToCloud}
+              disabled={pushingToCloud}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+              title="Push local entries/modes/snapshot to Supabase Cloud"
+            >
+              <CloudUpload className={`h-3.5 w-3.5 ${pushingToCloud ? 'animate-pulse' : ''}`} />
+              {pushingToCloud ? 'Pushing...' : 'Push to Cloud'}
             </button>
 
             <button
@@ -4497,10 +5494,61 @@ Period: ${dateRange.label} | Staff: ${staff}
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold text-slate-600">
               {periodTransactions.length} entries {dateRange.label}
             </span>
+            {latestBatchUndoAction && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPendingUndoRedo({
+                    direction: 'undo',
+                    action: latestBatchUndoAction,
+                    scopeLabel: 'Full Import Batch',
+                  })
+                }
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100 whitespace-nowrap shrink-0"
+                title={`Undo entire batch: ${latestBatchUndoAction.label}`}
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                Undo Entire Batch
+              </button>
+            )}
+            {latestUndoAny && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPendingUndoRedo({
+                    direction: 'undo',
+                    action: latestUndoAny,
+                    scopeLabel: 'Last Action',
+                  })
+                }
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
+                title={`Undo: ${latestUndoAny.label}`}
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                Undo ({undoStack.length})
+              </button>
+            )}
+            {latestRedoAny && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPendingUndoRedo({
+                    direction: 'redo',
+                    action: latestRedoAny,
+                    scopeLabel: 'Redo Last Undone',
+                  })
+                }
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0"
+                title={`Redo: ${latestRedoAny.label}`}
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+                Redo ({redoStack.length})
+              </button>
+            )}
             <button
               type="button"
               onClick={() => openBalanceHistoryModal(null)}
@@ -4508,7 +5556,7 @@ Period: ${dateRange.label} | Staff: ${staff}
               title="Date-wise & time-wise balance history aur earlier balance restore"
             >
               <History className="h-3.5 w-3.5" />
-              Balance History
+              Balance History{recoverableAccounts.length > 0 ? ` (${recoverableAccounts.length} Recover)` : ''}
             </button>
             <button
               type="button"
@@ -4627,20 +5675,58 @@ Period: ${dateRange.label} | Staff: ${staff}
                 )}
               </div>
             </div>
-            {latestBucket1Tx && (
-              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-blue-100 pt-2">
-                <span className="text-[10px] text-slate-500 truncate">
-                  Last: {formatINR(latestBucket1Tx.amount)} ({accMap[latestBucket1Tx.to_account_id]?.name || accMap[latestBucket1Tx.from_account_id]?.name || 'Asset'})
+            {(latestUndoBucket1 || latestRedoBucket1 || latestBucket1Tx) && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-blue-100 pt-2">
+                <span className="text-[10px] text-slate-500 truncate max-w-[110px]">
+                  {latestUndoBucket1
+                    ? latestUndoBucket1.label
+                    : latestBucket1Tx
+                    ? `Last: ${formatINR(latestBucket1Tx.amount)}`
+                    : 'Assets Redo Ready'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => requestTxAction('undo', [latestBucket1Tx])}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                  title="Revert last Asset update"
-                >
-                  <Undo2 className="h-3 w-3" />
-                  Undo Last
-                </button>
+                <div className="flex items-center gap-1">
+                  {latestUndoBucket1 ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingUndoRedo({
+                          direction: 'undo',
+                          action: latestUndoBucket1,
+                          scopeLabel: '🔵 Assets',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      Undo
+                    </button>
+                  ) : latestBucket1Tx ? (
+                    <button
+                      type="button"
+                      onClick={() => requestTxAction('undo', [latestBucket1Tx])}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      Undo
+                    </button>
+                  ) : null}
+                  {latestRedoBucket1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingUndoRedo({
+                          direction: 'redo',
+                          action: latestRedoBucket1,
+                          scopeLabel: '🔵 Assets',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
+                    >
+                      <Redo2 className="h-3 w-3" />
+                      Redo
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -4673,24 +5759,58 @@ Period: ${dateRange.label} | Staff: ${staff}
                 {totals.b2Count} a/c · Customer Len-Den (Red)
               </p>
             </div>
-            <div className="mt-2 flex items-center justify-between gap-2 pt-1.5">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 pt-1.5">
               <span className="text-[11px] font-semibold text-rose-700">
-                Click to view Udhari →
+                View Udhari →
               </span>
-              {latestBucket2Tx && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    requestTxAction('undo', [latestBucket2Tx]);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                  title="Undo last Udhari update"
-                >
-                  <Undo2 className="h-3 w-3" />
-                  Undo Last
-                </button>
-              )}
+              <div className="flex items-center gap-1">
+                {latestUndoBucket2 ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPendingUndoRedo({
+                        direction: 'undo',
+                        action: latestUndoBucket2,
+                        scopeLabel: '🔴 Udhari',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    Undo
+                  </button>
+                ) : latestBucket2Tx ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      requestTxAction('undo', [latestBucket2Tx]);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    Undo
+                  </button>
+                ) : null}
+                {latestRedoBucket2 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPendingUndoRedo({
+                        direction: 'redo',
+                        action: latestRedoBucket2,
+                        scopeLabel: '🔴 Udhari',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
+                  >
+                    <Redo2 className="h-3 w-3" />
+                    Redo
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -4720,24 +5840,58 @@ Period: ${dateRange.label} | Staff: ${staff}
                 {totals.b3Count} a/c · Cards {formatINR(totals.cardsTotal)} · Loans {formatINR(totals.loansTotal)}
               </p>
             </div>
-            <div className="mt-2 flex items-center justify-between gap-2 pt-1.5">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 pt-1.5">
               <span className="text-[11px] font-semibold text-emerald-700">
-                Click to view Loans / Dena →
+                View Loans →
               </span>
-              {latestBucket3Tx && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    requestTxAction('undo', [latestBucket3Tx]);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                  title="Undo last Finance/Loan update"
-                >
-                  <Undo2 className="h-3 w-3" />
-                  Undo Last
-                </button>
-              )}
+              <div className="flex items-center gap-1">
+                {latestUndoBucket3 ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPendingUndoRedo({
+                        direction: 'undo',
+                        action: latestUndoBucket3,
+                        scopeLabel: '🟢 Loan / Dena',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    Undo
+                  </button>
+                ) : latestBucket3Tx ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      requestTxAction('undo', [latestBucket3Tx]);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    Undo
+                  </button>
+                ) : null}
+                {latestRedoBucket3 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPendingUndoRedo({
+                        direction: 'redo',
+                        action: latestRedoBucket3,
+                        scopeLabel: '🟢 Loan / Dena',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
+                  >
+                    <Redo2 className="h-3 w-3" />
+                    Redo
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -4755,19 +5909,58 @@ Period: ${dateRange.label} | Staff: ${staff}
                 Assets + Udhari ({formatINR(totals.bucket2Udhari)}) − Dena
               </p>
             </div>
-            {overallLatestReversibleTx && (
-              <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
-                <span className="text-[10px] text-slate-400 truncate">
-                  Last #{overallLatestReversibleTx.id} · {formatINR(overallLatestReversibleTx.amount)}
+            {(latestUndoAny || latestRedoAny || overallLatestReversibleTx) && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2">
+                <span className="text-[10px] text-slate-400 truncate max-w-[100px]">
+                  {latestUndoAny
+                    ? latestUndoAny.label
+                    : overallLatestReversibleTx
+                    ? `#${overallLatestReversibleTx.id} · ${formatINR(overallLatestReversibleTx.amount)}`
+                    : 'Redo Ready'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => requestTxAction('undo', [overallLatestReversibleTx])}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                >
-                  <Undo2 className="h-3 w-3" />
-                  Undo Last
-                </button>
+                <div className="flex items-center gap-1">
+                  {latestUndoAny ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingUndoRedo({
+                          direction: 'undo',
+                          action: latestUndoAny,
+                          scopeLabel: latestUndoAny.isBatchImport ? 'Full Batch' : 'Last Action',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      Undo
+                    </button>
+                  ) : overallLatestReversibleTx ? (
+                    <button
+                      type="button"
+                      onClick={() => requestTxAction('undo', [overallLatestReversibleTx])}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      Undo
+                    </button>
+                  ) : null}
+                  {latestRedoAny && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingUndoRedo({
+                          direction: 'redo',
+                          action: latestRedoAny,
+                          scopeLabel: 'Redo Last',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
+                    >
+                      <Redo2 className="h-3 w-3" />
+                      Redo
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -5222,6 +6415,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             onDeleteEntriesBatch={handleDeleteStandaloneKhatabookEntriesBatch}
             onMergePartiesToSingleTarget={handleMergeKhatabookVaultPartiesToSingleTarget}
             onRequestMainPush={setPushModalRequest}
+            onRequestBatchPush={setBatchBucketPushRequest}
             onOpenKhatabookImporter={() =>
               navigateToTab('scanner', { scannerMode: 'khatabook' })
             }
@@ -5258,6 +6452,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             accounts={accounts}
             periodLabel={dateRange.label}
             onRequestTxAction={requestTxAction}
+            onRequestBatchPush={setBatchBucketPushRequest}
             onEditTx={setEditingTx}
             onOpenPassbook={setPassbookAccount}
             onOpenSwipeConvert={setSwipeConvertRequest}
@@ -5315,6 +6510,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                 navigateToTab('accounts', { accountsSub: 'buckets' });
               }}
               onRequestPostSectionUpdate={setPostSectionRequest}
+              onRequestBatchPush={setBatchBucketPushRequest}
             />
           </div>
         )}
@@ -5507,6 +6703,8 @@ Period: ${dateRange.label} | Staff: ${staff}
         open={balanceHistoryModalOpen}
         checkpoints={balanceHistory}
         accounts={accounts}
+        recoverableAccounts={recoverableAccounts}
+        canUndoLast={Boolean(latestUndoAny || overallLatestReversibleTx)}
         focusAccount={balanceHistoryFocusAccount}
         restoring={restoringCheckpoint}
         onSaveSnapshotNow={(customLabel) => {
@@ -5519,8 +6717,39 @@ Period: ${dateRange.label} | Staff: ${staff}
           showToast('Saved current Date & Time balance snapshot cleanly.');
         }}
         onRestoreCheckpoint={handleRestoreBalanceCheckpoint}
+        onRecoverMissingAccounts={handleRecoverMissingAccounts}
+        onUndoLast={() => {
+          if (latestUndoAny) {
+            setPendingUndoRedo({
+              direction: 'undo',
+              action: latestUndoAny,
+              scopeLabel: latestUndoAny.isBatchImport ? 'Full Batch' : 'Last Action',
+            });
+          } else if (overallLatestReversibleTx) {
+            requestTxAction('undo', [overallLatestReversibleTx]);
+          }
+        }}
         onClose={() => {
           if (!restoringCheckpoint) setBalanceHistoryModalOpen(false);
+        }}
+      />
+
+      <UndoRedoConfirmModal
+        request={pendingUndoRedo}
+        loading={undoRedoLoading}
+        onConfirm={executePendingUndoRedo}
+        onCancel={() => {
+          if (!undoRedoLoading) setPendingUndoRedo(null);
+        }}
+      />
+
+      <BatchBucketPushModal
+        request={batchBucketPushRequest}
+        accounts={accounts}
+        submitting={batchBucketPushLoading}
+        onConfirm={handleConfirmBatchBucketPush}
+        onClose={() => {
+          if (!batchBucketPushLoading) setBatchBucketPushRequest(null);
         }}
       />
 

@@ -26,6 +26,7 @@ import {
   UserPlus,
   KeyRound,
   PenLine,
+  ArrowUpRight,
 } from 'lucide-react';
 import type {
   AccountImportBatch,
@@ -40,6 +41,7 @@ import type {
   StandaloneKhatabookEntry,
   StatementPerspective,
 } from '../types/hisab';
+import type { BatchBucketPushModalRequest } from './BatchBucketPushModal';
 import {
   PRIMARY_DEFAULT_GEMINI_MODEL,
   callGeminiExtract,
@@ -336,6 +338,7 @@ interface UniversalScannerProps {
     opening: number;
   }) => void;
   onRequestPostSectionUpdate?: (req: PostEntrySectionRequest) => void;
+  onRequestBatchPush?: (req: BatchBucketPushModalRequest) => void;
 }
 
 interface ThumbnailPreview {
@@ -372,6 +375,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   onMergeKhatabookVaultAccounts,
   onOpenPrefilledNewAccount,
   onRequestPostSectionUpdate,
+  onRequestBatchPush,
 }) => {
   const [scannerMode, setScannerMode] = useState<'universal' | 'khatabook'>(initialMode);
   const [scanPartyMode, setScanPartyMode] = useState<ScanPartyMode>('auto');
@@ -467,8 +471,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   const [tableSearch, setTableSearch] = useState('');
   const [partyFilter, setPartyFilter] = useState<string>('all');
 
-  // Final Confirmation modal ("क्या यह सही है? (Kya ye sahi hai?)")
-  const [confirmSaveModalOpen, setConfirmSaveModalOpen] = useState(false);
+  // Inline Check & Update Entries collapsible panel (replaces redundant final verify popup)
+  const [showCheckUpdatePanel, setShowCheckUpdatePanel] = useState(false);
 
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -2377,8 +2381,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         }
       }
 
-      setConfirmSaveModalOpen(false);
       resetExtractionState();
+      setShowCheckUpdatePanel(false);
       setFeedback({
         type: 'ok',
         msg: `Saved to Supabase: ${res.accountsCreated} new account(s) created, ${res.accountsUpdated} existing account(s) updated, ${res.transactionsSaved} transaction(s) recorded cleanly${extraMergeSummary}!`,
@@ -2553,7 +2557,6 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       const firstDir = entriesToSave[0]?.direction || 'diya';
 
       setVaultMergeConfirmOpen(false);
-      setConfirmSaveModalOpen(false);
       resetExtractionState(false);
       const savedPartyCount = new Set(
         entriesToSave.map((e) => normalizePartyKey(e.partyName) || e.partyName.toLowerCase())
@@ -3033,7 +3036,19 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
               <button
                 type="button"
-                onClick={() => setConfirmSaveModalOpen(true)}
+                onClick={() => {
+                  if (unresolvedGroups.length > 0) {
+                    setFeedback({
+                      type: 'err',
+                      msg: `Pehle upar/niche ke ${unresolvedGroups.length} pending account card par "${unresolvedGroups
+                        .slice(0, 2)
+                        .map((g) => g.partyName)
+                        .join(', ')}" confirm karke Add (+) / Minus (−) / Replace choose karein.`,
+                    });
+                    return;
+                  }
+                  handleConfirmSaveBatches();
+                }}
                 disabled={importing || groups.every((g) => g.rows.length === 0)}
                 className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold text-white disabled:opacity-60 ${
                   unresolvedGroups.length > 0
@@ -3041,10 +3056,22 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                     : 'bg-emerald-700 hover:bg-emerald-800'
                 }`}
               >
-                <BookOpenCheck className="h-4 w-4" />
-                {unresolvedGroups.length > 0
-                  ? `Review ${unresolvedGroups.length} Pending Choice(s) & Save`
-                  : `Review & Save ${groups.length} Account(s) to Supabase`}
+                {importing ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Saving to Supabase...
+                  </>
+                ) : unresolvedGroups.length > 0 ? (
+                  <>
+                    <AlertTriangle className="h-4 w-4" />
+                    Confirm {unresolvedGroups.length} Pending Choice(s) Below
+                  </>
+                ) : (
+                  <>
+                    <BookOpenCheck className="h-4 w-4" />
+                    ✓ Save Directly to Supabase ({groups.length} Account{groups.length > 1 ? 's' : ''})
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -4553,6 +4580,39 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
               <button
                 type="button"
+                onClick={() => setShowCheckUpdatePanel((v) => !v)}
+                className={`inline-flex h-9 items-center gap-1 rounded-lg border px-3 text-xs font-bold ${
+                  showCheckUpdatePanel
+                    ? 'border-indigo-700 bg-indigo-700 text-white'
+                    : 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                }`}
+              >
+                <PenLine className="h-3.5 w-3.5" />
+                {showCheckUpdatePanel ? 'Hide Check & Update' : 'Check & Update Entries'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const allFilteredIds = new Set(filteredRows.map((x) => x.id));
+                  const allFilteredSelected =
+                    filteredRows.length > 0 && filteredRows.every((x) => x.selected);
+                  setRows((prev) =>
+                    prev.map((r) =>
+                      allFilteredIds.has(r.id) ? { ...r, selected: !allFilteredSelected } : r
+                    )
+                  );
+                }}
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-800 hover:bg-slate-100"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {filteredRows.length > 0 && filteredRows.every((x) => x.selected)
+                  ? 'Deselect All'
+                  : `Select All (${filteredRows.length})`}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => resetExtractionState(false)}
                 className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:bg-slate-100"
               >
@@ -4562,11 +4622,81 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             </div>
           </div>
 
+          {onRequestBatchPush && rows.some((r) => r.selected) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50/80 px-5 py-2.5 text-xs">
+              <span className="font-bold text-indigo-950">
+                {rows.filter((r) => r.selected).length} entries selected — Push directly into Bucket:
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    {
+                      bucket: 'bucket1' as BucketType,
+                      label: `🔵 Push → Assets`,
+                      cls: 'bg-blue-600 hover:bg-blue-700',
+                    },
+                    {
+                      bucket: 'bucket3' as BucketType,
+                      label: `🟢 Push → Loan / Dena`,
+                      cls: 'bg-emerald-600 hover:bg-emerald-700',
+                    },
+                    {
+                      bucket: 'bucket2' as BucketType,
+                      label: `🔴 Push → Udhari`,
+                      cls: 'bg-rose-600 hover:bg-rose-700',
+                    },
+                  ] as const
+                ).map((btn) => (
+                  <button
+                    key={btn.bucket}
+                    type="button"
+                    onClick={() => {
+                      const chosen = rows.filter((r) => r.selected && (r.debit > 0 || r.credit > 0));
+                      if (chosen.length === 0) return;
+                      onRequestBatchPush({
+                        targetBucket: btn.bucket,
+                        sourceOrigin: 'scanner',
+                        title: `Scanned (${chosen.length} selected rows)`,
+                        items: chosen.map((r) => ({
+                          id: r.id,
+                          partyName: cleanPartyName(r.partyName) || 'Scanned Entry',
+                          amount: Math.abs(Math.round(r.debit > 0 ? r.debit : r.credit)),
+                          direction: r.debit > 0 ? 'diya' : 'mila',
+                          date: r.date || new Date().toISOString().slice(0, 10),
+                          note:
+                            [cleanPartyName(r.partyName), r.particulars].filter(Boolean).join(' — ') ||
+                            'Scanned Entry',
+                        })),
+                      });
+                    }}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg px-3 text-[11px] font-bold text-white ${btn.cls}`}
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                    {btn.label} ({rows.filter((r) => r.selected).length})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="overflow-x-auto max-h-[440px]">
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 border-b border-slate-200 bg-slate-100 font-semibold text-slate-700 z-10">
                 <tr>
-                  <th className="px-3 py-2.5 w-8">Use</th>
+                  <th className="px-3 py-2.5 w-10">
+                    <input
+                      type="checkbox"
+                      checked={filteredRows.length > 0 && filteredRows.every((x) => x.selected)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        const allFilteredIds = new Set(filteredRows.map((x) => x.id));
+                        setRows((prev) =>
+                          prev.map((r) => (allFilteredIds.has(r.id) ? { ...r, selected: checked } : r))
+                        );
+                      }}
+                      aria-label="Select all extracted rows"
+                    />
+                  </th>
                   <th className="px-3 py-2.5">Pg</th>
                   <th className="px-3 py-2.5">Date</th>
                   <th className="px-3 py-2.5">Party / Account (Select or Type)</th>
@@ -4843,12 +4973,34 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
               <button
                 type="button"
-                onClick={() => setConfirmSaveModalOpen(true)}
+                onClick={() => {
+                  if (unresolvedGroups.length > 0) {
+                    setFeedback({
+                      type: 'err',
+                      msg: `Pehle upar ke ${unresolvedGroups.length} pending account card confirm karein.`,
+                    });
+                    return;
+                  }
+                  handleConfirmSaveBatches();
+                }}
                 disabled={importing || groups.every((g) => g.rows.length === 0)}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold text-white disabled:opacity-60 ${
+                  unresolvedGroups.length > 0
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-emerald-700 hover:bg-emerald-800'
+                }`}
               >
-                <FileUp className="h-4 w-4" />
-                Review &amp; Save to Supabase ({rows.filter((r) => r.selected).length} Rows)
+                {importing ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Saving to Supabase...
+                  </>
+                ) : (
+                  <>
+                    <FileUp className="h-4 w-4" />
+                    ✓ Save Directly to Supabase ({rows.filter((r) => r.selected).length} Rows)
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -4987,632 +5139,265 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         </div>
       )}
 
-      {/* Final "क्या यह सही है? (Kya ye sahi hai?)" Pre-Save Confirmation Modal */}
-      {confirmSaveModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-6">
-          <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between border-b border-slate-200 bg-amber-50/70 px-6 py-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  क्या यह सही है? (Kya ye sahi hai?) — Final Save Confirmation
-                </h3>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Review matched Hindi/English accounts, Add / Minus / Update-Replace choice, and resulting balances before saving to Supabase.
-                </p>
-              </div>
+      {/* Inline Collapsible Check & Update Individual Rows Panel (No extra final verify modal) */}
+      {rows.length > 0 && showCheckUpdatePanel && (
+        <div className="rounded-2xl border border-indigo-200 bg-white p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-extrabold text-slate-900">
+                Check &amp; Update Entries ({rows.filter((r) => r.selected).length} active / {rows.length} total)
+              </h4>
+              <p className="text-[11px] text-slate-600">
+                Fix swapped pairs or amounts cleanly: Select/Replace Account (or type custom name), edit ₹ amount, click <strong>Update</strong>, <strong>Add Row / Account</strong>, <strong>Delete</strong>, or <strong>Update All</strong>.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setConfirmSaveModalOpen(false)}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-white"
+                onClick={() => handleAddManualRow()}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 text-xs font-bold text-blue-800 hover:bg-blue-100"
               >
-                <X className="h-5 w-5" />
+                <Plus className="h-3.5 w-3.5" />
+                Add Row / Account
+              </button>
+              <button
+                type="button"
+                onClick={handleCommitAllRowEdits}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Update All ({Object.keys(reviewRowDrafts).length > 0 ? `${Object.keys(reviewRowDrafts).length} edited` : rows.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCheckUpdatePanel(false)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                <X className="h-3.5 w-3.5" />
+                Close
               </button>
             </div>
+          </div>
 
-            <div className="flex-1 overflow-auto p-5 space-y-4">
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950 space-y-1.5">
-                <div>
-                  <span className="font-bold">
-                    🎯 1 Target Account Receiving All Entries ({groups.length}):
-                  </span>{' '}
-                  {groups
-                    .map((g) => {
-                      const selectedAccs = g.selectedAccountIds
-                        .map((id) => accounts.find((a) => a.id === id))
-                        .filter((a): a is ShopAccount => Boolean(a));
-                      if (selectedAccs.length > 0) {
-                        return `${selectedAccs.map((a) => a.name).join(' + ')} (${g.rows.length} entries)`;
-                      }
-                      return `+ ${g.partyName} (New Single Account · ${g.rows.length} entries)`;
-                    })
-                    .join(', ')}{' '}
-                  <span className="text-emerald-800">
-                    — koi extra ya default account add nahi hoga.
-                  </span>
-                </div>
-                {checkedExtraShopAccounts.length > 0 ? (
-                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-rose-900 space-y-0.5">
-                    <div>
-                      <span className="font-bold">
-                        🗑️ Extra Accounts to Delete Cleanly After Moving Entries ({checkedExtraShopAccounts.length}):
-                      </span>{' '}
-                      {checkedExtraShopAccounts.map((a) => a.name).join(', ')}
-                    </div>
-                    <div className="text-[11px] text-rose-800">
-                      {combineMergedShopBalances
-                        ? 'Extra accounts existing ₹ balances will also be added to target.'
-                        : 'Exact PDF amounts locked — moving transaction history & deleting extra accounts without altering target balance.'}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-[11px] text-emerald-800">
-                    🗑️ Extra Accounts Deleted: None (0 extra accounts created or left behind)
-                  </div>
-                )}
-              </div>
+          <div className="max-h-80 overflow-y-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-[11px] font-semibold text-slate-700">
+                <tr>
+                  <th className="px-2.5 py-2 w-7">Use</th>
+                  <th className="px-2.5 py-2">Account Select / Replace / Custom</th>
+                  <th className="px-2.5 py-2">Particulars</th>
+                  <th className="px-2.5 py-2 text-right">Amount (₹) &amp; Side</th>
+                  <th className="px-2.5 py-2 text-right">Update / Delete</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((r) => {
+                  const baseSide: 'debit' | 'credit' = r.credit > 0 && r.debit <= 0 ? 'credit' : 'debit';
+                  const baseAmtStr = String(r.debit > 0 ? r.debit : r.credit);
+                  const draft = reviewRowDrafts[r.id];
+                  const curParty = draft ? draft.partyName : r.partyName || '';
+                  const curParticulars = draft ? draft.particulars : r.particulars || '';
+                  const curAmt = draft ? draft.amount : baseAmtStr;
+                  const curSide = draft ? draft.side : baseSide;
 
-              {unresolvedGroups.length > 0 && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
-                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
-                  <div>
-                    <p className="font-bold">
-                      {unresolvedGroups.length} account(s) still require your confirmation before saving:
-                    </p>
-                    <p className="mt-0.5">
-                      Please confirm &quot;क्या यह [Name] खाता है?&quot; and select Add (+), Minus (−), or Update / Replace below.
-                    </p>
-                  </div>
-                </div>
-              )}
+                  const matchedAcc = accounts.find(
+                    (a) => a.name.trim().toLowerCase() === curParty.trim().toLowerCase()
+                  );
+                  const matchedKbParty = distinctKhatabookOnlyParties.find(
+                    (p) => p.partyName.trim().toLowerCase() === curParty.trim().toLowerCase()
+                  );
+                  const dropdownVal =
+                    draft?.customMode
+                      ? '__custom__'
+                      : matchedAcc
+                      ? matchedAcc.id
+                      : matchedKbParty
+                      ? `kb:${matchedKbParty.partyName}`
+                      : '__custom__';
+                  const hasPendingChanges = Boolean(draft);
+                  const isFlashed = Boolean(rowUpdateFlash[r.id]);
 
-              <div className="overflow-x-auto rounded-xl border border-slate-200">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-100 font-semibold text-slate-700">
-                    <tr>
-                      <th className="px-3 py-2.5">Scanned → Account</th>
-                      <th className="px-3 py-2.5 text-center">Entries</th>
-                      <th className="px-3 py-2.5 text-right">Current in App</th>
-                      <th className="px-3 py-2.5 text-right">Scanned Amt</th>
-                      <th className="px-3 py-2.5">Chosen Action</th>
-                      <th className="px-3 py-2.5 text-right">Resulting New Bal</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {groups.map((g) => {
-                      const selectedAccs = g.selectedAccountIds
-                        .map((id) => accounts.find((a) => a.id === id))
-                        .filter((a): a is ShopAccount => Boolean(a));
-                      const matchedAcc = selectedAccs[0] || null;
-                      const scannedSigned =
-                        g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
-                      const rawAbs = Math.abs(Math.round(scannedSigned));
-                      const perAccountAbs =
-                        selectedAccs.length > 1 && g.multiAccountSplitMode === 'split'
-                          ? Math.round(rawAbs / selectedAccs.length)
-                          : rawAbs;
-                      const perAccountSigned =
-                        scannedSigned < 0 ? -perAccountAbs : perAccountAbs;
-                      const isCustomMulti =
-                        selectedAccs.length > 1 && g.multiAccountSplitMode === 'custom';
-                      const outcome = matchedAcc
-                        ? computeBalanceActionOutcome({
-                            account: matchedAcc,
-                            scannedAmountAbs: perAccountAbs,
-                            scannedSignedDr: perAccountSigned,
-                            action: g.balanceAction,
-                          })
-                        : null;
+                  const setRowDraft = (
+                    patch: Partial<{
+                      partyName: string;
+                      customMode?: boolean;
+                      particulars: string;
+                      amount: string;
+                      side: 'debit' | 'credit';
+                    }>
+                  ) => {
+                    setReviewRowDrafts((prev) => {
+                      const base = prev[r.id] || {
+                        partyName: r.partyName || '',
+                        customMode:
+                          !accounts.some(
+                            (a) =>
+                              a.name.trim().toLowerCase() === (r.partyName || '').trim().toLowerCase()
+                          ) &&
+                          !distinctKhatabookOnlyParties.some(
+                            (p) =>
+                              p.partyName.trim().toLowerCase() ===
+                              (r.partyName || '').trim().toLowerCase()
+                          ),
+                        particulars: r.particulars || '',
+                        amount: String(r.debit > 0 ? r.debit : r.credit),
+                        side: (r.credit > 0 && r.debit <= 0 ? 'credit' : 'debit') as 'debit' | 'credit',
+                      };
+                      return {
+                        ...prev,
+                        [r.id]: { ...base, ...patch },
+                      };
+                    });
+                  };
 
-                      return (
-                        <tr key={g.groupKey}>
-                          <td className="px-3 py-2.5">
-                            <div className="font-bold text-slate-900">
-                              {g.partyName} →{' '}
-                              {selectedAccs.length > 1
-                                ? selectedAccs.map((a) => a.name).join(' + ')
-                                : matchedAcc
-                                ? matchedAcc.name
-                                : `${g.partyName} (New)`}
-                            </div>
-                            {g.learnedGreenDebitReason && (
-                              <div className="mt-0.5 inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
-                                <Sparkles className="h-2.5 w-2.5" />
-                                Auto Green Debit Rule
-                              </div>
-                            )}
-                            {selectedAccs.length > 1 && (
-                              <div className="text-[10px] font-semibold text-blue-700 mt-0.5 space-y-0.5">
-                                {isCustomMulti ? (
-                                  <div className="flex flex-wrap gap-1 mt-0.5">
-                                    {selectedAccs.map((a) => {
-                                      const custAmt = Math.abs(
-                                        Math.round(Number(g.perAccountAmounts?.[a.id] ?? 0))
-                                      );
-                                      return (
-                                        <span
-                                          key={a.id}
-                                          className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] text-indigo-900"
-                                        >
-                                          {a.name}: {formatINR(custAmt)}
-                                        </span>
-                                      );
-                                    })}
-                                  </div>
-                                ) : (
-                                  <div>
-                                    {selectedAccs.length} accounts ·{' '}
-                                    {g.multiAccountSplitMode === 'split'
-                                      ? `Split (${formatINR(perAccountAbs)} each)`
-                                      : `Full ${formatINR(perAccountAbs)} each`}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                            {!g.matchConfirmed && g.candidates.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setGroupOverrides((prev) => ({
-                                    ...prev,
-                                    [g.groupKey]: {
-                                      ...prev[g.groupKey],
-                                      matchConfirmed: true,
-                                    },
-                                  }))
-                                }
-                                className="mt-1 inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-200"
-                              >
-                                Click to confirm &quot;{matchedAcc?.name}&quot;
-                              </button>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-center font-mono text-[11px]">
-                            <span
-                              className={
-                                g.bucket === 'bucket1'
-                                  ? 'text-blue-700'
-                                  : g.bucket === 'bucket3'
-                                  ? 'text-emerald-700'
-                                  : 'text-rose-700'
+                  return (
+                    <tr key={r.id} className={hasPendingChanges ? 'bg-amber-50/40' : 'hover:bg-slate-50'}>
+                      <td className="px-2.5 py-2 align-top">
+                        <input
+                          type="checkbox"
+                          checked={r.selected}
+                          onChange={(e) =>
+                            setRows((prev) =>
+                              prev.map((x) =>
+                                x.id === r.id ? { ...x, selected: e.target.checked } : x
+                              )
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="px-2.5 py-2 align-top min-w-[185px]">
+                        <div className="space-y-1">
+                          <select
+                            value={dropdownVal}
+                            aria-label="Account Select or Replace"
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__custom__') {
+                                setRowDraft({ customMode: true });
+                                return;
                               }
-                            >
-                              {g.debitCount} Dr
-                            </span>{' '}
-                            · <span className="text-emerald-700">{g.creditCount} Cr</span>
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono text-slate-600">
-                            {isCustomMulti ? (
-                              <div className="space-y-0.5 text-[10px]">
-                                {selectedAccs.map((a) => {
-                                  const d = getDisplayBalance(a);
-                                  return (
-                                    <div key={a.id}>
-                                      {a.name}: {formatINR(d.absAmount)} {d.side}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            ) : outcome ? (
-                              outcome.currentDisplay
-                            ) : (
-                              '₹0 (New)'
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-900">
-                            <div>
-                              {isCustomMulti
-                                ? formatINR(
-                                    selectedAccs.reduce(
-                                      (s, a) => s + Math.abs(Math.round(Number(g.perAccountAmounts?.[a.id] ?? 0))),
-                                      0
-                                    )
-                                  )
-                                : formatINR(rawAbs)}
-                            </div>
-                            {g.bucket !== 'bucket3' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setGroupOverrides((prev) => ({
-                                    ...prev,
-                                    [g.groupKey]: {
-                                      ...prev[g.groupKey],
-                                      statementSignedDr: -scannedSigned,
-                                    },
-                                  }))
-                                }
-                                title="Switch between DEBIT (Dr.) and CREDIT (Cr.)"
-                                className={`mt-1 inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
-                                  scannedSigned >= 0
-                                    ? g.bucket === 'bucket1'
-                                      ? 'border-blue-200 bg-blue-50 text-blue-800'
-                                      : 'border-rose-200 bg-rose-50 text-rose-800'
-                                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                }`}
-                              >
-                                {scannedSigned >= 0 ? 'DEBIT (Dr.)' : 'CREDIT (Cr.)'} ⇄
-                              </button>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5">
-                            {matchedAcc ? (
-                              <div className="flex flex-wrap gap-1">
-                                {(
-                                  [
-                                    { id: 'add' as const, label: 'DEBIT / Add (+)' },
-                                    { id: 'minus' as const, label: 'CREDIT / Minus (−)' },
-                                    { id: 'replace' as const, label: 'Replace' },
-                                  ] as const
-                                ).map((opt) => (
-                                  <button
-                                    key={opt.id}
-                                    type="button"
-                                    onClick={() =>
-                                      setGroupOverrides((prev) => ({
-                                        ...prev,
-                                        [g.groupKey]: {
-                                          ...prev[g.groupKey],
-                                          matchConfirmed: true,
-                                          balanceAction: opt.id,
-                                        },
-                                      }))
-                                    }
-                                    className={`rounded-md border px-2 py-1 text-[10px] font-bold ${
-                                      g.balanceAction === opt.id
-                                        ? opt.id === 'minus'
-                                          ? 'border-emerald-700 bg-emerald-700 text-white'
-                                          : 'border-blue-700 bg-blue-700 text-white'
-                                        : opt.id === 'add' && g.learnedGreenDebitReason && g.balanceAction === null
-                                        ? 'border-blue-500 bg-blue-50 text-blue-900 ring-1 ring-blue-300'
-                                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                                    }`}
-                                  >
-                                    {opt.id === 'add' && g.learnedGreenDebitReason && g.balanceAction === null
-                                      ? `${opt.label} ★`
-                                      : opt.label}
-                                  </button>
+                              if (val.startsWith('kb:')) {
+                                setRowDraft({ partyName: val.slice(3), customMode: false });
+                                return;
+                              }
+                              const picked = accounts.find((a) => a.id === val);
+                              if (picked) {
+                                setRowDraft({ partyName: picked.name, customMode: false });
+                              }
+                            }}
+                            className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-800"
+                          >
+                            <option value="__custom__">✏️ Custom / New Account Name...</option>
+                            <optgroup label="Shop / Bank Accounts">
+                              {accounts.map((a) => {
+                                const d = getDisplayBalance(a);
+                                return (
+                                  <option key={a.id} value={a.id}>
+                                    {a.name} ({formatINR(d.absAmount)} {d.side})
+                                  </option>
+                                );
+                              })}
+                            </optgroup>
+                            {distinctKhatabookOnlyParties.length > 0 && (
+                              <optgroup label="Khatabook Accounts">
+                                {distinctKhatabookOnlyParties.map((p) => (
+                                  <option key={`kb_${p.partyKey}`} value={`kb:${p.partyName}`}>
+                                    {p.partyName} (Khatabook)
+                                  </option>
                                 ))}
-                              </div>
-                            ) : (
-                              <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
-                                New Account
-                              </span>
+                              </optgroup>
                             )}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono font-bold text-blue-800">
-                            {isCustomMulti ? (
-                              g.balanceAction ? (
-                                <div className="space-y-0.5 text-[10px]">
-                                  {selectedAccs.map((a) => {
-                                    const custAbs = Math.abs(
-                                      Math.round(Number(g.perAccountAmounts?.[a.id] ?? 0))
-                                    );
-                                    const custSigned = scannedSigned < 0 ? -custAbs : custAbs;
-                                    const out = computeBalanceActionOutcome({
-                                      account: a,
-                                      scannedAmountAbs: custAbs,
-                                      scannedSignedDr: custSigned,
-                                      action: g.balanceAction,
-                                    });
-                                    return (
-                                      <div key={a.id}>
-                                        {a.name}: {out.resultingDisplay}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              ) : (
-                                'Choose Action'
-                              )
-                            ) : matchedAcc && outcome ? (
-                              g.balanceAction ? (
-                                outcome.resultingDisplay
-                              ) : (
-                                'Choose Action'
-                              )
-                            ) : (
-                              formatSignedDr(scannedSigned)
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Final Check & Update Individual Rows Section (Account Select / Replace, Exact Amount Edit, Update, Add & Delete) */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h4 className="text-xs font-extrabold text-slate-900">
-                      Check &amp; Update Entries ({rows.filter((r) => r.selected).length} active / {rows.length} total)
-                    </h4>
-                    <p className="text-[11px] text-slate-600">
-                      Fix swapped pairs or amounts in seconds: Select/Replace Account (or type custom name), edit ₹ amount, click <strong>Update</strong>, <strong>Add Row / Account</strong>, or <strong>Delete</strong>.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleAddManualRow()}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-3 text-xs font-bold text-blue-800 hover:bg-blue-100"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Add Row / Account
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCommitAllRowEdits}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-700 px-3.5 text-xs font-bold text-white hover:bg-emerald-800"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      Update All ({Object.keys(reviewRowDrafts).length > 0 ? `${Object.keys(reviewRowDrafts).length} edited` : rows.length})
-                    </button>
-                  </div>
-                </div>
-
-                <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white">
-                  <table className="w-full text-left text-xs">
-                    <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-[11px] font-semibold text-slate-700">
-                      <tr>
-                        <th className="px-2.5 py-2 w-7">Use</th>
-                        <th className="px-2.5 py-2">Account Select / Replace / Custom</th>
-                        <th className="px-2.5 py-2">Particulars</th>
-                        <th className="px-2.5 py-2 text-right">Amount (₹) &amp; Side</th>
-                        <th className="px-2.5 py-2 text-right">Update / Delete</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {rows.map((r) => {
-                        const baseSide: 'debit' | 'credit' = r.credit > 0 && r.debit <= 0 ? 'credit' : 'debit';
-                        const baseAmtStr = String(r.debit > 0 ? r.debit : r.credit);
-                        const draft = reviewRowDrafts[r.id];
-                        const curParty = draft ? draft.partyName : r.partyName || '';
-                        const curParticulars = draft ? draft.particulars : r.particulars || '';
-                        const curAmt = draft ? draft.amount : baseAmtStr;
-                        const curSide = draft ? draft.side : baseSide;
-
-                        const matchedAcc = accounts.find(
-                          (a) => a.name.trim().toLowerCase() === curParty.trim().toLowerCase()
-                        );
-                        const matchedKbParty = distinctKhatabookOnlyParties.find(
-                          (p) => p.partyName.trim().toLowerCase() === curParty.trim().toLowerCase()
-                        );
-                        const dropdownVal =
-                          draft?.customMode
-                            ? '__custom__'
-                            : matchedAcc
-                            ? matchedAcc.id
-                            : matchedKbParty
-                            ? `kb:${matchedKbParty.partyName}`
-                            : '__custom__';
-                        const hasPendingChanges = Boolean(draft);
-                        const isFlashed = Boolean(rowUpdateFlash[r.id]);
-
-                        const setRowDraft = (
-                          patch: Partial<{
-                            partyName: string;
-                            customMode?: boolean;
-                            particulars: string;
-                            amount: string;
-                            side: 'debit' | 'credit';
-                          }>
-                        ) => {
-                          setReviewRowDrafts((prev) => {
-                            const base = prev[r.id] || {
-                              partyName: r.partyName || '',
-                              customMode:
-                                !accounts.some(
-                                  (a) =>
-                                    a.name.trim().toLowerCase() === (r.partyName || '').trim().toLowerCase()
-                                ) &&
-                                !distinctKhatabookOnlyParties.some(
-                                  (p) =>
-                                    p.partyName.trim().toLowerCase() ===
-                                    (r.partyName || '').trim().toLowerCase()
-                                ),
-                              particulars: r.particulars || '',
-                              amount: String(r.debit > 0 ? r.debit : r.credit),
-                              side: (r.credit > 0 && r.debit <= 0 ? 'credit' : 'debit') as 'debit' | 'credit',
-                            };
-                            return {
-                              ...prev,
-                              [r.id]: { ...base, ...patch },
-                            };
-                          });
-                        };
-
-                        return (
-                          <tr key={r.id} className={hasPendingChanges ? 'bg-amber-50/40' : 'hover:bg-slate-50'}>
-                            <td className="px-2.5 py-2 align-top">
-                              <input
-                                type="checkbox"
-                                checked={r.selected}
-                                onChange={(e) =>
-                                  setRows((prev) =>
-                                    prev.map((x) =>
-                                      x.id === r.id ? { ...x, selected: e.target.checked } : x
-                                    )
-                                  )
-                                }
-                              />
-                            </td>
-                            <td className="px-2.5 py-2 align-top min-w-[185px]">
-                              <div className="space-y-1">
-                                <select
-                                  value={dropdownVal}
-                                  aria-label="Account Select or Replace"
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    if (val === '__custom__') {
-                                      setRowDraft({ customMode: true });
-                                      return;
-                                    }
-                                    if (val.startsWith('kb:')) {
-                                      setRowDraft({ partyName: val.slice(3), customMode: false });
-                                      return;
-                                    }
-                                    const picked = accounts.find((a) => a.id === val);
-                                    if (picked) {
-                                      setRowDraft({ partyName: picked.name, customMode: false });
-                                    }
-                                  }}
-                                  className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-800"
-                                >
-                                  <option value="__custom__">✏️ Custom / New Account Name...</option>
-                                  <optgroup label="Shop / Bank Accounts">
-                                    {accounts.map((a) => {
-                                      const d = getDisplayBalance(a);
-                                      return (
-                                        <option key={a.id} value={a.id}>
-                                          {a.name} ({formatINR(d.absAmount)} {d.side})
-                                        </option>
-                                      );
-                                    })}
-                                  </optgroup>
-                                  {distinctKhatabookOnlyParties.length > 0 && (
-                                    <optgroup label="Khatabook Accounts">
-                                      {distinctKhatabookOnlyParties.map((p) => (
-                                        <option key={`kb_${p.partyKey}`} value={`kb:${p.partyName}`}>
-                                          {p.partyName} (Khatabook)
-                                        </option>
-                                      ))}
-                                    </optgroup>
-                                  )}
-                                </select>
-                                {(dropdownVal === '__custom__' || (!matchedAcc && !matchedKbParty)) && (
-                                  <input
-                                    type="text"
-                                    value={curParty}
-                                    placeholder="Type custom account / party..."
-                                    onChange={(e) =>
-                                      setRowDraft({ partyName: e.target.value, customMode: true })
-                                    }
-                                    className={`h-7 w-full rounded border px-2 text-xs font-medium ${
-                                      !curParty.trim() || isPlaceholderPartyLabel(curParty)
-                                        ? 'border-amber-400 bg-amber-50'
-                                        : 'border-slate-300 bg-white'
-                                    }`}
-                                  />
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-2.5 py-2 align-top min-w-[140px]">
-                              <input
-                                type="text"
-                                value={curParticulars}
-                                onChange={(e) => setRowDraft({ particulars: e.target.value })}
-                                className="h-8 w-full rounded border border-slate-200 px-2 text-xs"
-                              />
-                              {r.breakdown && (
-                                <div className="mt-0.5 text-[10px] text-indigo-700 truncate max-w-[200px]">
-                                  Breakup: {r.breakdown}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-2.5 py-2 align-top text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1">
-                                <input
-                                  type="number"
-                                  step="any"
-                                  min="0"
-                                  value={curAmt}
-                                  aria-label="Exact Row Amount"
-                                  onChange={(e) => setRowDraft({ amount: e.target.value })}
-                                  className={`h-8 w-24 rounded border border-slate-300 px-2 text-right font-mono text-xs font-bold ${
-                                    curSide === 'debit' ? 'text-rose-700' : 'text-emerald-700'
-                                  }`}
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setRowDraft({ side: curSide === 'debit' ? 'credit' : 'debit' })
-                                  }
-                                  className={`h-8 rounded border px-2 text-[10px] font-bold ${
-                                    curSide === 'debit'
-                                      ? 'border-rose-200 bg-rose-50 text-rose-800'
-                                      : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                  }`}
-                                >
-                                  {curSide === 'debit' ? 'Dr' : 'Cr'}
-                                </button>
-                              </div>
-                            </td>
-                            <td className="px-2.5 py-2 align-top text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleCommitSingleRowEdit(r.id)}
-                                  className={`inline-flex h-8 items-center gap-1 rounded px-2.5 text-[11px] font-bold ${
-                                    isFlashed
-                                      ? 'bg-emerald-600 text-white'
-                                      : hasPendingChanges
-                                      ? 'bg-blue-700 text-white hover:bg-blue-800'
-                                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                                  }`}
-                                >
-                                  <Check className="h-3 w-3" />
-                                  {isFlashed ? 'Updated' : 'Update'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteExtractedRow(r.id)}
-                                  title="Delete entry row"
-                                  className="inline-flex h-8 items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                  Delete
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-200 bg-slate-50 px-6 py-4">
-              <button
-                type="button"
-                onClick={() => setConfirmSaveModalOpen(false)}
-                disabled={importing}
-                className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-              >
-                ✕ Cancel / Edit
-              </button>
-              {onSaveToKhatabookVault && (
-                <button
-                  type="button"
-                  onClick={handleSaveGroupsToKhatabookVault}
-                  disabled={importing}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-indigo-300 bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  📒 Save to Khatabook (View-Only)
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleConfirmSaveBatches}
-                disabled={importing || unresolvedGroups.length > 0}
-                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-              >
-                {importing ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Saving to Supabase...
-                  </>
-                ) : (
-                  <>
-                    <Check className="h-4 w-4" />
-                    ✓ Haan, Sahi Hai (Save to Supabase)
-                  </>
-                )}
-              </button>
-            </div>
+                          </select>
+                          {(dropdownVal === '__custom__' || (!matchedAcc && !matchedKbParty)) && (
+                            <input
+                              type="text"
+                              value={curParty}
+                              placeholder="Type custom account / party..."
+                              onChange={(e) =>
+                                setRowDraft({ partyName: e.target.value, customMode: true })
+                              }
+                              className={`h-7 w-full rounded border px-2 text-xs font-medium ${
+                                !curParty.trim() || isPlaceholderPartyLabel(curParty)
+                                  ? 'border-amber-400 bg-amber-50'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            />
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-2 align-top min-w-[140px]">
+                        <input
+                          type="text"
+                          value={curParticulars}
+                          onChange={(e) => setRowDraft({ particulars: e.target.value })}
+                          className="h-8 w-full rounded border border-slate-200 px-2 text-xs"
+                        />
+                        {r.breakdown && (
+                          <div className="mt-0.5 text-[10px] text-indigo-700 truncate max-w-[200px]">
+                            Breakup: {r.breakdown}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={curAmt}
+                            aria-label="Exact Row Amount"
+                            onChange={(e) => setRowDraft({ amount: e.target.value })}
+                            className={`h-8 w-24 rounded border border-slate-300 px-2 text-right font-mono text-xs font-bold ${
+                              curSide === 'debit' ? 'text-rose-700' : 'text-emerald-700'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRowDraft({ side: curSide === 'debit' ? 'credit' : 'debit' })
+                            }
+                            className={`h-8 rounded border px-2 text-[10px] font-bold ${
+                              curSide === 'debit'
+                                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            }`}
+                          >
+                            {curSide === 'debit' ? 'Dr' : 'Cr'}
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-2 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleCommitSingleRowEdit(r.id)}
+                            className={`inline-flex h-8 items-center gap-1 rounded px-2.5 text-[11px] font-bold ${
+                              isFlashed
+                                ? 'bg-emerald-600 text-white'
+                                : hasPendingChanges
+                                ? 'bg-blue-700 text-white hover:bg-blue-800'
+                                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Check className="h-3 w-3" />
+                            {isFlashed ? 'Updated' : 'Update'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteExtractedRow(r.id)}
+                            title="Delete entry row"
+                            className="inline-flex h-8 items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

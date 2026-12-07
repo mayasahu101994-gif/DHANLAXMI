@@ -70,6 +70,40 @@ export function sanitizeShopTransaction(raw: unknown): ShopTransaction | null {
   };
 }
 
+export const ACCOUNTS_CACHE_META_KEY = 'dhanlaxmi_shop_accounts_cache_meta_v1';
+
+export interface AccountsCacheMeta {
+  savedAt: string;
+  source: 'cloud' | 'local';
+  accountCount: number;
+}
+
+export function loadLocalAccountsCacheMeta(): AccountsCacheMeta | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(ACCOUNTS_CACHE_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AccountsCacheMeta>;
+    if (!parsed || typeof parsed.savedAt !== 'string') return null;
+    return {
+      savedAt: parsed.savedAt,
+      source: parsed.source === 'cloud' ? 'cloud' : 'local',
+      accountCount: Number(parsed.accountCount || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalAccountsCacheMeta(meta: AccountsCacheMeta): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(ACCOUNTS_CACHE_META_KEY, JSON.stringify(meta));
+  } catch {
+    // ignore
+  }
+}
+
 export function loadLocalAccountsCache(): ShopAccount[] {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return [];
@@ -83,22 +117,38 @@ export function loadLocalAccountsCache(): ShopAccount[] {
   }
 }
 
-export function saveLocalAccountsCache(accounts: ShopAccount[]): void {
+export function saveLocalAccountsCache(
+  accounts: ShopAccount[],
+  source: 'cloud' | 'local' = 'local'
+): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const clean = accounts.map(sanitizeShopAccount).filter((a): a is ShopAccount => Boolean(a));
     if (clean.length === 0) return;
     window.localStorage.setItem(ACCOUNTS_CACHE_KEY, JSON.stringify(clean));
+    saveLocalAccountsCacheMeta({
+      savedAt: new Date().toISOString(),
+      source,
+      accountCount: clean.length,
+    });
   } catch {
     // ignore storage quota errors
   }
 }
 
-export function overwriteLocalAccountsCache(accounts: ShopAccount[]): void {
+export function overwriteLocalAccountsCache(
+  accounts: ShopAccount[],
+  source: 'cloud' | 'local' = 'cloud'
+): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const clean = accounts.map(sanitizeShopAccount).filter((a): a is ShopAccount => Boolean(a));
     window.localStorage.setItem(ACCOUNTS_CACHE_KEY, JSON.stringify(clean));
+    saveLocalAccountsCacheMeta({
+      savedAt: new Date().toISOString(),
+      source,
+      accountCount: clean.length,
+    });
   } catch {
     // ignore
   }
@@ -131,12 +181,25 @@ export function saveLocalTransactionsCache(txs: ShopTransaction[]): void {
   }
 }
 
+export function overwriteLocalTransactionsCache(txs: ShopTransaction[]): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const clean = txs
+      .slice(0, 1000)
+      .map(sanitizeShopTransaction)
+      .filter((t): t is ShopTransaction => Boolean(t));
+    window.localStorage.setItem(TRANSACTIONS_CACHE_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * Safely merges remote Supabase accounts with existing/cached accounts.
- * - Never wipes out existing/cached accounts if remoteAccounts is empty (e.g. failed or empty response).
- * - When remoteAccounts is non-empty, updates all synced accounts with live Supabase data,
- *   excludes explicitly deletedIds, and preserves any locally cached accounts that were not
- *   previously known to be deleted remotely.
+ * - Never wipes out existing/cached accounts if remoteAccounts is empty (e.g. failed/offline response).
+ * - When remoteAccounts is non-empty, Supabase is authoritative across Mobile & PC so stale cached
+ *   accounts deleted on another device are NEVER resurrected on page reload.
+ * - Only preserves accounts in `pendingLocalIds` (just created in this session before sync caught up).
  */
 export function mergeAccountsSafely(
   remoteAccounts: unknown[],
@@ -144,10 +207,11 @@ export function mergeAccountsSafely(
   opts?: {
     deletedIds?: Set<string>;
     knownRemoteIds?: Set<string>;
+    pendingLocalIds?: Set<string>;
   }
 ): ShopAccount[] {
   const deletedIds = opts?.deletedIds;
-  const knownRemoteIds = opts?.knownRemoteIds;
+  const pendingLocalIds = opts?.pendingLocalIds;
 
   const cleanExisting = (Array.isArray(existingAccounts) ? existingAccounts : [])
     .map(sanitizeShopAccount)
@@ -159,32 +223,30 @@ export function mergeAccountsSafely(
     .filter((a): a is ShopAccount => Boolean(a))
     .filter((a) => !deletedIds?.has(a.id));
 
-  // CRITICAL: Never wipe existing accounts when remote returns empty/failed!
+  // CRITICAL: Never wipe existing accounts when offline/empty remote response!
   if (cleanRemote.length === 0) {
     return cleanExisting;
   }
 
-  const remoteIdSet = new Set(cleanRemote.map((a) => a.id));
+  const existingById = new Map(cleanExisting.map((a) => [a.id, a]));
   const mergedMap = new Map<string, ShopAccount>();
 
-  // First carry forward existing accounts that weren't deleted on remote during this session
-  for (const acc of cleanExisting) {
-    if (!remoteIdSet.has(acc.id)) {
-      if (knownRemoteIds && knownRemoteIds.has(acc.id)) {
-        // Was previously returned by Supabase and now intentionally removed remotely
-        continue;
-      }
-      mergedMap.set(acc.id, acc);
-    }
-  }
-
-  // Overlay all live Supabase rows (authoritative balances/names/categories)
+  // Overlay all live Supabase rows (authoritative cross-device Mobile <-> PC truth)
   for (const acc of cleanRemote) {
-    const prev = cleanExisting.find((e) => e.id === acc.id);
+    const prev = existingById.get(acc.id);
     mergedMap.set(acc.id, {
       ...acc,
       mobile: acc.mobile || prev?.mobile,
     });
+  }
+
+  // Only keep unsynced accounts created in the current in-memory session
+  if (pendingLocalIds && pendingLocalIds.size > 0) {
+    for (const acc of cleanExisting) {
+      if (!mergedMap.has(acc.id) && pendingLocalIds.has(acc.id)) {
+        mergedMap.set(acc.id, acc);
+      }
+    }
   }
 
   return Array.from(mergedMap.values());

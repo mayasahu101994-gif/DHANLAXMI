@@ -19,12 +19,14 @@ import {
   UserPlus,
 } from 'lucide-react';
 import type {
+  BucketType,
   KhatabookAccountMode,
   KhatabookAccountModeRecord,
   MainHisabPushRequest,
   StaffMember,
   StandaloneKhatabookEntry,
 } from '../types/hisab';
+import type { BatchBucketPushModalRequest } from './BatchBucketPushModal';
 import { formatINR } from '../lib/accounting';
 import {
   computeStandaloneKhatabookParties,
@@ -48,6 +50,7 @@ interface StandaloneKhatabookSectionProps {
     extraPartyKeys: string[];
   }) => Promise<{ movedEntries: number; addedEntries: number; deletedParties: number }>;
   onRequestMainPush: (req: MainHisabPushRequest) => void;
+  onRequestBatchPush?: (req: BatchBucketPushModalRequest) => void;
   onOpenKhatabookImporter: () => void;
 }
 
@@ -92,6 +95,7 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
   onDeleteEntriesBatch,
   onMergePartiesToSingleTarget,
   onRequestMainPush,
+  onRequestBatchPush,
   onOpenKhatabookImporter,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -967,6 +971,57 @@ export const StandaloneKhatabookSection: React.FC<StandaloneKhatabookSectionProp
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {selectedVisibleEntries.length > 0 && onRequestBatchPush && (
+                  <>
+                    {(
+                      [
+                        {
+                          bucket: 'bucket1' as BucketType,
+                          label: `🔵 Assets (${selectedVisibleEntries.length})`,
+                          cls: 'border-blue-300 bg-blue-600 text-white hover:bg-blue-700',
+                        },
+                        {
+                          bucket: 'bucket3' as BucketType,
+                          label: `🟢 Loan (${selectedVisibleEntries.length})`,
+                          cls: 'border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700',
+                        },
+                        {
+                          bucket: 'bucket2' as BucketType,
+                          label: `🔴 Udhari (${selectedVisibleEntries.length})`,
+                          cls: 'border-rose-300 bg-rose-600 text-white hover:bg-rose-700',
+                        },
+                      ] as const
+                    ).map((btn) => (
+                      <button
+                        key={btn.bucket}
+                        type="button"
+                        onClick={() =>
+                          onRequestBatchPush({
+                            targetBucket: btn.bucket,
+                            sourceOrigin: 'khatabook',
+                            title: openedPartySummary
+                              ? `${openedPartySummary.partyName} (${selectedVisibleEntries.length} selected)`
+                              : `Khatabook (${selectedVisibleEntries.length} selected)`,
+                            items: selectedVisibleEntries.map((e) => ({
+                              id: e.id,
+                              partyName: e.partyName,
+                              amount: Number(e.amount || 0),
+                              direction: e.direction,
+                              date: e.date,
+                              note: e.note || `[Khatabook] ${e.partyName}`,
+                              khatabookEntryId: e.id,
+                            })),
+                          })
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${btn.cls}`}
+                      >
+                        <ArrowUpRight className="h-3 w-3" />
+                        {btn.label}
+                      </button>
+                    ))}
+                  </>
+                )}
+
                 {selectedVisibleEntries.length > 0 && (
                   <button
                     type="button"

@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Search, Trash2, MessageCircle, BookOpen, Undo2, X, Pencil, ArrowLeftRight } from 'lucide-react';
-import type { ShopAccount, ShopTransaction, SwipeConvertModalRequest } from '../types/hisab';
+import { Search, Trash2, MessageCircle, BookOpen, Undo2, X, Pencil, ArrowLeftRight, ArrowUpRight } from 'lucide-react';
+import type { BucketType, ShopAccount, ShopTransaction, SwipeConvertModalRequest } from '../types/hisab';
+import type { BatchBucketPushModalRequest } from './BatchBucketPushModal';
 import type { KioskPresetId } from './QuickEntryPanel';
 import {
   formatINR,
   getItrTagLabel,
+  getTransactionRawDeltas,
   getTransactionVisualMeta,
   isSingleAccountDebit,
   isZeroImpactVerification,
@@ -19,6 +21,7 @@ interface LedgerFeedProps {
     txs: ShopTransaction[],
     onCompleted?: () => void
   ) => void;
+  onRequestBatchPush?: (req: BatchBucketPushModalRequest) => void;
   onEditTx?: (tx: ShopTransaction) => void;
   onOpenPassbook: (account: ShopAccount) => void;
   onOpenSwipeConvert?: (req: SwipeConvertModalRequest) => void;
@@ -32,6 +35,7 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
   accounts,
   periodLabel,
   onRequestTxAction,
+  onRequestBatchPush,
   onEditTx,
   onOpenPassbook,
   onOpenSwipeConvert,
@@ -201,6 +205,62 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {onRequestBatchPush && (
+                <>
+                  {(
+                    [
+                      {
+                        bucket: 'bucket1' as BucketType,
+                        label: `🔵 Push → Assets (${selectedTxs.length})`,
+                        cls: 'bg-blue-600 hover:bg-blue-700',
+                      },
+                      {
+                        bucket: 'bucket3' as BucketType,
+                        label: `🟢 Push → Loan (${selectedTxs.length})`,
+                        cls: 'bg-emerald-600 hover:bg-emerald-700',
+                      },
+                      {
+                        bucket: 'bucket2' as BucketType,
+                        label: `🔴 Push → Udhari (${selectedTxs.length})`,
+                        cls: 'bg-rose-600 hover:bg-rose-700',
+                      },
+                    ] as const
+                  ).map((btn) => (
+                    <button
+                      key={btn.bucket}
+                      type="button"
+                      onClick={() =>
+                        onRequestBatchPush({
+                          targetBucket: btn.bucket,
+                          sourceOrigin: 'ledger',
+                          title: `Ledger (${selectedTxs.length} entries)`,
+                          items: selectedTxs.map((tx) => {
+                            const deltas = getTransactionRawDeltas(tx);
+                            const primaryAccId = tx.to_account_id || tx.from_account_id;
+                            const primaryDelta = deltas[primaryAccId] ?? 0;
+                            const party =
+                              accMap[tx.to_account_id]?.name ||
+                              accMap[tx.from_account_id]?.name ||
+                              `Tx #${tx.id}`;
+                            return {
+                              id: String(tx.id),
+                              partyName: party,
+                              amount: Math.abs(Math.round(Number(tx.amount || 0))),
+                              direction: primaryDelta > 0 ? 'mila' : 'diya',
+                              date: (tx.created_at || new Date().toISOString()).slice(0, 10),
+                              note: tx.note || tx.source || party,
+                            };
+                          }),
+                        })
+                      }
+                      className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-white ${btn.cls}`}
+                    >
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                      {btn.label}
+                    </button>
+                  ))}
+                </>
+              )}
               <button
                 type="button"
                 onClick={() =>
