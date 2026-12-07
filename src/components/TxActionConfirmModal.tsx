@@ -170,9 +170,16 @@ export const TxActionConfirmModal: React.FC<TxActionConfirmModalProps> = ({
                       </div>
                       <div className="text-[11px] text-slate-500 truncate">{tx.note || tx.source}</div>
                     </div>
-                    <span className="font-mono font-bold text-slate-900 shrink-0">
-                      {formatINR(tx.amount)}
-                    </span>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono font-bold text-slate-900">
+                        {formatINR(tx.amount)}
+                      </div>
+                      {tx.fee > 0 && (
+                        <div className="font-mono text-[10px] font-semibold text-emerald-700">
+                          + Comm {formatINR(tx.fee)}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               })}

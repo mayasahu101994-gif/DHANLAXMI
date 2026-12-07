@@ -476,9 +476,9 @@ export function getTransactionRawDeltas(tx: ShopTransaction): Record<string, num
   deltas[tx.from_account_id] = (deltas[tx.from_account_id] || 0) + amt;
 
   const noteLower = (tx.note || '').toLowerCase();
-  if (src.includes('loan emi') || noteLower.includes('[itr: loan emi')) {
-    const pMatch = noteLower.match(/principal[:\s₹]*([0-9,]+(?:\.[0-9]+)?)/i);
-    const principal = pMatch ? Number(pMatch[1].replace(/,/g, '')) : amt;
+  const pMatch = noteLower.match(/principal[:\s₹]*([0-9,]+(?:\.[0-9]+)?)/i);
+  if ((src.includes('loan emi & byaj') || noteLower.includes('[itr: loan emi & byaj]')) && pMatch) {
+    const principal = Number(pMatch[1].replace(/,/g, ''));
     if (principal > 0) {
       deltas[tx.to_account_id] = (deltas[tx.to_account_id] || 0) - principal;
     }
@@ -487,9 +487,14 @@ export function getTransactionRawDeltas(tx: ShopTransaction): Record<string, num
 
   deltas[tx.to_account_id] = (deltas[tx.to_account_id] || 0) - amt;
 
-  // For AEPS/DMT where fee was recorded into Cash Galla (if fee > 0 and source indicates AEPS/DMT)
-  if (fee > 0 && (src.includes('aeps') || src.includes('dmt'))) {
-    // Cash Galla received fee as Debit (-fee)
+  // For AEPS/DMT or Money Transfer where commission/fee was included in Cash Galla
+  const includesCommInCash =
+    src.includes('aeps') ||
+    src.includes('dmt') ||
+    src.includes('money transfer + comm') ||
+    noteLower.includes('[comm→cash');
+  if (fee > 0 && includesCommInCash) {
+    // Cash Galla received/paid fee as Debit (-fee)
     const cashId = src.includes('aeps') ? tx.from_account_id : tx.to_account_id;
     deltas[cashId] = (deltas[cashId] || 0) - fee;
   }

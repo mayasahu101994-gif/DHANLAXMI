@@ -321,7 +321,7 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
                   <th className="px-4 py-3">Accounts (Cr. → Dr.)</th>
                   <th className="px-4 py-3">Narration &amp; Source</th>
                   <th className="px-4 py-3 text-right">Amount</th>
-                  <th className="px-4 py-3 text-right">Fee</th>
+                  <th className="px-4 py-3 text-right">Commission / Fee</th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>

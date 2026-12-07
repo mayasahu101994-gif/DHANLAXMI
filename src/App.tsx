@@ -1466,7 +1466,11 @@ export default function App() {
     accountsRef.current = accountsRef.current.map((a) =>
       a.id === accountId ? normalizedRow : a
     );
-    setAccounts((prev) => prev.map((a) => (a.id === accountId ? normalizedRow : a)));
+    setAccounts((prev) => {
+      const next = prev.map((a) => (a.id === accountId ? normalizedRow : a));
+      overwriteLocalAccountsCache(next, 'cloud');
+      return next;
+    });
 
     const afterRaw = Number(normalizedRow.balance || 0);
     return {
@@ -1496,6 +1500,8 @@ export default function App() {
   }): Promise<{ kycRecord?: WalkInCustomer; changes: BalanceChangeRecord[]; txId?: number }> => {
     const amt = Number(payload.amount);
     const fee = Number(payload.fee || 0);
+
+    recordBalanceCheckpoint('Before Quick Entry', 'entry', accountsRef.current, { force: true });
 
     let insertFrom = payload.fromAccountId;
     let insertTo = payload.toAccountId;
@@ -1587,12 +1593,17 @@ export default function App() {
 
     const insertedTxId = (insertedTx as ShopTransaction | undefined)?.id;
     if (insertedTx) {
-      setTransactions((prev) =>
-        prev.some((t) => t.id === (insertedTx as ShopTransaction).id)
+      setTransactions((prev) => {
+        const nextTxs = prev.some((t) => t.id === (insertedTx as ShopTransaction).id)
           ? prev
-          : [insertedTx as ShopTransaction, ...prev]
-      );
+          : [insertedTx as ShopTransaction, ...prev];
+        overwriteLocalTransactionsCache(nextTxs);
+        return nextTxs;
+      });
     }
+    saveAccountsBackupSnapshot(accountsRef.current, 'quick-entry');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(new Date().toISOString());
 
     publishBalanceUpdate(
       'Quick Entry',
@@ -1756,17 +1767,38 @@ export default function App() {
     for (const tx of txs) {
       const deltas = getTransactionRawDeltas(tx);
       for (const [accId, delta] of Object.entries(deltas)) {
-        if (delta !== 0) {
+        if (Math.abs(delta) >= 0.01) {
           revertByAcc[accId] = (revertByAcc[accId] || 0) - delta;
         }
       }
     }
-    const changes: BalanceChangeRecord[] = [];
-    for (const [accId, revDelta] of Object.entries(revertByAcc)) {
-      if (Math.abs(revDelta) > 0.01) {
-        changes.push(await applyAccountDelta(accId, revDelta));
+
+    const affectedAccIds = Object.entries(revertByAcc)
+      .filter(([, revDelta]) => Math.abs(revDelta) > 0.01)
+      .map(([accId]) => accId);
+
+    // Pre-verify all affected accounts exist in Supabase before mutating so both accounts always revert atomically
+    if (affectedAccIds.length > 0) {
+      const { data: verifiedAccs, error: verifyErr } = await supabase
+        .from('shop_accounts')
+        .select('id')
+        .eq('shop_id', SHOP_ID)
+        .in('id', affectedAccIds);
+      if (verifyErr) throw new Error(verifyErr.message);
+      const foundSet = new Set(((verifiedAccs || []) as Array<{ id: string }>).map((a) => a.id));
+      const missingIds = affectedAccIds.filter((id) => !foundSet.has(id));
+      if (missingIds.length > 0) {
+        const missingNames = missingIds.map((id) => accMap[id]?.name || id).join(', ');
+        throw new Error(`Cannot revert — linked account missing in Supabase: ${missingNames}`);
       }
     }
+
+    const changes: BalanceChangeRecord[] = [];
+    for (const accId of affectedAccIds) {
+      const revDelta = revertByAcc[accId];
+      changes.push(await applyAccountDelta(accId, revDelta));
+    }
+
     const ids = txs.map((t) => t.id);
     const { error } = await supabase
       .from('shop_transactions')
@@ -1774,8 +1806,14 @@ export default function App() {
       .in('id', ids)
       .eq('shop_id', SHOP_ID);
     if (error) throw new Error(error.message);
+    for (const id of ids) deletedTxIdsRef.current.add(id);
+
     const idSet = new Set(ids);
-    setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
+    setTransactions((prev) => {
+      const nextTxs = prev.filter((t) => !idSet.has(t.id));
+      overwriteLocalTransactionsCache(nextTxs);
+      return nextTxs;
+    });
 
     // Unlink any WalkInCustomer records referencing undone transaction IDs without deleting their KYC profile
     const affectedKycs = walkInCustomers.filter((c) => c.txId && idSet.has(c.txId));
@@ -1791,9 +1829,63 @@ export default function App() {
       }
     }
 
+    // Keep undoStack & redoStack aligned so Redo restores BOTH accounts & transactions cleanly
+    const redoAccountSnapshots: BucketUndoRedoAccountSnapshot[] = changes.map((c) => {
+      const acc = accountsRef.current.find((a) => a.id === c.accountId);
+      return {
+        accountId: c.accountId,
+        accountName: c.accountName,
+        category: acc?.category || 'Cash',
+        opening: acc?.opening ?? 0,
+        existedBefore: true,
+        existedAfter: true,
+        // After Undo: restored prior balance is c.afterRaw; post-entry balance for Redo is c.beforeRaw
+        beforeRaw: c.afterRaw,
+        afterRaw: c.beforeRaw,
+      };
+    });
+    const redoAction: BucketUndoRedoAction = {
+      id: `act_undo_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      label:
+        txs.length === 1
+          ? `${txs[0].note || txs[0].source || `Entry #${txs[0].id}`}`
+          : `${txs.length} Entries`,
+      buckets: deriveBucketsFromChanges(changes),
+      accountChanges: redoAccountSnapshots,
+      txIds: [],
+      txSnapshots: txs.map((t) => ({
+        from_account_id: t.from_account_id,
+        to_account_id: t.to_account_id,
+        amount: t.amount,
+        fee: t.fee,
+        note: t.note,
+        staff: t.staff,
+        source: t.source,
+        created_at: t.created_at,
+      })),
+      timestamp: new Date().toISOString(),
+    };
+    setUndoStack((prev) =>
+      prev.filter((a) => {
+        if (a.txIds.length === 0) return true;
+        return !a.txIds.every((txId) => idSet.has(txId));
+      })
+    );
+    if (redoAccountSnapshots.length > 0 || redoAction.txSnapshots.length > 0) {
+      setRedoStack((prev) => [redoAction, ...prev].slice(0, 25));
+    }
+
+    overwriteLocalAccountsCache(accountsRef.current, 'cloud');
+    saveAccountsBackupSnapshot(accountsRef.current, 'undo');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(new Date().toISOString());
+
     if (changes.length > 0) {
       publishBalanceUpdate(`Undo (${txs.length} entry)`, changes);
     } else {
+      recordBalanceCheckpoint(`After Undo (${txs.length} entry)`, 'undo', accountsRef.current, {
+        force: true,
+      });
       setLastBalanceUpdate(null);
       showToast(`↩️ Undid ${txs.length} entry cleanly.`);
     }
@@ -1918,10 +2010,15 @@ export default function App() {
 
       if (error) throw new Error(error.message);
       if (updatedTx) {
-        setTransactions((prev) =>
-          prev.map((t) => (t.id === original.id ? (updatedTx as ShopTransaction) : t))
-        );
+        setTransactions((prev) => {
+          const nextTxs = prev.map((t) => (t.id === original.id ? (updatedTx as ShopTransaction) : t));
+          overwriteLocalTransactionsCache(nextTxs);
+          return nextTxs;
+        });
       }
+      saveAccountsBackupSnapshot(accountsRef.current, 'edit-tx');
+      setSyncSource('cloud_synced');
+      setLastSyncedAt(new Date().toISOString());
 
       if (changes.length > 0) {
         publishBalanceUpdate(`Edit Entry #${original.id}`, changes);
@@ -2399,6 +2496,9 @@ export default function App() {
   ) => {
     const amt = Number(alert.detected_amount || 0);
     if (amt <= 0) return;
+    recordBalanceCheckpoint(`Before SMS Alert (${alert.source_app})`, 'entry', accountsRef.current, {
+      force: true,
+    });
     const changes: BalanceChangeRecord[] = [];
 
     if (mode === 'transfer') {
@@ -2439,23 +2539,72 @@ export default function App() {
       .eq('shop_id', SHOP_ID);
 
     setAlerts((prev) => prev.map((a) => (a.id === alert.id ? { ...a, status: 'posted' } : a)));
-    if (txData) {
-      setTransactions((prev) =>
-        prev.some((t) => t.id === (txData as ShopTransaction).id)
+    const insertedTx = txData as ShopTransaction | undefined;
+    if (insertedTx) {
+      setTransactions((prev) => {
+        const nextTxs = prev.some((t) => t.id === insertedTx.id)
           ? prev
-          : [txData as ShopTransaction, ...prev]
-      );
+          : [insertedTx, ...prev];
+        overwriteLocalTransactionsCache(nextTxs);
+        return nextTxs;
+      });
     }
+    saveAccountsBackupSnapshot(accountsRef.current, 'sms-alert');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(new Date().toISOString());
+
     publishBalanceUpdate(
       `SMS Alert (${alert.source_app})`,
       changes,
-      txData ? [(txData as ShopTransaction).id] : undefined
+      insertedTx ? [insertedTx.id] : undefined
     );
+    if (changes.length > 0) {
+      pushUndoRedoAction({
+        label: `SMS Alert (${alert.source_app})`,
+        buckets: deriveBucketsFromChanges(changes),
+        accountChanges: changes.map((c) => {
+          const acc = accountsRef.current.find((a) => a.id === c.accountId);
+          return {
+            accountId: c.accountId,
+            accountName: c.accountName,
+            category: acc?.category || 'Bank',
+            opening: acc?.opening ?? 0,
+            existedBefore: true,
+            existedAfter: true,
+            beforeRaw: c.beforeRaw,
+            afterRaw: c.afterRaw,
+          };
+        }),
+        txIds: insertedTx ? [insertedTx.id] : [],
+        txSnapshots: insertedTx
+          ? [
+              {
+                from_account_id: insertedTx.from_account_id,
+                to_account_id: insertedTx.to_account_id,
+                amount: insertedTx.amount,
+                fee: insertedTx.fee,
+                note: insertedTx.note,
+                staff: insertedTx.staff,
+                source: insertedTx.source,
+                created_at: insertedTx.created_at,
+              },
+            ]
+          : [],
+      });
+    }
   };
 
   const handleConfirmScannerOrUpiEntry = async (finalData: PendingScannerConfirm) => {
     const amt = Number(finalData.amount || 0);
+    const fee = Math.max(0, Number(finalData.fee || 0));
     if (!amt || amt <= 0) throw new Error('Valid positive amount is required');
+
+    recordBalanceCheckpoint(
+      `Before ${finalData.flow === 'scanner_credit' ? 'Scanner Credit' : 'UPI Transfer / Pay'}`,
+      'entry',
+      accountsRef.current,
+      { force: true }
+    );
 
     const hasCounterparty =
       Boolean(finalData.counterpartyAccountId) &&
@@ -2486,11 +2635,18 @@ export default function App() {
         finalData.note ? ` — ${finalData.note}` : ''
       }`;
     } else {
-      // Outgoing UPI Transfer: Cr. Selected UPI/Bank/Portal (-Asset => raw +amt)
-      // For Money Transfer, counterpartyAccountId is Cash Galla -> Dr. Cash Galla (+Cash => raw -amt)
+      // Outgoing UPI Transfer: Cr. Selected UPI/Bank/Portal (-Asset => raw +amt, principal EXACT)
+      // For Money Transfer, counterpartyAccountId is Cash Galla -> Dr. Cash Galla (+Cash => raw -(amt + optional fee))
+      const addCommToCash =
+        finalData.purposeType === 'money_transfer' &&
+        hasCounterparty &&
+        fee > 0 &&
+        finalData.includeCommissionInCashGalla !== false;
+
       changes.push(await applyAccountDelta(finalData.linkedAccountId, amt));
       if (hasCounterparty && finalData.counterpartyAccountId) {
-        changes.push(await applyAccountDelta(finalData.counterpartyAccountId, -amt));
+        const cashRawDelta = addCommToCash ? -(amt + fee) : -amt;
+        changes.push(await applyAccountDelta(finalData.counterpartyAccountId, cashRawDelta));
         insertFrom = finalData.linkedAccountId;
         insertTo = finalData.counterpartyAccountId;
       }
@@ -2504,14 +2660,24 @@ export default function App() {
           : '';
       finalSource =
         finalData.purposeType === 'money_transfer'
-          ? 'Money Transfer (UPI/Bank → Cash Galla)'
+          ? addCommToCash
+            ? 'Money Transfer + Comm (UPI/Bank → Cash Galla)'
+            : 'Money Transfer (UPI/Bank → Cash Galla)'
           : finalData.alertId
           ? 'UPI Transfer Outgoing (Cr. -Asset · SMS Alert)'
           : 'UPI Transfer Outgoing (Cr. -Asset)';
+      const commTag =
+        addCommToCash && !finalData.note.toLowerCase().includes('[comm→cash')
+          ? ` [Comm→Cash: ₹${fee}]`
+          : fee > 0 && !finalData.note.toLowerCase().includes('commission')
+          ? ` [Commission: ₹${fee}]`
+          : '';
       finalNote =
         finalData.purposeType === 'money_transfer'
-          ? `[Money Transfer] ${finalData.note || 'UPI/Bank Debited → Cash Galla Credited'}`
-          : `${itrPrefix}[UPI Transfer Out] ${finalData.note || 'Outgoing UPI Payment'}`;
+          ? `[Money Transfer] ${
+              finalData.note || 'UPI/Bank Debited → Cash Galla Credited'
+            }${commTag}`
+          : `${itrPrefix}[UPI Transfer Out] ${finalData.note || 'Outgoing UPI Payment'}${commTag}`;
     }
 
     let kycRecordToSave: WalkInCustomer | null = null;
@@ -2548,7 +2714,7 @@ export default function App() {
         from_account_id: insertFrom,
         to_account_id: insertTo,
         amount: amt,
-        fee: Number(finalData.fee || 0),
+        fee,
         note: finalNote,
         staff,
         source: finalSource,
@@ -2569,16 +2735,19 @@ export default function App() {
       );
     }
 
-    if (txData) {
-      setTransactions((prev) =>
-        prev.some((t) => t.id === (txData as ShopTransaction).id)
+    const insertedTx = txData as ShopTransaction | undefined;
+    if (insertedTx) {
+      setTransactions((prev) => {
+        const nextTxs = prev.some((t) => t.id === insertedTx.id)
           ? prev
-          : [txData as ShopTransaction, ...prev]
-      );
+          : [insertedTx, ...prev];
+        overwriteLocalTransactionsCache(nextTxs);
+        return nextTxs;
+      });
       if (kycRecordToSave) {
         const linkedKyc: WalkInCustomer = {
           ...kycRecordToSave,
-          txId: (txData as ShopTransaction).id,
+          txId: insertedTx.id,
         };
         setWalkInCustomers((prev) => {
           const next = mergeKycCustomers([linkedKyc], prev);
@@ -2597,11 +2766,51 @@ export default function App() {
       }
     }
 
+    overwriteLocalAccountsCache(accountsRef.current, 'cloud');
+    saveAccountsBackupSnapshot(accountsRef.current, 'upi-scanner-entry');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(new Date().toISOString());
+
+    const actionTitle = finalData.flow === 'scanner_credit' ? 'Scanner Credit' : 'UPI Transfer / Pay';
     publishBalanceUpdate(
-      finalData.flow === 'scanner_credit' ? 'Scanner Credit' : 'UPI Transfer / Pay',
+      actionTitle,
       changes,
-      txData ? [(txData as ShopTransaction).id] : undefined
+      insertedTx ? [insertedTx.id] : undefined
     );
+    if (changes.length > 0) {
+      pushUndoRedoAction({
+        label: finalData.scannerName || actionTitle,
+        buckets: deriveBucketsFromChanges(changes),
+        accountChanges: changes.map((c) => {
+          const acc = accountsRef.current.find((a) => a.id === c.accountId);
+          return {
+            accountId: c.accountId,
+            accountName: c.accountName,
+            category: acc?.category || 'Bank',
+            opening: acc?.opening ?? 0,
+            existedBefore: true,
+            existedAfter: true,
+            beforeRaw: c.beforeRaw,
+            afterRaw: c.afterRaw,
+          };
+        }),
+        txIds: insertedTx ? [insertedTx.id] : [],
+        txSnapshots: insertedTx
+          ? [
+              {
+                from_account_id: insertedTx.from_account_id,
+                to_account_id: insertedTx.to_account_id,
+                amount: insertedTx.amount,
+                fee: insertedTx.fee,
+                note: insertedTx.note,
+                staff: insertedTx.staff,
+                source: insertedTx.source,
+                created_at: insertedTx.created_at,
+              },
+            ]
+          : [],
+      });
+    }
     setPendingConfirmQueue((prev) => prev.slice(1));
   };
 
@@ -2643,6 +2852,9 @@ export default function App() {
     receiveToAccountId: string,
     amount: number
   ) => {
+    recordBalanceCheckpoint(`Before Udhaar Settlement (${udhariAccount.name})`, 'entry', accountsRef.current, {
+      force: true,
+    });
     const c1 = await applyAccountDelta(udhariAccount.id, amount);
     const c2 = await applyAccountDelta(receiveToAccountId, -amount);
 
@@ -2662,14 +2874,54 @@ export default function App() {
       .single();
 
     if (error) throw new Error(error.message);
-    if (txData) {
-      setTransactions((prev) => [txData as ShopTransaction, ...prev]);
+    const insertedTx = txData as ShopTransaction | undefined;
+    if (insertedTx) {
+      setTransactions((prev) => {
+        const nextTxs = [insertedTx, ...prev];
+        overwriteLocalTransactionsCache(nextTxs);
+        return nextTxs;
+      });
     }
+    saveAccountsBackupSnapshot(accountsRef.current, 'udhaar-settlement');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(new Date().toISOString());
     publishBalanceUpdate(
       'Udhaar Settlement',
       [c1, c2],
-      txData ? [(txData as ShopTransaction).id] : undefined
+      insertedTx ? [insertedTx.id] : undefined
     );
+    pushUndoRedoAction({
+      label: `Udhaar Settlement (${udhariAccount.name})`,
+      buckets: deriveBucketsFromChanges([c1, c2]),
+      accountChanges: [c1, c2].map((c) => {
+        const acc = accountsRef.current.find((a) => a.id === c.accountId);
+        return {
+          accountId: c.accountId,
+          accountName: c.accountName,
+          category: acc?.category || 'Udhari',
+          opening: acc?.opening ?? 0,
+          existedBefore: true,
+          existedAfter: true,
+          beforeRaw: c.beforeRaw,
+          afterRaw: c.afterRaw,
+        };
+      }),
+      txIds: insertedTx ? [insertedTx.id] : [],
+      txSnapshots: insertedTx
+        ? [
+            {
+              from_account_id: insertedTx.from_account_id,
+              to_account_id: insertedTx.to_account_id,
+              amount: insertedTx.amount,
+              fee: insertedTx.fee,
+              note: insertedTx.note,
+              staff: insertedTx.staff,
+              source: insertedTx.source,
+              created_at: insertedTx.created_at,
+            },
+          ]
+        : [],
+    });
   };
 
   const handleImportOption1 = async (
@@ -3757,9 +4009,18 @@ export default function App() {
               .single();
             if (error) throw new Error(error.message);
             if (data) {
-              setAccounts((prev) =>
-                prev.map((a) => (a.id === ch.accountId ? (data as ShopAccount) : a))
+              const restoredAcc: ShopAccount = {
+                ...(data as ShopAccount),
+                balance: Number((data as ShopAccount).balance ?? ch.beforeRaw),
+              };
+              accountsRef.current = accountsRef.current.map((a) =>
+                a.id === ch.accountId ? restoredAcc : a
               );
+              setAccounts((prev) => {
+                const next = prev.map((a) => (a.id === ch.accountId ? restoredAcc : a));
+                overwriteLocalAccountsCache(next, 'cloud');
+                return next;
+              });
             }
             liveChanges.push({
               accountId: ch.accountId,
@@ -3835,9 +4096,18 @@ export default function App() {
               .single();
             if (error) throw new Error(error.message);
             if (data) {
-              setAccounts((prev) =>
-                prev.map((a) => (a.id === ch.accountId ? (data as ShopAccount) : a))
+              const redoneAcc: ShopAccount = {
+                ...(data as ShopAccount),
+                balance: Number((data as ShopAccount).balance ?? ch.afterRaw),
+              };
+              accountsRef.current = accountsRef.current.map((a) =>
+                a.id === ch.accountId ? redoneAcc : a
               );
+              setAccounts((prev) => {
+                const next = prev.map((a) => (a.id === ch.accountId ? redoneAcc : a));
+                overwriteLocalAccountsCache(next, 'cloud');
+                return next;
+              });
             }
             liveChanges.push({
               accountId: ch.accountId,
@@ -3865,7 +4135,11 @@ export default function App() {
             for (const id of chunk) deletedTxIdsRef.current.add(id);
           }
           const idSet = new Set(action.txIds);
-          setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
+          setTransactions((prev) => {
+            const nextTxs = prev.filter((t) => !idSet.has(t.id));
+            overwriteLocalTransactionsCache(nextTxs);
+            return nextTxs;
+          });
         }
         setUndoStack((prev) => prev.filter((a) => a.id !== action.id));
         setRedoStack((prev) => [action, ...prev].slice(0, 25));
@@ -3898,7 +4172,9 @@ export default function App() {
             setTransactions((prev) => {
               const existingIds = new Set(prev.map((t) => t.id));
               const fresh = insertedAll.filter((t) => !existingIds.has(t.id)).reverse();
-              return [...fresh, ...prev];
+              const nextTxs = [...fresh, ...prev];
+              overwriteLocalTransactionsCache(nextTxs);
+              return nextTxs;
             });
           }
         }
@@ -3906,6 +4182,11 @@ export default function App() {
         setRedoStack((prev) => prev.filter((a) => a.id !== action.id));
         setUndoStack((prev) => [nextAction, ...prev].slice(0, 25));
       }
+
+      overwriteLocalAccountsCache(accountsRef.current, 'cloud');
+      saveAccountsBackupSnapshot(accountsRef.current, isUndo ? 'undo' : 'redo');
+      setSyncSource('cloud_synced');
+      setLastSyncedAt(new Date().toISOString());
 
       if (liveChanges.length > 0) {
         publishBalanceUpdate(
@@ -4935,6 +5216,13 @@ export default function App() {
         throw new Error('Source and Target accounts must be different.');
       }
 
+      recordBalanceCheckpoint(
+        `Before Swipe ${formatINR(amt)} (${sourceAcc.name} → ${targetAcc.name})`,
+        'edit',
+        accountsRef.current,
+        { force: true }
+      );
+
       const outcome = computeSwipeAmountOutcome(
         sourceAcc,
         targetAcc,
@@ -5015,15 +5303,15 @@ export default function App() {
         .insert(txPayloads)
         .select();
       if (txErr) throw new Error(txErr.message);
-      let swipeTxIds: number[] = [];
-      if (insertedTxs && insertedTxs.length > 0) {
-        swipeTxIds = (insertedTxs as ShopTransaction[]).map((t) => t.id);
+      const insertedList = (insertedTxs || []) as ShopTransaction[];
+      const swipeTxIds = insertedList.map((t) => t.id);
+      if (insertedList.length > 0) {
         setTransactions((prev) => {
           const existingIds = new Set(prev.map((t) => t.id));
-          const fresh = (insertedTxs as ShopTransaction[])
-            .filter((t) => !existingIds.has(t.id))
-            .reverse();
-          return [...fresh, ...prev];
+          const fresh = insertedList.filter((t) => !existingIds.has(t.id)).reverse();
+          const nextTxs = [...fresh, ...prev];
+          overwriteLocalTransactionsCache(nextTxs);
+          return nextTxs;
         });
       }
 
@@ -5031,11 +5319,45 @@ export default function App() {
         learnGreenDebitAccounts([targetAcc]);
       }
 
+      overwriteLocalAccountsCache(accountsRef.current, 'cloud');
+      saveAccountsBackupSnapshot(accountsRef.current, 'swipe-amount');
+      setSyncSource('cloud_synced');
+      setLastSyncedAt(new Date().toISOString());
+
+      const swipeLabel = `Swipe ${formatINR(amt)} (${sourceAcc.name} → ${targetAcc.name})`;
       publishBalanceUpdate(
-        `Swipe ${formatINR(amt)} (${sourceAcc.name} → ${targetAcc.name})`,
+        swipeLabel,
         [sourceChange, targetChange],
         swipeTxIds
       );
+      pushUndoRedoAction({
+        label: swipeLabel,
+        buckets: deriveBucketsFromChanges([sourceChange, targetChange]),
+        accountChanges: [sourceChange, targetChange].map((c) => {
+          const acc = accountsRef.current.find((a) => a.id === c.accountId);
+          return {
+            accountId: c.accountId,
+            accountName: c.accountName,
+            category: acc?.category || 'Cash',
+            opening: acc?.opening ?? 0,
+            existedBefore: true,
+            existedAfter: true,
+            beforeRaw: c.beforeRaw,
+            afterRaw: c.afterRaw,
+          };
+        }),
+        txIds: swipeTxIds,
+        txSnapshots: insertedList.map((t) => ({
+          from_account_id: t.from_account_id,
+          to_account_id: t.to_account_id,
+          amount: t.amount,
+          fee: t.fee,
+          note: t.note,
+          staff: t.staff,
+          source: t.source,
+          created_at: t.created_at,
+        })),
+      });
       setSwipeConvertRequest(null);
     } finally {
       setSwipeConvertSaving(false);
@@ -6307,7 +6629,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                             </div>
                             {tx.fee > 0 && (
                               <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
-                                +{formatINR(tx.fee)} Fee
+                                +{formatINR(tx.fee)} Comm
                               </div>
                             )}
                           </div>

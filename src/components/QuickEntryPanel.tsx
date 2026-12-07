@@ -175,6 +175,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [upiQuickCreditToAcc, setUpiQuickCreditToAcc] = useState('');
   const [upiQuickDeductGalla, setUpiQuickDeductGalla] = useState(false);
   const [upiQuickAmt, setUpiQuickAmt] = useState('');
+  const [upiQuickFee, setUpiQuickFee] = useState('');
   const [upiQuickFromAcc, setUpiQuickFromAcc] = useState('');
   const [upiQuickToAcc, setUpiQuickToAcc] = useState('');
   const [upiQuickItr, setUpiQuickItr] = useState<ItrClass>('party_other');
@@ -1078,10 +1079,27 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 step="any"
                 value={upiQuickAmt}
                 onChange={(e) => setUpiQuickAmt(e.target.value)}
-                placeholder="e.g. 9000"
+                placeholder="e.g. 2000"
                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm font-bold"
               />
             </div>
+
+            {upiQuickMode === 'upi_debit' && (
+              <div>
+                <label className="mb-1 block font-semibold text-emerald-800">
+                  Commission (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={upiQuickFee}
+                  onChange={(e) => setUpiQuickFee(e.target.value)}
+                  placeholder="e.g. 20 (optional)"
+                  className="h-10 w-full rounded-lg border border-emerald-300 bg-white px-3 font-mono text-sm font-semibold text-emerald-900"
+                />
+              </div>
+            )}
 
             {upiQuickMode === 'upi_debit' && (
               <div>
@@ -1219,6 +1237,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     timestamp: new Date().toISOString(),
                   });
                 } else {
+                  const quickFee = Math.max(0, Number(upiQuickFee || 0));
                   onTriggerScannerConfirm({
                     id: `manual_upi_debit_${Date.now()}`,
                     flow: 'upi_debit',
@@ -1227,11 +1246,13 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     counterpartyAccountId: upiQuickToAcc || undefined,
                     itrClass: upiQuickItr,
                     amount: amt,
+                    fee: quickFee,
                     note: upiQuickNote.trim() || 'Outgoing UPI Transfer',
                     timestamp: new Date().toISOString(),
                   });
                 }
                 setUpiQuickAmt('');
+                setUpiQuickFee('');
                 setUpiQuickNote('');
                 setUpiQuickMode('none');
               }}

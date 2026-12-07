@@ -50,6 +50,8 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   const [deductGalla, setDeductGalla] = useState(false);
   const [itrClass, setItrClass] = useState<ItrClass>('party_other');
   const [amount, setAmount] = useState('');
+  const [fee, setFee] = useState('0');
+  const [includeCommInCashGalla, setIncludeCommInCashGalla] = useState(true);
   const [note, setNote] = useState('');
   const [kycName, setKycName] = useState('');
   const [kycPhone, setKycPhone] = useState('');
@@ -78,6 +80,10 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
     setDeductGalla(pending.purposeType === 'scanner_galla_deduct');
     setItrClass(pending.itrClass || 'party_other');
     setAmount(String(pending.amount || ''));
+    setFee(String(pending.fee ?? 0));
+    setIncludeCommInCashGalla(
+      pending.includeCommissionInCashGalla ?? pending.purposeType === 'money_transfer'
+    );
     setNote(pending.note || '');
     setKycName(pending.kycCustomer?.name || '');
     setKycPhone(pending.kycCustomer?.phone || '');
@@ -101,6 +107,9 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   const isMoneyTransfer = pending.purposeType === 'money_transfer';
   const isScannerGallaDeduct = pending.purposeType === 'scanner_galla_deduct';
   const parsedAmount = Number(amount || 0);
+  const parsedFee = Math.max(0, Number(fee || 0));
+  const effectiveCounterpartyCreditAmt =
+    isMoneyTransfer && includeCommInCashGalla ? parsedAmount + parsedFee : parsedAmount;
 
   const itrLabelMap: Record<ItrClass, string> = {
     dukan_kharch: '🏪 Dukan Kharch (ITR Expense)',
@@ -145,6 +154,8 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
         purposeType: effectivePurpose,
         itrClass: isIncoming ? undefined : itrClass,
         amount: parsedAmount,
+        fee: parsedFee,
+        includeCommissionInCashGalla: isMoneyTransfer ? includeCommInCashGalla : false,
         note: note.trim(),
         kycCustomer: hasInlineKyc
           ? {
@@ -297,13 +308,20 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
               </div>
             </div>
 
-            <div
-              className={`font-mono text-2xl font-extrabold tabular-nums ${
-                isIncoming ? 'text-emerald-700' : 'text-rose-700'
-              }`}
-            >
-              {isIncoming ? '+' : '-'}
-              {formatINR(parsedAmount)}
+            <div className="text-right">
+              <div
+                className={`font-mono text-2xl font-extrabold tabular-nums ${
+                  isIncoming ? 'text-emerald-700' : 'text-rose-700'
+                }`}
+              >
+                {isIncoming ? '+' : '-'}
+                {formatINR(parsedAmount)}
+              </div>
+              {parsedFee > 0 && (
+                <div className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
+                  + Comm {formatINR(parsedFee)}
+                </div>
+              )}
             </div>
           </div>
 
@@ -367,7 +385,9 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                       ? isScannerGallaDeduct
                         ? `${counterpartyAcc.name} (−${formatINR(parsedAmount)})`
                         : isMoneyTransfer
-                        ? `${counterpartyAcc.name} (+${formatINR(parsedAmount)})`
+                        ? `${counterpartyAcc.name} (+${formatINR(effectiveCounterpartyCreditAmt)}${
+                            includeCommInCashGalla && parsedFee > 0 ? ` incl. ₹${parsedFee} Comm` : ''
+                          })`
                         : `${counterpartyAcc.name} (${isIncoming ? 'Cr.' : 'Dr.'})`
                       : pending.receiverInfo
                       ? pending.receiverInfo
@@ -376,7 +396,7 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                       : itrLabelMap[itrClass]}
                   </div>
                   {counterpartyAcc && counterpartyAcc.id !== linkedAccountId && parsedAmount > 0 && (() => {
-                    const delta = isIncoming ? parsedAmount : -parsedAmount;
+                    const delta = isIncoming ? parsedAmount : -effectiveCounterpartyCreditAmt;
                     const beforeRaw = Number(counterpartyAcc.balance || 0);
                     const afterRaw = beforeRaw + delta;
                     const afterMeta = getAccountVisualMeta({ ...counterpartyAcc, balance: afterRaw });
@@ -391,6 +411,21 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                   })()}
                 </div>
               </div>
+
+              {(!isIncoming || parsedFee > 0) && (
+                <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                  <span className="font-medium text-slate-500">Commission / Fee (₹)</span>
+                  <span className="font-mono font-bold text-emerald-700">
+                    {parsedFee > 0
+                      ? `+${formatINR(parsedFee)}${
+                          isMoneyTransfer && includeCommInCashGalla
+                            ? ' (Added to Cash Galla)'
+                            : ' (Tracked — Principal Exact)'
+                        }`
+                      : '₹0'}
+                  </span>
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-3 px-4 py-2.5">
                 <span className="font-medium text-slate-500">Type</span>
@@ -448,10 +483,10 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="mb-1 block font-semibold text-slate-700">
-                    Amount (₹)
+                    Principal Amount (₹)
                   </label>
                   <input
                     type="number"
@@ -460,6 +495,20 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-semibold text-emerald-800">
+                    Commission (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={fee}
+                    onChange={(e) => setFee(e.target.value)}
+                    className="h-10 w-full rounded-lg border border-emerald-300 bg-white px-3 font-mono text-sm font-bold text-emerald-900"
                   />
                 </div>
 
@@ -489,6 +538,22 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                   </select>
                 </div>
               </div>
+
+              {isMoneyTransfer && parsedFee > 0 && (
+                <label className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={includeCommInCashGalla}
+                      onChange={(e) => setIncludeCommInCashGalla(e.target.checked)}
+                    />
+                    <span>Include Commission (+{formatINR(parsedFee)}) in Cash Galla</span>
+                  </span>
+                  <span className="font-mono text-[11px] text-blue-800">
+                    Cash Galla (+): {formatINR(effectiveCounterpartyCreditAmt)}
+                  </span>
+                </label>
+              )}
 
               {isIncoming && cashGallaAcc && cashGallaAcc.id !== linkedAccountId && (
                 <label className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 cursor-pointer">

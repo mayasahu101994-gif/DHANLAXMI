@@ -33,7 +33,7 @@ import {
   getAccountVisualMeta,
   getDisplayBalance,
   getSpecialKhataKind,
-  isSingleAccountDebit,
+  getTransactionRawDeltas,
   isZeroImpactVerification,
 } from '../lib/accounting';
 import {
@@ -118,23 +118,7 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
     const currentRaw = Number(account.balance || 0);
     const deltas: number[] = relatedTxs.map((tx) => {
       if (isZeroImpactVerification(tx)) return 0;
-      const amt = Number(tx.amount || 0);
-      const fee = Number(tx.fee || 0);
-      const src = (tx.source || '').toLowerCase();
-
-      if (tx.from_account_id === tx.to_account_id) {
-        return isSingleAccountDebit(tx) ? -amt : amt;
-      }
-
-      let d = 0;
-      if (tx.from_account_id === account.id) d += amt; // Credited
-      if (tx.to_account_id === account.id) d -= amt; // Debited
-
-      if (fee > 0 && (src.includes('aeps') || src.includes('dmt'))) {
-        const cashId = src.includes('aeps') ? tx.from_account_id : tx.to_account_id;
-        if (cashId === account.id) d -= fee;
-      }
-      return d;
+      return getTransactionRawDeltas(tx)[account.id] || 0;
     });
 
     const totalDelta = deltas.reduce((acc, v) => acc + v, 0);
@@ -540,7 +524,14 @@ export const PassbookModal: React.FC<PassbookModalProps> = ({
                         </td>
                         <td className="px-3 py-2.5 text-slate-800 max-w-sm">
                           <div className="font-medium leading-snug">{r.particulars}</div>
-                          <div className="text-xs text-slate-500">{r.source}</div>
+                          <div className="text-xs text-slate-500">
+                            {r.source}
+                            {txObj && txObj.fee > 0 ? (
+                              <span className="ml-2 font-mono font-semibold text-emerald-700">
+                                · Comm +{formatINR(txObj.fee)}
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5 text-xs text-slate-600 whitespace-nowrap">{r.staff}</td>
                         <td

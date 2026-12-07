@@ -184,6 +184,7 @@ export interface PendingScannerConfirm {
   purposeLabel?: string;
   amount: number;
   fee?: number;
+  includeCommissionInCashGalla?: boolean;
   note: string;
   timestamp: string;
   alertId?: number;
