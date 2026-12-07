@@ -25,12 +25,14 @@ import type {
   ShopQrScanner,
 } from '../types/hisab';
 import {
+  findVyaparAccount,
   formatINR,
   formatRawBalance,
   getAccountBucket,
   getAccountVisualMeta,
   getBaseCategory,
   getDisplayBalance,
+  getSpecialKhataKind,
 } from '../lib/accounting';
 import { compressImageTo150KB } from '../lib/exportUtils';
 import { callGeminiExtract } from '../lib/geminiClient';
@@ -170,13 +172,16 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     [accounts]
   );
 
+  const vyaparAcc = useMemo(() => findVyaparAccount(accounts), [accounts]);
+
   // --- PhonePe / GPay Style UPI Transfer / Pay State ---
   const payAccounts = useMemo(
     () =>
       accounts.filter((a) => {
         const b = getAccountBucket(a);
         const cat = getBaseCategory(a.category).toLowerCase();
-        return b === 'bucket1' && (cat === 'bank' || cat === 'portal' || cat === 'cash');
+        const isVyapar = getSpecialKhataKind(a) === 'vyapar';
+        return b === 'bucket1' && (cat === 'bank' || cat === 'portal' || cat === 'cash' || isVyapar);
       }),
     [accounts]
   );
@@ -193,11 +198,13 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
 
   const [payFromAccId, setPayFromAccId] = useState('');
   const [receiverKhataId, setReceiverKhataId] = useState('');
+  const [receiverManualExternal, setReceiverManualExternal] = useState(false);
   const [receiverUpiOrPhone, setReceiverUpiOrPhone] = useState('');
   const [receiverName, setReceiverName] = useState('');
   const [payAmount, setPayAmount] = useState('');
   const [payCommission, setPayCommission] = useState('');
   const [includeCommInGalla, setIncludeCommInGalla] = useState(true);
+  const [includeCommInVyapar, setIncludeCommInVyapar] = useState(true);
   const [payPurpose, setPayPurpose] = useState<PayPurpose>('party_udhari');
   const [payNote, setPayNote] = useState('');
   const [scanningReceiverQr, setScanningReceiverQr] = useState(false);
@@ -207,6 +214,21 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
 
   const effectivePayFrom = payFromAccId || defaultPayFromId;
   const effectivePayFromAcc = accounts.find((a) => a.id === effectivePayFrom);
+
+  // Auto-preselect Cash Galla when an outgoing transfer amount is entered (unless manually set to external)
+  React.useEffect(() => {
+    const amt = Number(payAmount || 0);
+    if (
+      amt > 0 &&
+      !receiverKhataId &&
+      !receiverManualExternal &&
+      !receiverUpiOrPhone.trim() &&
+      cashGallaAcc &&
+      cashGallaAcc.id !== effectivePayFrom
+    ) {
+      setReceiverKhataId(cashGallaAcc.id);
+    }
+  }, [payAmount, receiverKhataId, receiverManualExternal, receiverUpiOrPhone, cashGallaAcc, effectivePayFrom]);
 
   const linkedScannersSummary = useMemo(() => {
     const uniqueIds = new Set(scanners.map((s) => s.linkedAccountId).filter(Boolean));
@@ -490,7 +512,15 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
 
     const purposeMeta = PURPOSE_META[payPurpose];
     const commGallaTag =
-      isMoneyTransfer && comm > 0 && includeCommInGalla ? `[Comm→Cash: ₹${comm}]` : '';
+      comm > 0 && includeCommInGalla && cashGallaAcc
+        ? isMoneyTransfer
+          ? `[Comm→Cash: ₹${comm}]`
+          : `[Comm→Cash:${cashGallaAcc.id}]`
+        : '';
+    const commVyaparTag =
+      comm > 0 && includeCommInVyapar
+        ? `[Comm→Vyapar:${vyaparAcc?.id || 'AUTO'}]`
+        : '';
     const finalNote = [
       purposeMeta.label,
       isMoneyTransfer && cashGallaAcc
@@ -502,6 +532,7 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
         : '',
       comm > 0 ? `Commission: ${formatINR(comm)}` : '',
       commGallaTag,
+      commVyaparTag,
       payNote.trim(),
     ]
       .filter(Boolean)
@@ -523,7 +554,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       purposeLabel: purposeMeta.label,
       amount: amt,
       fee: comm,
-      includeCommissionInCashGalla: isMoneyTransfer ? includeCommInGalla : false,
+      includeCommissionInCashGalla: comm > 0 ? includeCommInGalla : false,
+      includeCommissionInVyapar: comm > 0 ? includeCommInVyapar : false,
+      vyaparAccountId: vyaparAcc?.id,
       note: finalNote,
       timestamp: new Date().toISOString(),
     });
@@ -531,6 +564,7 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     setPayAmount('');
     setPayCommission('');
     setPayNote('');
+    setReceiverManualExternal(false);
   };
 
   const handleRecordUpiDebit = (e: React.FormEvent) => {
@@ -1165,24 +1199,53 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
             </select>
           </div>
 
-          {/* Step 2: Receiver Details & Purpose */}
+          {/* Step 2: Receiver Details & Account Select */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">
-                2. Select Party / Khata (Optional)
-              </label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="font-semibold text-slate-700">
+                  2. To / Target Account (Dr. +)
+                </label>
+                {cashGallaAcc && cashGallaAcc.id !== effectivePayFrom && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReceiverManualExternal(false);
+                      setReceiverKhataId(cashGallaAcc.id);
+                    }}
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                      receiverKhataId === cashGallaAcc.id
+                        ? 'border-blue-700 bg-blue-600 text-white'
+                        : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                    }`}
+                  >
+                    💵 {cashGallaAcc.name}
+                  </button>
+                )}
+              </div>
               <select
                 value={receiverKhataId}
-                onChange={(e) => setReceiverKhataId(e.target.value)}
-                className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setReceiverKhataId(val);
+                  setReceiverManualExternal(val === '');
+                }}
+                className={`h-11 w-full rounded-xl border px-3 text-xs font-medium ${
+                  cashGallaAcc && receiverKhataId === cashGallaAcc.id
+                    ? 'border-blue-500 bg-blue-50/40 font-semibold text-blue-950'
+                    : 'border-slate-300 bg-white'
+                }`}
               >
                 <option value="">External Receiver / Expense (No Khata)</option>
                 {accounts
                   .filter((a) => a.id !== effectivePayFrom)
                   .map((a) => {
                     const d = getDisplayBalance(a);
+                    const isVyapar = getSpecialKhataKind(a) === 'vyapar';
+                    const isGalla = cashGallaAcc?.id === a.id;
                     return (
                       <option key={a.id} value={a.id}>
+                        {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : ''}
                         {a.name} ({formatINR(d.absAmount)} {d.side})
                       </option>
                     );
@@ -1336,7 +1399,7 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                 <span className="font-bold text-emerald-700">
                   + Commission: {formatINR(Math.max(0, Number(payCommission || 0)))}
                 </span>
-                {payPurpose === 'money_transfer' && (
+                {(payPurpose === 'money_transfer' || receiverKhataId === cashGallaAcc?.id) && (
                   <span className="font-bold text-blue-800">
                     · {cashGallaAcc?.name || 'Cash Galla'} (+):{' '}
                     {formatINR(
@@ -1345,16 +1408,32 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                     )}
                   </span>
                 )}
+                {Number(payCommission || 0) > 0 && includeCommInVyapar && (
+                  <span className="font-bold text-emerald-800">
+                    · 🟢 {vyaparAcc?.name || 'Vyapar (Assets)'} (+):{' '}
+                    {formatINR(Math.max(0, Number(payCommission || 0)))}
+                  </span>
+                )}
               </div>
-              {payPurpose === 'money_transfer' && Number(payCommission || 0) > 0 && (
-                <label className="inline-flex items-center gap-1.5 font-semibold text-blue-900 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeCommInGalla}
-                    onChange={(e) => setIncludeCommInGalla(e.target.checked)}
-                  />
-                  <span>Include Commission (+{formatINR(Number(payCommission || 0))}) in Cash Galla</span>
-                </label>
+              {Number(payCommission || 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 font-semibold text-blue-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeCommInGalla}
+                      onChange={(e) => setIncludeCommInGalla(e.target.checked)}
+                    />
+                    <span>Add Comm (+{formatINR(Number(payCommission || 0))}) to Cash Galla</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 font-semibold text-emerald-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeCommInVyapar}
+                      onChange={(e) => setIncludeCommInVyapar(e.target.checked)}
+                    />
+                    <span>Add Comm (+{formatINR(Number(payCommission || 0))}) to {vyaparAcc?.name || 'Vyapar'}</span>
+                  </label>
+                </div>
               )}
             </div>
           )}

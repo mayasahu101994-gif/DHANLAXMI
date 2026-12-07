@@ -377,6 +377,9 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
         const specialKind = getSpecialKhataKind(acc);
         if (bucketFilter === 'vyapar' || bucketFilter === 'kharcha' || bucketFilter === 'mal') {
           if (specialKind !== bucketFilter) return false;
+        } else if (bucketFilter === 'bucket1') {
+          if (specialKind !== null && specialKind !== 'vyapar') return false;
+          if (getAccountBucket(acc) !== 'bucket1') return false;
         } else if (bucketFilter !== 'all') {
           if (specialKind !== null) return false;
           if (getAccountBucket(acc) !== bucketFilter) return false;
@@ -922,11 +925,15 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                   >
                     {visual.badgeText}
                   </span>
-                  {visual.specialKind && (
+                  {visual.specialKind === 'vyapar' ? (
+                    <span className="rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 whitespace-nowrap">
+                      Under 24×7 Assets
+                    </span>
+                  ) : visual.specialKind ? (
                     <span className="rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700 whitespace-nowrap">
                       Non-Intrusive
                     </span>
-                  )}
+                  ) : null}
                   {greenRule.matched && visual.bucket === 'bucket1' && !visual.specialKind && (
                     <span
                       title={greenRule.reason || 'Learned Auto Green Debit Rule'}
@@ -1278,7 +1285,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
             {formatINR(Math.abs(totals.vyaparKhataTotal))}
           </p>
           <p className="text-[10px] font-semibold text-emerald-800/80">
-            Non-Intrusive · Main Credit/Debit/Totals par 0 asar
+            Included in 24×7 Apne Assets · Auto-Commission Ready
           </p>
         </button>
 
@@ -2093,7 +2100,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 <option value="Udhari">🔴 Udhari (Red)</option>
                 <option value="Credit Card">🟢 Credit Card / Finance (Green)</option>
                 <option value="Loan">🟢 Loan / Financer (Green)</option>
-                <option value="Vyapar Khata">🟢 Vyapar Khata (Green · Non-Intrusive)</option>
+                <option value="Vyapar Khata">🟢 Vyapar Khata (Under Assets · Green)</option>
                 <option value="Kharcha Khata">🔴 Kharcha Khata (Red · Non-Intrusive)</option>
                 <option value="Mal Khata">🟡 Mal Khata (Yellow · Non-Intrusive)</option>
               </select>
@@ -2473,7 +2480,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                   <option value="Udhari">🔴 Udhari</option>
                   <option value="Credit Card">🟢 Credit Card</option>
                   <option value="Loan">🟢 Loan / Financer</option>
-                  <option value="Vyapar Khata">🟢 Vyapar Khata (Standalone)</option>
+                  <option value="Vyapar Khata">🟢 Vyapar Khata (Under Assets · Green)</option>
                   <option value="Kharcha Khata">🔴 Kharcha Khata (Standalone)</option>
                   <option value="Mal Khata">🟡 Mal Khata (Standalone)</option>
                 </select>

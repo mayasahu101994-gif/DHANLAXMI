@@ -146,6 +146,17 @@ export function getEffectiveBucketBalance(
   return -raw;
 }
 
+export function findVyaparAccount(accounts: ShopAccount[]): ShopAccount | null {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const exact = list.find(
+    (a) => getSpecialKhataKind(a) === 'vyapar' && a.name.trim().toLowerCase() === 'vyapar'
+  );
+  if (exact) return exact;
+  const anySpecial = list.find((a) => getSpecialKhataKind(a) === 'vyapar');
+  if (anySpecial) return anySpecial;
+  return null;
+}
+
 export function computeBucketTotals(accounts: ShopAccount[]) {
   let totalAssets = 0;
   let bucket1CrTotal = 0;
@@ -183,16 +194,16 @@ export function computeBucketTotals(accounts: ShopAccount[]) {
       if (specialKind === 'vyapar') {
         vyaparCount++;
         vyaparKhataTotal += Math.abs(safeBal) > 0.005 ? effectiveSpecial : 0;
+        // Vyapar updates directly inside 24x7 Apne Assets (bucket1)
       } else if (specialKind === 'kharcha') {
         kharchaCount++;
         kharchaKhataTotal += Math.abs(safeBal);
+        continue;
       } else if (specialKind === 'mal') {
         malCount++;
         malKhataTotal += Math.abs(safeBal);
+        continue;
       }
-      // NON-INTRUSIVE BALANCE MODE:
-      // Entries in Vyapar Khata, Kharcha Khata, and Mal Khata MUST NOT alter main Credit, Debit, Assets, Udhari, or Loan totals.
-      continue;
     }
 
     const bucket = getAccountBucket(acc);

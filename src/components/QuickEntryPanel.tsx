@@ -32,12 +32,14 @@ import type {
 import { callGeminiExtract } from '../lib/geminiClient';
 import { compressImageTo150KB, downloadKycProofSlipPdf } from '../lib/exportUtils';
 import {
+  findVyaparAccount,
   formatINR,
   formatRawBalance,
   getAccountBucket,
   getAccountVisualMeta,
   getBaseCategory,
   getDisplayBalance,
+  getSpecialKhataKind,
 } from '../lib/accounting';
 import {
   learnGreenDebitAccounts,
@@ -76,6 +78,9 @@ interface QuickEntryPanelProps {
     mode: EntryMode;
     amount: number;
     fee: number;
+    includeCommissionInCashGalla?: boolean;
+    includeCommissionInVyapar?: boolean;
+    vyaparAccountId?: string;
     fromAccountId: string;
     toAccountId: string;
     itrClass: ItrClass;
@@ -169,6 +174,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
+  const vyaparAcc = useMemo(() => findVyaparAccount(accounts), [accounts]);
+
   // Scanner Auto-Credit & UPI Transfer Auto-Debit Quick Action Drawer
   const [upiQuickMode, setUpiQuickMode] = useState<'none' | 'scanner_credit' | 'upi_debit'>('none');
   const [selectedScannerId, setSelectedScannerId] = useState('');
@@ -178,6 +185,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [upiQuickFee, setUpiQuickFee] = useState('');
   const [upiQuickFromAcc, setUpiQuickFromAcc] = useState('');
   const [upiQuickToAcc, setUpiQuickToAcc] = useState('');
+  const [upiQuickManualExternal, setUpiQuickManualExternal] = useState(false);
   const [upiQuickItr, setUpiQuickItr] = useState<ItrClass>('party_other');
   const [upiQuickNote, setUpiQuickNote] = useState('');
 
@@ -204,6 +212,21 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     accounts.find((a) => a.name.toLowerCase().includes('upi bank'))?.id ||
     defaultPortal;
 
+  // Auto-preselect Cash Galla when an outgoing UPI Transfer amount is entered (unless manually set to external)
+  useEffect(() => {
+    if (upiQuickMode !== 'upi_debit') return;
+    const amt = Number(upiQuickAmt || 0);
+    if (
+      amt > 0 &&
+      !upiQuickToAcc &&
+      !upiQuickManualExternal &&
+      defaultCashAcc &&
+      defaultCashAcc.id !== effectiveUpiDebitFrom
+    ) {
+      setUpiQuickToAcc(defaultCashAcc.id);
+    }
+  }, [upiQuickMode, upiQuickAmt, upiQuickToAcc, upiQuickManualExternal, defaultCashAcc, effectiveUpiDebitFrom]);
+
   const findAccountByKeywords = (keywords: string[]) => {
     const found = accounts.find((a) =>
       keywords.some((kw) => a.name.toLowerCase().includes(kw.toLowerCase()))
@@ -212,6 +235,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   };
 
   const applyKioskPreset = (preset: KioskPresetId) => {
+    setUpiQuickMode('none');
     setActivePreset(preset);
     setFeedback(null);
     if (preset === 'aeps_sbi') {
@@ -292,6 +316,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   }, [activePresetRequest?.nonce]);
 
   const handleModeSwitch = (nextMode: EntryMode) => {
+    setUpiQuickMode('none');
     setMode(nextMode);
     setActivePreset(null);
     setFeedback(null);
@@ -396,11 +421,26 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     learnedReason: string | null;
   } | null>(null);
 
+  const [pendingCommissionFormConfirm, setPendingCommissionFormConfirm] = useState<{
+    resolvedMode: EntryMode;
+    finalAmt: number;
+    parsedFee: number;
+    includeCashGalla: boolean;
+    includeVyapar: boolean;
+    pPrincipal: number;
+    pInterest: number;
+    combinedNote: string;
+    hasKyc: boolean;
+    cleanFullAadhaar: string;
+  } | null>(null);
+
   const [pendingDuplicateGuard, setPendingDuplicateGuard] = useState<{
     existingMatches: ShopTransaction[];
     resolvedMode: EntryMode;
     finalAmt: number;
     parsedFee: number;
+    includeCashGalla?: boolean;
+    includeVyapar?: boolean;
     pPrincipal: number;
     pInterest: number;
     combinedNote: string;
@@ -461,7 +501,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     pInterest: number,
     combinedNote: string,
     hasKyc: boolean,
-    cleanFullAadhaar: string
+    cleanFullAadhaar: string,
+    includeCommInCashGalla = true,
+    includeCommInVyapar = true
   ) => {
     if (submitLockRef.current || submitting) return;
     submitLockRef.current = true;
@@ -486,6 +528,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         mode: resolvedMode,
         amount: finalAmt,
         fee: parsedFee,
+        includeCommissionInCashGalla: parsedFee > 0 ? includeCommInCashGalla : false,
+        includeCommissionInVyapar: parsedFee > 0 ? includeCommInVyapar : false,
+        vyaparAccountId: vyaparAcc?.id,
         fromAccountId: effectiveFrom,
         toAccountId: resolvedMode === 'debit' || resolvedMode === 'credit' ? effectiveFrom : effectiveTo,
         itrClass,
@@ -600,7 +645,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     pInterest: number,
     combinedNote: string,
     hasKyc: boolean,
-    cleanFullAadhaar: string
+    cleanFullAadhaar: string,
+    includeCashGalla = true,
+    includeVyapar = true
   ): boolean => {
     const matches = findMatchingRecentTransactions(transactions, {
       amount: finalAmt,
@@ -613,6 +660,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       resolvedMode,
       finalAmt,
       parsedFee,
+      includeCashGalla,
+      includeVyapar,
       pPrincipal,
       pInterest,
       combinedNote,
@@ -628,7 +677,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     setFeedback(null);
 
     const parsedAmt = Number(amount);
-    const parsedFee = Number(fee || 0);
+    const parsedFee = Math.max(0, Number(fee || 0));
     const pPrincipal = Number(loanPrincipal || 0);
     const pInterest = Number(loanInterest || 0);
 
@@ -663,6 +712,23 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       return;
     }
 
+    // Whenever Commission > 0 on AEPS / DMT / Transfer, confirm with "क्या यह सही है?" preview for Cash Galla + Vyapar
+    if (parsedFee > 0) {
+      setPendingCommissionFormConfirm({
+        resolvedMode: mode,
+        finalAmt,
+        parsedFee,
+        includeCashGalla: true,
+        includeVyapar: true,
+        pPrincipal,
+        pInterest,
+        combinedNote,
+        hasKyc,
+        cleanFullAadhaar,
+      });
+      return;
+    }
+
     if (
       checkDuplicateBeforePost(
         mode,
@@ -692,8 +758,11 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
   const renderAccountOption = (a: ShopAccount) => {
     const d = getDisplayBalance(a);
+    const isVyapar = getSpecialKhataKind(a) === 'vyapar';
+    const isGalla = defaultCashAcc?.id === a.id;
     return (
       <option key={a.id} value={a.id}>
+        {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : ''}
         {a.name} ({formatINR(d.absAmount)} {d.side})
       </option>
     );
@@ -1103,32 +1172,62 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
             {upiQuickMode === 'upi_debit' && (
               <div>
-                <label className="mb-1 block font-semibold text-slate-700">
-                  To / Reason / Khata
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-1.5">
+                  <label className="font-semibold text-slate-700">
+                    To / Target Account Select
+                  </label>
+                  {defaultCashAcc && defaultCashAcc.id !== effectiveUpiDebitFrom && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUpiQuickManualExternal(false);
+                        setUpiQuickToAcc(defaultCashAcc.id);
+                      }}
+                      className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                        upiQuickToAcc === defaultCashAcc.id
+                          ? 'border-blue-700 bg-blue-600 text-white'
+                          : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                      }`}
+                    >
+                      💵 {defaultCashAcc.name}
+                    </button>
+                  )}
+                </div>
                 <select
                   value={upiQuickToAcc ? `acc:${upiQuickToAcc}` : `itr:${upiQuickItr}`}
                   onChange={(e) => {
                     const val = e.target.value;
                     if (val.startsWith('acc:')) {
+                      setUpiQuickManualExternal(false);
                       setUpiQuickToAcc(val.slice(4));
                     } else {
+                      setUpiQuickManualExternal(true);
                       setUpiQuickToAcc('');
                       setUpiQuickItr(val.slice(4) as ItrClass);
                     }
                   }}
-                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                  className={`h-10 w-full rounded-lg border px-2.5 text-xs ${
+                    defaultCashAcc && upiQuickToAcc === defaultCashAcc.id
+                      ? 'border-blue-500 bg-blue-50/40 font-semibold text-blue-950'
+                      : 'border-slate-300 bg-white'
+                  }`}
                 >
-                  <option value="itr:party_other">➖ Receiver / Party / UPI Paid</option>
+                  <option value="itr:party_other">➖ External Receiver / Party / UPI Paid</option>
                   <option value="itr:dukan_kharch">🏪 Dukan Kharch (ITR Expense)</option>
                   <option value="itr:ghar_kharch">🏠 Ghar Kharch (Drawings)</option>
                   {accounts
                     .filter((a) => a.id !== effectiveUpiDebitFrom)
-                    .map((a) => (
-                      <option key={a.id} value={`acc:${a.id}`}>
-                        Khata: {a.name}
-                      </option>
-                    ))}
+                    .map((a) => {
+                      const d = getDisplayBalance(a);
+                      const isVyapar = getSpecialKhataKind(a) === 'vyapar';
+                      const isGalla = defaultCashAcc?.id === a.id;
+                      return (
+                        <option key={a.id} value={`acc:${a.id}`}>
+                          {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : 'Khata: '}
+                          {a.name} ({formatINR(d.absAmount)} {d.side})
+                        </option>
+                      );
+                    })}
                 </select>
               </div>
             )}
@@ -1150,6 +1249,26 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               />
             </div>
           </div>
+
+          {upiQuickMode === 'upi_debit' && (Number(upiQuickAmt || 0) > 0 || Number(upiQuickFee || 0) > 0) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-3 font-mono">
+                <span className="font-semibold text-slate-800">
+                  From: {accounts.find((a) => a.id === effectiveUpiDebitFrom)?.name || 'Bank/UPI'} (−{formatINR(Number(upiQuickAmt || 0))})
+                </span>
+                {upiQuickToAcc && (
+                  <span className="font-bold text-blue-800">
+                    → {accounts.find((a) => a.id === upiQuickToAcc)?.name} (+{formatINR(Number(upiQuickAmt || 0))} Dr.)
+                  </span>
+                )}
+              </div>
+              {Number(upiQuickFee || 0) > 0 && (
+                <span className="font-mono font-bold text-emerald-700">
+                  + Comm {formatINR(Number(upiQuickFee || 0))} → Cash Galla &amp; {vyaparAcc?.name || 'Vyapar'}
+                </span>
+              )}
+            </div>
+          )}
 
           {upiQuickMode === 'scanner_credit' && (() => {
             const destAcc = accounts.find((a) => a.id === effectiveScannerCreditDest);
@@ -1238,22 +1357,31 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   });
                 } else {
                   const quickFee = Math.max(0, Number(upiQuickFee || 0));
+                  const cashTarget =
+                    defaultCashAcc && upiQuickToAcc === defaultCashAcc.id;
                   onTriggerScannerConfirm({
                     id: `manual_upi_debit_${Date.now()}`,
                     flow: 'upi_debit',
-                    scannerName: 'UPI Transfer (Auto Debit)',
+                    scannerName: cashTarget
+                      ? `Money Transfer (${accounts.find((a) => a.id === effectiveUpiDebitFrom)?.name || 'UPI/Bank'} → ${defaultCashAcc?.name || 'Cash Galla'})`
+                      : 'UPI Transfer (Auto Debit)',
                     linkedAccountId: effectiveUpiDebitFrom,
                     counterpartyAccountId: upiQuickToAcc || undefined,
+                    purposeType: cashTarget ? 'money_transfer' : undefined,
                     itrClass: upiQuickItr,
                     amount: amt,
                     fee: quickFee,
-                    note: upiQuickNote.trim() || 'Outgoing UPI Transfer',
+                    includeCommissionInCashGalla: quickFee > 0,
+                    includeCommissionInVyapar: quickFee > 0,
+                    vyaparAccountId: vyaparAcc?.id,
+                    note: upiQuickNote.trim() || (cashTarget ? 'Money Transfer / UPI Out' : 'Outgoing UPI Transfer'),
                     timestamp: new Date().toISOString(),
                   });
                 }
                 setUpiQuickAmt('');
                 setUpiQuickFee('');
                 setUpiQuickNote('');
+                setUpiQuickManualExternal(false);
                 setUpiQuickMode('none');
               }}
               className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white ${
@@ -1270,38 +1398,61 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         </div>
       )}
 
+      {/* Hide lower form while inline UPI Payment / Scanner Payment card is active (prevents duplicate Portal/Cash Galla block) */}
+      {upiQuickMode === 'none' && (
       <form onSubmit={handleSubmit} className="mt-4 space-y-4">
         {mode === 'aeps' && (
           <div className="space-y-3">
             <div>
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-slate-700">
-                  Select Portal / App (AEPS / UPI) — DEBIT (Dr.) Portal + · CREDIT (Cr.) Cash Galla −
+                  1. Select Portal / UPI App / Account (+Dr. Balance Aaya) · 2. Cash Galla se gaya (Cash Out −)
                 </label>
                 <span
-                  className={`font-mono text-xs font-bold tabular-nums ${
-                    cashGallaVisual ? cashGallaVisual.textClass : 'text-slate-600'
+                  className={`inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                    cashGallaVisual ? cashGallaVisual.textClass : 'text-slate-700'
                   }`}
                 >
-                  Cash Galla: {cashGallaVisual ? formatRawBalance(cashGallaVisual.raw) : '₹0'}
+                  💵 Cash Galla se gaya: {cashGallaVisual ? formatRawBalance(cashGallaVisual.raw) : '₹0'}
                 </span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="md:col-span-2">
+                  <label className="mb-1 block text-[11px] font-bold text-teal-800">
+                    Portal / UPI App / Account Selector (+Dr. Balance Aaya)
+                  </label>
                   <select
                     value={effectiveTo}
                     onChange={(e) => setToAcc(e.target.value)}
-                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+                    className="h-11 w-full rounded-xl border border-teal-300 bg-white px-3 text-sm font-semibold text-slate-900"
                   >
                     {accounts.map(renderAccountOption)}
                   </select>
                 </div>
                 <div>
+                  <div className="mb-1 flex items-center justify-between gap-1">
+                    <label className="text-[11px] font-bold text-rose-800">
+                      Cash Galla se gaya (Cash Out −)
+                    </label>
+                    {defaultCashAcc && effectiveFrom !== defaultCashAcc.id && (
+                      <button
+                        type="button"
+                        onClick={() => setFromAcc(defaultCashAcc.id)}
+                        className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        Reset Cash Galla
+                      </button>
+                    )}
+                  </div>
                   <select
                     value={effectiveFrom}
                     onChange={(e) => setFromAcc(e.target.value)}
-                    aria-label="Cash Paid From Account"
-                    className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-medium text-slate-700"
+                    aria-label="Cash Galla se gaya Account"
+                    className={`h-11 w-full rounded-xl border px-3 text-xs font-semibold ${
+                      defaultCashAcc && effectiveFrom === defaultCashAcc.id
+                        ? 'border-amber-400 bg-amber-50/60 text-amber-950'
+                        : 'border-slate-300 bg-slate-50 text-slate-700'
+                    }`}
                   >
                     {accounts.map(renderAccountOption)}
                   </select>
@@ -1398,20 +1549,41 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="md:col-span-2">
+                  <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                    1. From Portal / UPI / Bank Account (Cr. −)
+                  </label>
                   <select
                     value={effectiveFrom}
                     onChange={(e) => setFromAcc(e.target.value)}
-                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900"
                   >
                     {accounts.map(renderAccountOption)}
                   </select>
                 </div>
                 <div>
+                  <div className="mb-1 flex items-center justify-between gap-1">
+                    <label className="text-[11px] font-bold text-blue-800">
+                      2. To Cash Galla / Account (+Dr.)
+                    </label>
+                    {defaultCashAcc && effectiveTo !== defaultCashAcc.id && (
+                      <button
+                        type="button"
+                        onClick={() => setToAcc(defaultCashAcc.id)}
+                        className="rounded border border-blue-300 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-900 hover:bg-blue-100"
+                      >
+                        💵 Cash Galla
+                      </button>
+                    )}
+                  </div>
                   <select
                     value={effectiveTo}
                     onChange={(e) => setToAcc(e.target.value)}
                     aria-label="Cash Received In Account"
-                    className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-medium text-slate-700"
+                    className={`h-11 w-full rounded-xl border px-3 text-xs font-semibold ${
+                      defaultCashAcc && effectiveTo === defaultCashAcc.id
+                        ? 'border-blue-400 bg-blue-50/60 text-blue-950'
+                        : 'border-slate-300 bg-slate-50 text-slate-700'
+                    }`}
                   >
                     {accounts.map(renderAccountOption)}
                   </select>
@@ -1661,7 +1833,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         )}
 
         {mode === 'transfer' && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-start">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">
                 From Account (Cr. — Money Out)
@@ -1675,13 +1847,32 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">
-                To Account (Dr. — Money In)
-              </label>
+              <div className="mb-1 flex items-center justify-between gap-1">
+                <label className="text-xs font-medium text-slate-600">
+                  To Account (Dr. — Money In)
+                </label>
+                {defaultCashAcc && effectiveFrom !== defaultCashAcc.id && (
+                  <button
+                    type="button"
+                    onClick={() => setToAcc(defaultCashAcc.id)}
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                      effectiveTo === defaultCashAcc.id
+                        ? 'border-blue-700 bg-blue-600 text-white'
+                        : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                    }`}
+                  >
+                    💵 Cash Galla
+                  </button>
+                )}
+              </div>
               <select
                 value={effectiveTo}
                 onChange={(e) => setToAcc(e.target.value)}
-                className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+                className={`h-11 w-full rounded-xl border px-3 text-sm ${
+                  defaultCashAcc && effectiveTo === defaultCashAcc.id
+                    ? 'border-blue-400 bg-blue-50/50 font-semibold text-blue-950'
+                    : 'border-slate-300 bg-white text-slate-900'
+                }`}
               >
                 {accounts.map(renderAccountOption)}
               </select>
@@ -1695,10 +1886,46 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 min="1"
                 step="any"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="e.g. 15000"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAmount(val);
+                  if (Number(val || 0) > 0 && !toAcc && defaultCashAcc && effectiveFrom !== defaultCashAcc.id) {
+                    setToAcc(defaultCashAcc.id);
+                  }
+                }}
+                placeholder="e.g. 2000"
                 className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm font-semibold text-slate-900"
               />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-emerald-800">
+                Commission (₹)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={fee}
+                onChange={(e) => setFee(e.target.value)}
+                placeholder="e.g. 20"
+                className="h-11 w-full rounded-xl border border-emerald-300 bg-emerald-50/30 px-3 font-mono text-sm font-semibold text-emerald-900"
+              />
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {FEE_CHIPS.map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setFee(String(val))}
+                    className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
+                      Number(fee) === val && fee !== ''
+                        ? 'border-emerald-700 bg-emerald-100 text-emerald-900'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    ₹{val}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}
@@ -1718,7 +1945,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         {(() => {
           const previewItems: Array<{ acc: ShopAccount; delta: number; role: string }> = [];
           const pAmt = Number(amount || 0);
-          const pFee = Number(fee || 0);
+          const pFee = Math.max(0, Number(fee || 0));
           const pPrin = Number(loanPrincipal || 0);
           const pInt = Number(loanInterest || 0);
           const byId = (id: string) => accounts.find((a) => a.id === id);
@@ -1728,14 +1955,30 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             const cash = byId(effectiveFrom);
             if (portal) previewItems.push({ acc: portal, delta: pAmt > 0 ? -pAmt : 0, role: 'Portal (Dr.+)' });
             if (cash && cash.id !== portal?.id) {
-              previewItems.push({ acc: cash, delta: pAmt > 0 ? pAmt - pFee : 0, role: 'Cash Paid (Cr.−)' });
+              const cashIsDefault = defaultCashAcc?.id === cash.id;
+              previewItems.push({
+                acc: cash,
+                delta: pAmt > 0 ? (cashIsDefault ? pAmt - pFee : pAmt) : 0,
+                role: 'Cash Galla se gaya (Cr.−)',
+              });
+            }
+            if (pFee > 0 && defaultCashAcc && defaultCashAcc.id !== effectiveFrom) {
+              previewItems.push({ acc: defaultCashAcc, delta: -pFee, role: 'Comm → Cash Galla (+Dr.)' });
             }
           } else if (mode === 'dmt') {
             const portal = byId(effectiveFrom);
             const cash = byId(effectiveTo);
             if (portal) previewItems.push({ acc: portal, delta: pAmt > 0 ? pAmt : 0, role: 'Portal (Cr.−)' });
             if (cash && cash.id !== portal?.id) {
-              previewItems.push({ acc: cash, delta: pAmt > 0 ? -(pAmt + pFee) : 0, role: 'Cash In (Dr.+)' });
+              const cashIsDefault = defaultCashAcc?.id === cash.id;
+              previewItems.push({
+                acc: cash,
+                delta: pAmt > 0 ? (cashIsDefault ? -(pAmt + pFee) : -pAmt) : 0,
+                role: 'Cash In (Dr.+)',
+              });
+            }
+            if (pFee > 0 && defaultCashAcc && defaultCashAcc.id !== effectiveTo) {
+              previewItems.push({ acc: defaultCashAcc, delta: -pFee, role: 'Comm → Cash Galla (+Dr.)' });
             }
           } else if (mode === 'debit') {
             if (itrClass === 'loan_emi') {
@@ -1753,13 +1996,24 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           } else if (mode === 'credit') {
             const acc = byId(effectiveFrom);
             if (acc) previewItems.push({ acc, delta: pAmt > 0 ? pAmt : 0, role: 'Credit (Cr.)' });
+            if (pFee > 0 && defaultCashAcc) {
+              previewItems.push({ acc: defaultCashAcc, delta: -pFee, role: 'Comm → Cash Galla (+Dr.)' });
+            }
           } else {
             const fromA = byId(effectiveFrom);
             const toA = byId(effectiveTo);
             if (fromA) previewItems.push({ acc: fromA, delta: pAmt > 0 ? pAmt : 0, role: 'From (Cr.−)' });
             if (toA && toA.id !== fromA?.id) {
-              previewItems.push({ acc: toA, delta: pAmt > 0 ? -pAmt : 0, role: 'To (Dr.+)' });
+              const extraComm = pFee > 0 && defaultCashAcc?.id === toA.id ? pFee : 0;
+              previewItems.push({ acc: toA, delta: pAmt > 0 ? -(pAmt + extraComm) : 0, role: 'To (Dr.+)' });
             }
+            if (pFee > 0 && defaultCashAcc && defaultCashAcc.id !== effectiveTo) {
+              previewItems.push({ acc: defaultCashAcc, delta: -pFee, role: 'Comm → Cash Galla (+Dr.)' });
+            }
+          }
+
+          if (pFee > 0 && vyaparAcc) {
+            previewItems.push({ acc: vyaparAcc, delta: -pFee, role: 'Comm → Vyapar (Assets +Dr.)' });
           }
 
           if (previewItems.length === 0) return null;
@@ -2006,6 +2260,128 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           {submitButtonLabel()}
         </button>
       </form>
+      )}
+
+      {/* "क्या यह सही है?" Confirmation Modal for Commission Auto-Add (Vyapar + Cash Galla) on AEPS / DMT / Transfer */}
+      {pendingCommissionFormConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  क्या यह सही है? (Commission Auto-Add Preview)
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Principal: {formatINR(pendingCommissionFormConfirm.finalAmt)} · Commission:{' '}
+                  <strong className="text-emerald-700">+{formatINR(pendingCommissionFormConfirm.parsedFee)}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingCommissionFormConfirm(null)}
+                disabled={submitting}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+              <div className="font-bold text-slate-800">Commission (+{formatINR(pendingCommissionFormConfirm.parsedFee)}) Auto-Add Targets:</div>
+              <label className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 font-semibold text-blue-950 cursor-pointer">
+                <span className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={pendingCommissionFormConfirm.includeCashGalla}
+                    onChange={(e) =>
+                      setPendingCommissionFormConfirm({
+                        ...pendingCommissionFormConfirm,
+                        includeCashGalla: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>💵 {defaultCashAcc?.name || 'Cash Galla'} (+{formatINR(pendingCommissionFormConfirm.parsedFee)} Dr.)</span>
+                </span>
+                {defaultCashAcc && (
+                  <span className="font-mono text-[11px] text-blue-800">
+                    {formatRawBalance(Number(defaultCashAcc.balance || 0))}
+                  </span>
+                )}
+              </label>
+
+              <label className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 font-semibold text-emerald-950 cursor-pointer">
+                <span className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={pendingCommissionFormConfirm.includeVyapar}
+                    onChange={(e) =>
+                      setPendingCommissionFormConfirm({
+                        ...pendingCommissionFormConfirm,
+                        includeVyapar: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>🟢 {vyaparAcc?.name || 'Vyapar (Auto Under Assets)'} (+{formatINR(pendingCommissionFormConfirm.parsedFee)} Dr.)</span>
+                </span>
+                <span className="font-mono text-[11px] text-emerald-700">
+                  {vyaparAcc ? formatRawBalance(Number(vyaparAcc.balance || 0)) : 'New ₹0 → +Dr.'}
+                </span>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingCommissionFormConfirm(null)}
+                disabled={submitting}
+                className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={async () => {
+                  const snap = pendingCommissionFormConfirm;
+                  setPendingCommissionFormConfirm(null);
+                  if (
+                    checkDuplicateBeforePost(
+                      snap.resolvedMode,
+                      snap.finalAmt,
+                      snap.parsedFee,
+                      snap.pPrincipal,
+                      snap.pInterest,
+                      snap.combinedNote,
+                      snap.hasKyc,
+                      snap.cleanFullAadhaar,
+                      snap.includeCashGalla,
+                      snap.includeVyapar
+                    )
+                  ) {
+                    return;
+                  }
+                  await executePostEntry(
+                    snap.resolvedMode,
+                    snap.finalAmt,
+                    snap.parsedFee,
+                    snap.pPrincipal,
+                    snap.pInterest,
+                    snap.combinedNote,
+                    snap.hasKyc,
+                    snap.cleanFullAadhaar,
+                    snap.includeCashGalla,
+                    snap.includeVyapar
+                  );
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-700 px-5 text-xs font-bold text-white hover:bg-emerald-800"
+              >
+                {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                Haan, Sahi Hai (Save Entry)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Unified "क्या यह सही है?" CREDIT vs DEBIT Confirmation Modal for Single-Account Entries */}
       {pendingSingleConfirm && (() => {
@@ -2290,7 +2666,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                         guard.pInterest,
                         guard.combinedNote,
                         guard.hasKyc,
-                        guard.cleanFullAadhaar
+                        guard.cleanFullAadhaar,
+                        guard.includeCashGalla ?? true,
+                        guard.includeVyapar ?? true
                       );
                     }}
                     className="min-h-[38px] rounded-xl border border-amber-300 bg-amber-50 px-4 text-xs font-bold text-amber-900 hover:bg-amber-100"

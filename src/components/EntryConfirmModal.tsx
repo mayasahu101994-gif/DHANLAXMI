@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import type { ItrClass, PendingScannerConfirm, ShopAccount, ShopQrScanner, StaffMember } from '../types/hisab';
 import {
+  findVyaparAccount,
   formatINR,
   formatRawBalance,
   getAccountBucket,
   getAccountVisualMeta,
   getBaseCategory,
   getDisplayBalance,
+  getSpecialKhataKind,
 } from '../lib/accounting';
 import { matchesLearnedGreenDebitRule } from '../lib/greenDebitRules';
 import { sortAccountsForScannerReceive } from '../lib/scanners';
@@ -52,6 +54,7 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   const [amount, setAmount] = useState('');
   const [fee, setFee] = useState('0');
   const [includeCommInCashGalla, setIncludeCommInCashGalla] = useState(true);
+  const [includeCommInVyapar, setIncludeCommInVyapar] = useState(true);
   const [note, setNote] = useState('');
   const [kycName, setKycName] = useState('');
   const [kycPhone, setKycPhone] = useState('');
@@ -65,6 +68,14 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
       accounts.find((a) => a.name.toLowerCase().includes('galla') && getAccountBucket(a) === 'bucket1') ||
       null,
     [accounts]
+  );
+
+  const vyaparAcc = useMemo(
+    () =>
+      (pending?.vyaparAccountId
+        ? accounts.find((a) => a.id === pending.vyaparAccountId)
+        : null) || findVyaparAccount(accounts),
+    [accounts, pending?.vyaparAccountId]
   );
 
   useEffect(() => {
@@ -81,9 +92,8 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
     setItrClass(pending.itrClass || 'party_other');
     setAmount(String(pending.amount || ''));
     setFee(String(pending.fee ?? 0));
-    setIncludeCommInCashGalla(
-      pending.includeCommissionInCashGalla ?? pending.purposeType === 'money_transfer'
-    );
+    setIncludeCommInCashGalla(pending.includeCommissionInCashGalla ?? true);
+    setIncludeCommInVyapar(pending.includeCommissionInVyapar ?? true);
     setNote(pending.note || '');
     setKycName(pending.kycCustomer?.name || '');
     setKycPhone(pending.kycCustomer?.phone || '');
@@ -155,7 +165,9 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
         itrClass: isIncoming ? undefined : itrClass,
         amount: parsedAmount,
         fee: parsedFee,
-        includeCommissionInCashGalla: isMoneyTransfer ? includeCommInCashGalla : false,
+        includeCommissionInCashGalla: parsedFee > 0 ? includeCommInCashGalla : false,
+        includeCommissionInVyapar: parsedFee > 0 ? includeCommInVyapar : false,
+        vyaparAccountId: vyaparAcc?.id,
         note: note.trim(),
         kycCustomer: hasInlineKyc
           ? {
@@ -413,17 +425,52 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
               </div>
 
               {(!isIncoming || parsedFee > 0) && (
-                <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-                  <span className="font-medium text-slate-500">Commission / Fee (₹)</span>
-                  <span className="font-mono font-bold text-emerald-700">
-                    {parsedFee > 0
-                      ? `+${formatINR(parsedFee)}${
-                          isMoneyTransfer && includeCommInCashGalla
-                            ? ' (Added to Cash Galla)'
-                            : ' (Tracked — Principal Exact)'
-                        }`
-                      : '₹0'}
-                  </span>
+                <div className="px-4 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-medium text-slate-500">Commission / Fee (₹)</span>
+                    <span className="font-mono font-bold text-emerald-700">
+                      {parsedFee > 0
+                        ? `+${formatINR(parsedFee)} (Auto-Add → ${[
+                            includeCommInCashGalla ? cashGallaAcc?.name || 'Cash Galla' : '',
+                            includeCommInVyapar ? vyaparAcc?.name || 'Vyapar' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' & ') || 'Tracked Only'})`
+                        : '₹0'}
+                    </span>
+                  </div>
+                  {parsedFee > 0 && includeCommInCashGalla && cashGallaAcc && cashGallaAcc.id !== counterpartyAccountId && (() => {
+                    const beforeRaw = Number(cashGallaAcc.balance || 0);
+                    const delta = cashGallaAcc.id === linkedAccountId ? 0 : -parsedFee;
+                    if (delta === 0) return null;
+                    const afterRaw = beforeRaw + delta;
+                    return (
+                      <div className="flex items-center justify-between rounded-md bg-blue-50/70 px-2.5 py-1 font-mono text-[11px]">
+                        <span className="font-sans font-semibold text-blue-900">
+                          💵 {cashGallaAcc.name} (+{formatINR(parsedFee)} Dr.):
+                        </span>
+                        <span>
+                          {formatRawBalance(beforeRaw)} →{' '}
+                          <strong className="text-blue-800">{formatRawBalance(afterRaw)}</strong>
+                        </span>
+                      </div>
+                    );
+                  })()}
+                  {parsedFee > 0 && includeCommInVyapar && (() => {
+                    const beforeRaw = Number(vyaparAcc?.balance || 0);
+                    const afterRaw = beforeRaw - parsedFee;
+                    return (
+                      <div className="flex items-center justify-between rounded-md bg-emerald-50/80 px-2.5 py-1 font-mono text-[11px]">
+                        <span className="font-sans font-semibold text-emerald-900">
+                          🟢 {vyaparAcc?.name || 'Vyapar (New Under Assets)'} (+{formatINR(parsedFee)} Dr.):
+                        </span>
+                        <span>
+                          {vyaparAcc ? formatRawBalance(beforeRaw) : '₹0 Settled'} →{' '}
+                          <strong className="text-emerald-800">{formatRawBalance(afterRaw)}</strong>
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -539,20 +586,37 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                 </div>
               </div>
 
-              {isMoneyTransfer && parsedFee > 0 && (
-                <label className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
-                  <span className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={includeCommInCashGalla}
-                      onChange={(e) => setIncludeCommInCashGalla(e.target.checked)}
-                    />
-                    <span>Include Commission (+{formatINR(parsedFee)}) in Cash Galla</span>
-                  </span>
-                  <span className="font-mono text-[11px] text-blue-800">
-                    Cash Galla (+): {formatINR(effectiveCounterpartyCreditAmt)}
-                  </span>
-                </label>
+              {parsedFee > 0 && (
+                <div className="space-y-1.5">
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={includeCommInCashGalla}
+                        onChange={(e) => setIncludeCommInCashGalla(e.target.checked)}
+                      />
+                      <span>Add Commission (+{formatINR(parsedFee)}) to {cashGallaAcc?.name || 'Cash Galla'}</span>
+                    </span>
+                    {isMoneyTransfer && (
+                      <span className="font-mono text-[11px] text-blue-800">
+                        Cash Galla (+): {formatINR(effectiveCounterpartyCreditAmt)}
+                      </span>
+                    )}
+                  </label>
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs font-semibold text-emerald-900 cursor-pointer">
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={includeCommInVyapar}
+                        onChange={(e) => setIncludeCommInVyapar(e.target.checked)}
+                      />
+                      <span>Add Commission (+{formatINR(parsedFee)}) to {vyaparAcc?.name || 'Vyapar (Assets)'}</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-emerald-700">
+                      Under 24×7 Assets
+                    </span>
+                  </label>
+                </div>
               )}
 
               {isIncoming && cashGallaAcc && cashGallaAcc.id !== linkedAccountId && (
@@ -623,8 +687,10 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                       .filter((a) => a.id !== linkedAccountId)
                       .map((a) => {
                         const d = getDisplayBalance(a);
+                        const isVyapar = getSpecialKhataKind(a) === 'vyapar';
                         return (
                           <option key={a.id} value={a.id}>
+                            {isVyapar ? '🟢 Vyapar (Assets): ' : ''}
                             {a.name} ({formatINR(d.absAmount)} {d.side})
                           </option>
                         );

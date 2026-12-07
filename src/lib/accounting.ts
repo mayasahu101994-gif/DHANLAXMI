@@ -1,6 +1,7 @@
 import type { DatePeriod, ShopAccount, ShopTransaction, SpecialKhataKind } from '../types/hisab';
 import {
   computeBucketTotals,
+  findVyaparAccount,
   getAccountBucket,
   getBaseCategory,
   getEffectiveBucketBalance,
@@ -11,6 +12,7 @@ import {
 
 export {
   computeBucketTotals,
+  findVyaparAccount,
   getAccountBucket,
   getBaseCategory,
   getEffectiveBucketBalance,
@@ -460,6 +462,41 @@ export function getTransactionRawDeltas(tx: ShopTransaction): Record<string, num
   const amt = Number(tx.amount || 0);
   const fee = Number(tx.fee || 0);
   const src = (tx.source || '').toLowerCase();
+  const rawNote = tx.note || '';
+  const noteLower = rawNote.toLowerCase();
+
+  const applyCommissionLegs = (isTwoAccount: boolean) => {
+    if (fee <= 0) return;
+
+    // 1. Explicit Cash Galla commission tag [Comm→Cash:accountId]
+    const explicitCashMatch = rawNote.match(/\[Comm→Cash:([^\s\]₹]+)\]/i);
+    if (explicitCashMatch) {
+      const cashId = explicitCashMatch[1].trim();
+      if (cashId) {
+        deltas[cashId] = (deltas[cashId] || 0) - fee;
+      }
+    } else if (isTwoAccount) {
+      // Legacy AEPS/DMT/Money Transfer Cash Galla leg
+      const includesCommInCash =
+        src.includes('aeps') ||
+        src.includes('dmt') ||
+        src.includes('money transfer + comm') ||
+        noteLower.includes('[comm→cash');
+      if (includesCommInCash) {
+        const cashId = src.includes('aeps') ? tx.from_account_id : tx.to_account_id;
+        deltas[cashId] = (deltas[cashId] || 0) - fee;
+      }
+    }
+
+    // 2. Explicit Vyapar commission tag [Comm→Vyapar:accountId]
+    const explicitVyaparMatch = rawNote.match(/\[Comm→Vyapar:([^\s\]]+)\]/i);
+    if (explicitVyaparMatch) {
+      const vyaparId = explicitVyaparMatch[1].trim();
+      if (vyaparId) {
+        deltas[vyaparId] = (deltas[vyaparId] || 0) - fee;
+      }
+    }
+  };
 
   if (tx.from_account_id === tx.to_account_id) {
     if (isSingleAccountDebit(tx)) {
@@ -467,6 +504,7 @@ export function getTransactionRawDeltas(tx: ShopTransaction): Record<string, num
     } else {
       deltas[tx.from_account_id] = (deltas[tx.from_account_id] || 0) + amt;
     }
+    applyCommissionLegs(false);
     return deltas;
   }
 
@@ -475,29 +513,18 @@ export function getTransactionRawDeltas(tx: ShopTransaction): Record<string, num
   // to_account_id is DEBITED (-amt)
   deltas[tx.from_account_id] = (deltas[tx.from_account_id] || 0) + amt;
 
-  const noteLower = (tx.note || '').toLowerCase();
   const pMatch = noteLower.match(/principal[:\s₹]*([0-9,]+(?:\.[0-9]+)?)/i);
   if ((src.includes('loan emi & byaj') || noteLower.includes('[itr: loan emi & byaj]')) && pMatch) {
     const principal = Number(pMatch[1].replace(/,/g, ''));
     if (principal > 0) {
       deltas[tx.to_account_id] = (deltas[tx.to_account_id] || 0) - principal;
     }
+    applyCommissionLegs(true);
     return deltas;
   }
 
   deltas[tx.to_account_id] = (deltas[tx.to_account_id] || 0) - amt;
-
-  // For AEPS/DMT or Money Transfer where commission/fee was included in Cash Galla
-  const includesCommInCash =
-    src.includes('aeps') ||
-    src.includes('dmt') ||
-    src.includes('money transfer + comm') ||
-    noteLower.includes('[comm→cash');
-  if (fee > 0 && includesCommInCash) {
-    // Cash Galla received/paid fee as Debit (-fee)
-    const cashId = src.includes('aeps') ? tx.from_account_id : tx.to_account_id;
-    deltas[cashId] = (deltas[cashId] || 0) - fee;
-  }
+  applyCommissionLegs(true);
 
   return deltas;
 }

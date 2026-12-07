@@ -185,6 +185,8 @@ export interface PendingScannerConfirm {
   amount: number;
   fee?: number;
   includeCommissionInCashGalla?: boolean;
+  includeCommissionInVyapar?: boolean;
+  vyaparAccountId?: string;
   note: string;
   timestamp: string;
   alertId?: number;

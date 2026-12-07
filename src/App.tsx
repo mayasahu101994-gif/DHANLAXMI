@@ -76,6 +76,7 @@ import type {
 import { SHOP_ID, supabase } from './lib/supabase';
 import {
   computeBucketTotals,
+  findVyaparAccount,
   formatINR,
   formatRawBalance,
   getAccountBucket,
@@ -1483,10 +1484,58 @@ export default function App() {
     };
   };
 
+  const findCashGallaAccount = (list: ShopAccount[]) =>
+    list.find((a) => a.name.toLowerCase().includes('cash galla')) ||
+    list.find((a) => a.name.toLowerCase().includes('galla') && getAccountBucket(a) === 'bucket1') ||
+    list.find((a) => getBaseCategory(a.category).toLowerCase() === 'cash') ||
+    null;
+
+  const ensureOrFindVyaparAccount = async (
+    preferredId?: string
+  ): Promise<{ account: ShopAccount; createdNow: boolean }> => {
+    const currentList = accountsRef.current;
+    const matched =
+      (preferredId ? currentList.find((a) => a.id === preferredId) : null) ||
+      findVyaparAccount(currentList);
+    if (matched) return { account: matched, createdNow: false };
+
+    const id = `acc_vyapar_${Date.now()}`;
+    const category = withSpecialKhataSuffix('Vyapar Khata', 'vyapar');
+    const { data, error } = await supabase
+      .from('shop_accounts')
+      .insert({
+        id,
+        shop_id: SHOP_ID,
+        name: 'Vyapar',
+        category,
+        opening: 0,
+        balance: 0,
+      })
+      .select()
+      .single();
+    if (error || !data) {
+      throw new Error(error?.message || 'Failed to create Vyapar account in Supabase');
+    }
+    const created = data as ShopAccount;
+    deletedAccountIdsRef.current.delete(created.id);
+    knownRemoteAccountIdsRef.current.add(created.id);
+    pendingLocalAccountIdsRef.current.add(created.id);
+    accountsRef.current = [...accountsRef.current, created];
+    setAccounts((prev) => {
+      const next = prev.some((a) => a.id === created.id) ? prev : [...prev, created];
+      overwriteLocalAccountsCache(next, 'cloud');
+      return next;
+    });
+    return { account: created, createdNow: true };
+  };
+
   const handlePostEntry = async (payload: {
     mode: EntryMode;
     amount: number;
     fee: number;
+    includeCommissionInCashGalla?: boolean;
+    includeCommissionInVyapar?: boolean;
+    vyaparAccountId?: string;
     fromAccountId: string;
     toAccountId: string;
     itrClass: ItrClass;
@@ -1499,22 +1548,50 @@ export default function App() {
     kycCustomer?: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string };
   }): Promise<{ kycRecord?: WalkInCustomer; changes: BalanceChangeRecord[]; txId?: number }> => {
     const amt = Number(payload.amount);
-    const fee = Number(payload.fee || 0);
+    const fee = Math.max(0, Number(payload.fee || 0));
+    const addCommToCash = fee > 0 && payload.includeCommissionInCashGalla !== false;
+    const addCommToVyapar = fee > 0 && payload.includeCommissionInVyapar !== false;
 
     recordBalanceCheckpoint('Before Quick Entry', 'entry', accountsRef.current, { force: true });
 
     let insertFrom = payload.fromAccountId;
     let insertTo = payload.toAccountId;
-    let finalNote = payload.note;
+    let finalNote = (payload.note || '')
+      .replace(/\s*\[Comm→(?:Cash|Vyapar):[^\]]+\]/gi, '')
+      .trim();
     const changes: BalanceChangeRecord[] = [];
+    const cashAcc = findCashGallaAccount(accountsRef.current);
+    let commCashAccId: string | null = null;
+    let createdVyaparId: string | null = null;
+    let commVyaparAccId: string | null = null;
 
     if (payload.mode === 'aeps') {
-      changes.push(await applyAccountDelta(payload.fromAccountId, amt - fee));
+      const fromIsCash = Boolean(cashAcc && payload.fromAccountId === cashAcc.id);
+      if (fromIsCash && addCommToCash) {
+        changes.push(await applyAccountDelta(payload.fromAccountId, amt - fee));
+        commCashAccId = payload.fromAccountId;
+      } else {
+        changes.push(await applyAccountDelta(payload.fromAccountId, amt));
+        if (addCommToCash && cashAcc) {
+          changes.push(await applyAccountDelta(cashAcc.id, -fee));
+          commCashAccId = cashAcc.id;
+        }
+      }
       changes.push(await applyAccountDelta(payload.toAccountId, -amt));
       if (!finalNote) finalNote = 'AEPS Cash Withdrawal';
     } else if (payload.mode === 'dmt') {
+      const toIsCash = Boolean(cashAcc && payload.toAccountId === cashAcc.id);
       changes.push(await applyAccountDelta(payload.fromAccountId, amt));
-      changes.push(await applyAccountDelta(payload.toAccountId, -(amt + fee)));
+      if (toIsCash && addCommToCash) {
+        changes.push(await applyAccountDelta(payload.toAccountId, -(amt + fee)));
+        commCashAccId = payload.toAccountId;
+      } else {
+        changes.push(await applyAccountDelta(payload.toAccountId, -amt));
+        if (addCommToCash && cashAcc) {
+          changes.push(await applyAccountDelta(cashAcc.id, -fee));
+          commCashAccId = cashAcc.id;
+        }
+      }
       if (!finalNote) finalNote = 'DMT Money Transfer';
     } else if (payload.mode === 'debit') {
       if (
@@ -1544,6 +1621,10 @@ export default function App() {
             ? '[ITR: Ghar Kharch] '
             : '[Direct Debit] ';
         finalNote = `${itrPrefix}${payload.note || 'Debit Entry'}`;
+        if (addCommToCash && cashAcc) {
+          changes.push(await applyAccountDelta(cashAcc.id, -fee));
+          commCashAccId = cashAcc.id;
+        }
       }
     } else if (payload.mode === 'credit') {
       insertTo = insertFrom;
@@ -1555,10 +1636,43 @@ export default function App() {
           ? '[ITR: Ghar Kharch] '
           : '[Direct Add] ';
       finalNote = `${creditItrPrefix}${payload.note || 'Credit Entry'}`;
+      if (addCommToCash && cashAcc) {
+        changes.push(await applyAccountDelta(cashAcc.id, -fee));
+        commCashAccId = cashAcc.id;
+      }
     } else {
+      const toIsCash = Boolean(cashAcc && payload.toAccountId === cashAcc.id);
       changes.push(await applyAccountDelta(payload.fromAccountId, amt));
-      changes.push(await applyAccountDelta(payload.toAccountId, -amt));
+      if (toIsCash && addCommToCash) {
+        changes.push(await applyAccountDelta(payload.toAccountId, -(amt + fee)));
+        commCashAccId = payload.toAccountId;
+      } else {
+        changes.push(await applyAccountDelta(payload.toAccountId, -amt));
+        if (addCommToCash && cashAcc) {
+          changes.push(await applyAccountDelta(cashAcc.id, -fee));
+          commCashAccId = cashAcc.id;
+        }
+      }
       if (!finalNote) finalNote = 'Account Transfer';
+    }
+
+    if (addCommToVyapar) {
+      const { account: vyaparAcc, createdNow } = await ensureOrFindVyaparAccount(
+        payload.vyaparAccountId
+      );
+      if (createdNow) createdVyaparId = vyaparAcc.id;
+      commVyaparAccId = vyaparAcc.id;
+      changes.push(await applyAccountDelta(vyaparAcc.id, -fee));
+    }
+
+    if (fee > 0) {
+      const tags = [
+        commCashAccId ? `[Comm→Cash:${commCashAccId}]` : '',
+        commVyaparAccId ? `[Comm→Vyapar:${commVyaparAccId}]` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      if (tags) finalNote = `${finalNote} ${tags}`.trim();
     }
 
     let prebuiltKycId: string | undefined;
@@ -1601,6 +1715,7 @@ export default function App() {
         return nextTxs;
       });
     }
+    overwriteLocalAccountsCache(accountsRef.current, 'cloud');
     saveAccountsBackupSnapshot(accountsRef.current, 'quick-entry');
     setSyncSource('cloud_synced');
     setLastSyncedAt(new Date().toISOString());
@@ -1622,7 +1737,7 @@ export default function App() {
             accountName: c.accountName,
             category: acc?.category || 'Cash',
             opening: acc?.opening ?? 0,
-            existedBefore: true,
+            existedBefore: createdVyaparId === c.accountId ? false : true,
             existedAfter: true,
             beforeRaw: c.beforeRaw,
             afterRaw: c.afterRaw,
@@ -2609,12 +2724,21 @@ export default function App() {
     const hasCounterparty =
       Boolean(finalData.counterpartyAccountId) &&
       finalData.counterpartyAccountId !== finalData.linkedAccountId;
+    const cashAcc = findCashGallaAccount(accountsRef.current);
+    const addCommToCash = fee > 0 && finalData.includeCommissionInCashGalla !== false;
+    const addCommToVyapar = fee > 0 && finalData.includeCommissionInVyapar !== false;
+    const cleanedUserNote = (finalData.note || '')
+      .replace(/\s*\[Comm→(?:Cash|Vyapar):[^\]]+\]/gi, '')
+      .trim();
 
     let insertFrom = finalData.linkedAccountId;
     let insertTo = finalData.linkedAccountId;
-    let finalNote = finalData.note;
+    let finalNote = cleanedUserNote;
     let finalSource = '';
     const changes: BalanceChangeRecord[] = [];
+    let commCashAccId: string | null = null;
+    let createdVyaparId: string | null = null;
+    let commVyaparAccId: string | null = null;
 
     if (finalData.flow === 'scanner_credit') {
       // Incoming Scanner Payment: Dr. Credit To Destination (+Asset => raw -amt)
@@ -2625,6 +2749,10 @@ export default function App() {
         insertFrom = finalData.counterpartyAccountId;
         insertTo = finalData.linkedAccountId;
       }
+      if (addCommToCash && cashAcc) {
+        changes.push(await applyAccountDelta(cashAcc.id, -fee));
+        commCashAccId = cashAcc.id;
+      }
       finalSource =
         finalData.purposeType === 'scanner_galla_deduct'
           ? 'Scanner Receipt (Cash Galla → Portal/Bank)'
@@ -2632,24 +2760,30 @@ export default function App() {
           ? 'Scanner Auto Credit (Dr. +Asset · SMS/QR Alert)'
           : 'Scanner Auto Credit (Dr. +Asset)';
       finalNote = `[Scanner Auto Credit] ${finalData.scannerName}${
-        finalData.note ? ` — ${finalData.note}` : ''
+        cleanedUserNote ? ` — ${cleanedUserNote}` : ''
       }`;
     } else {
       // Outgoing UPI Transfer: Cr. Selected UPI/Bank/Portal (-Asset => raw +amt, principal EXACT)
-      // For Money Transfer, counterpartyAccountId is Cash Galla -> Dr. Cash Galla (+Cash => raw -(amt + optional fee))
-      const addCommToCash =
-        finalData.purposeType === 'money_transfer' &&
-        hasCounterparty &&
-        fee > 0 &&
-        finalData.includeCommissionInCashGalla !== false;
+      // When counterparty is Cash Galla (or Money Transfer), add +fee to Cash Galla; otherwise add +fee to Cash Galla separately.
+      const isCounterpartyCash = Boolean(
+        hasCounterparty && cashAcc && finalData.counterpartyAccountId === cashAcc.id
+      );
 
       changes.push(await applyAccountDelta(finalData.linkedAccountId, amt));
       if (hasCounterparty && finalData.counterpartyAccountId) {
-        const cashRawDelta = addCommToCash ? -(amt + fee) : -amt;
+        const cashRawDelta = isCounterpartyCash && addCommToCash ? -(amt + fee) : -amt;
         changes.push(await applyAccountDelta(finalData.counterpartyAccountId, cashRawDelta));
         insertFrom = finalData.linkedAccountId;
         insertTo = finalData.counterpartyAccountId;
+        if (isCounterpartyCash && addCommToCash) {
+          commCashAccId = finalData.counterpartyAccountId;
+        }
       }
+      if (addCommToCash && !commCashAccId && cashAcc) {
+        changes.push(await applyAccountDelta(cashAcc.id, -fee));
+        commCashAccId = cashAcc.id;
+      }
+
       const itrPrefix =
         finalData.itrClass === 'dukan_kharch'
           ? '[ITR: Dukan Kharch] '
@@ -2666,18 +2800,34 @@ export default function App() {
           : finalData.alertId
           ? 'UPI Transfer Outgoing (Cr. -Asset · SMS Alert)'
           : 'UPI Transfer Outgoing (Cr. -Asset)';
-      const commTag =
-        addCommToCash && !finalData.note.toLowerCase().includes('[comm→cash')
-          ? ` [Comm→Cash: ₹${fee}]`
-          : fee > 0 && !finalData.note.toLowerCase().includes('commission')
-          ? ` [Commission: ₹${fee}]`
-          : '';
       finalNote =
         finalData.purposeType === 'money_transfer'
           ? `[Money Transfer] ${
-              finalData.note || 'UPI/Bank Debited → Cash Galla Credited'
-            }${commTag}`
-          : `${itrPrefix}[UPI Transfer Out] ${finalData.note || 'Outgoing UPI Payment'}${commTag}`;
+              cleanedUserNote || 'UPI/Bank Debited → Cash Galla Credited'
+            }`
+          : `${itrPrefix}[UPI Transfer Out] ${cleanedUserNote || 'Outgoing UPI Payment'}`;
+    }
+
+    if (addCommToVyapar) {
+      const { account: vyaparAcc, createdNow } = await ensureOrFindVyaparAccount(
+        finalData.vyaparAccountId
+      );
+      if (createdNow) createdVyaparId = vyaparAcc.id;
+      commVyaparAccId = vyaparAcc.id;
+      changes.push(await applyAccountDelta(vyaparAcc.id, -fee));
+    }
+
+    if (fee > 0) {
+      const commTags = [
+        commCashAccId ? `[Comm→Cash:${commCashAccId}]` : '',
+        commVyaparAccId ? `[Comm→Vyapar:${commVyaparAccId}]` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      if (commTags) finalNote = `${finalNote} ${commTags}`.trim();
+      else if (!finalNote.toLowerCase().includes('commission')) {
+        finalNote = `${finalNote} [Commission: ₹${fee}]`.trim();
+      }
     }
 
     let kycRecordToSave: WalkInCustomer | null = null;
@@ -2788,7 +2938,7 @@ export default function App() {
             accountName: c.accountName,
             category: acc?.category || 'Bank',
             opening: acc?.opening ?? 0,
-            existedBefore: true,
+            existedBefore: createdVyaparId === c.accountId ? false : true,
             existedAfter: true,
             beforeRaw: c.beforeRaw,
             afterRaw: c.afterRaw,
