@@ -186,6 +186,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [upiQuickFromAcc, setUpiQuickFromAcc] = useState('');
   const [upiQuickToAcc, setUpiQuickToAcc] = useState('');
   const [upiQuickManualExternal, setUpiQuickManualExternal] = useState(false);
+  const [upiQuickIncludeCashComm, setUpiQuickIncludeCashComm] = useState(true);
+  const [upiQuickIncludeVyaparComm, setUpiQuickIncludeVyaparComm] = useState(true);
   const [upiQuickItr, setUpiQuickItr] = useState<ItrClass>('party_other');
   const [upiQuickNote, setUpiQuickNote] = useState('');
 
@@ -234,40 +236,58 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     return found?.id || defaultPortal;
   };
 
+  // Auto-resolve AEPS portal when accounts finish loading on initial mount
+  useEffect(() => {
+    if (mode !== 'aeps' || accounts.length === 0 || toAcc) return;
+    if (activePreset === 'aeps_sbi') {
+      setToAcc(findAccountByKeywords(['sbi bank', 'bc portal', 'sbi']));
+    } else if (activePreset === 'aeps_paypoint') {
+      setToAcc(findAccountByKeywords(['paypoint', 'digikhata']));
+    } else if (activePreset === 'aeps_spice') {
+      setToAcc(findAccountByKeywords(['spice', 'digipay', 'rapipay', 'a2z']));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accounts.length, mode, activePreset, toAcc]);
+
   const applyKioskPreset = (preset: KioskPresetId) => {
     setUpiQuickMode('none');
     setActivePreset(preset);
     setFeedback(null);
+    const isDefaultPresetNote =
+      !note ||
+      note.startsWith('AEPS · ') ||
+      note === 'DMT Money Transfer' ||
+      note === 'e-Mitra / Bill Pay';
     if (preset === 'aeps_sbi') {
       setMode('aeps');
       setFromAcc(defaultCash);
       setToAcc(findAccountByKeywords(['sbi bank', 'bc portal', 'sbi']));
       setCustService('AEPS · SBI CSP');
-      if (!note) setNote('AEPS · SBI CSP');
+      if (isDefaultPresetNote) setNote('AEPS · SBI CSP');
     } else if (preset === 'aeps_paypoint') {
       setMode('aeps');
       setFromAcc(defaultCash);
       setToAcc(findAccountByKeywords(['paypoint', 'digikhata']));
       setCustService('AEPS · PayPoint');
-      if (!note) setNote('AEPS · PayPoint');
+      if (isDefaultPresetNote) setNote('AEPS · PayPoint');
     } else if (preset === 'aeps_spice') {
       setMode('aeps');
       setFromAcc(defaultCash);
       setToAcc(findAccountByKeywords(['spice', 'digipay', 'rapipay', 'a2z']));
       setCustService('AEPS · Spice Money');
-      if (!note) setNote('AEPS · Spice Money');
+      if (isDefaultPresetNote) setNote('AEPS · Spice Money');
     } else if (preset === 'dmt_transfer') {
       setMode('dmt');
       setFromAcc(findAccountByKeywords(['upi bank', 'sbi bank', 'paypoint']));
       setToAcc(defaultCash);
       setCustService('DMT Money Transfer');
-      if (!note) setNote('DMT Money Transfer');
+      if (isDefaultPresetNote) setNote('DMT Money Transfer');
     } else if (preset === 'emitra_bill') {
       setMode('dmt');
       setFromAcc(findAccountByKeywords(['e-mitra', 'emitra', 'cms']));
       setToAcc(defaultCash);
       setCustService('e-Mitra / Bill Pay');
-      if (!note) setNote('e-Mitra / Bill Pay');
+      if (isDefaultPresetNote) setNote('e-Mitra / Bill Pay');
     }
   };
 
@@ -413,6 +433,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     chosenMode: 'debit' | 'credit';
     finalAmt: number;
     parsedFee: number;
+    includeCashGalla: boolean;
+    includeVyapar: boolean;
     pPrincipal: number;
     pInterest: number;
     combinedNote: string;
@@ -702,6 +724,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         chosenMode: suggestion.learnedMatch.matched ? suggestion.defaultChoice : mode,
         finalAmt,
         parsedFee,
+        includeCashGalla: parsedFee > 0,
+        includeVyapar: parsedFee > 0,
         pPrincipal,
         pInterest,
         combinedNote,
@@ -760,9 +784,17 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     const d = getDisplayBalance(a);
     const isVyapar = getSpecialKhataKind(a) === 'vyapar';
     const isGalla = defaultCashAcc?.id === a.id;
+    const baseCat = getBaseCategory(a.category);
+    const prefix = isGalla
+      ? '💵 '
+      : isVyapar
+      ? '🟢 Vyapar (Assets): '
+      : baseCat === 'Portal' || baseCat === 'Bank'
+      ? `${baseCat}: `
+      : '';
     return (
       <option key={a.id} value={a.id}>
-        {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : ''}
+        {prefix}
         {a.name} ({formatINR(d.absAmount)} {d.side})
       </option>
     );
@@ -936,7 +968,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             type="button"
             onClick={() => handleModeSwitch('aeps')}
             className={`min-h-[42px] rounded-xl px-4 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
-              mode === 'aeps'
+              upiQuickMode === 'none' && mode === 'aeps'
                 ? 'border-teal-700 bg-teal-700 text-white'
                 : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
             }`}
@@ -947,7 +979,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             type="button"
             onClick={() => handleModeSwitch('dmt')}
             className={`min-h-[42px] rounded-xl px-4 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
-              mode === 'dmt'
+              upiQuickMode === 'none' && mode === 'dmt'
                 ? 'border-blue-700 bg-blue-700 text-white'
                 : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
             }`}
@@ -961,7 +993,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             type="button"
             onClick={() => handleModeSwitch('debit')}
             className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-semibold transition-colors border whitespace-nowrap ${
-              mode === 'debit'
+              upiQuickMode === 'none' && mode === 'debit'
                 ? 'border-blue-700 bg-blue-700 text-white'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             }`}
@@ -972,7 +1004,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             type="button"
             onClick={() => handleModeSwitch('credit')}
             className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-semibold transition-colors border whitespace-nowrap ${
-              mode === 'credit'
+              upiQuickMode === 'none' && mode === 'credit'
                 ? 'border-emerald-700 bg-emerald-700 text-white'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             }`}
@@ -983,7 +1015,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             type="button"
             onClick={() => handleModeSwitch('transfer')}
             className={`min-h-[40px] rounded-xl px-3 py-2 text-xs font-semibold transition-colors border whitespace-nowrap ${
-              mode === 'transfer'
+              upiQuickMode === 'none' && mode === 'transfer'
                 ? 'border-slate-900 bg-slate-900 text-white'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             }`}
@@ -1004,7 +1036,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             type="button"
             onClick={() => applyKioskPreset(chip.id)}
             className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              activePreset === chip.id
+              upiQuickMode === 'none' && activePreset === chip.id
                 ? 'border-teal-600 bg-teal-50 text-teal-800'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
             }`}
@@ -1015,9 +1047,10 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
         <button
           type="button"
-          onClick={() =>
-            setUpiQuickMode((prev) => (prev === 'scanner_credit' ? 'none' : 'scanner_credit'))
-          }
+          onClick={() => {
+            setActivePreset(null);
+            setUpiQuickMode((prev) => (prev === 'scanner_credit' ? 'none' : 'scanner_credit'));
+          }}
           className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
             upiQuickMode === 'scanner_credit'
               ? 'border-emerald-700 bg-emerald-700 text-white'
@@ -1030,9 +1063,10 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
         <button
           type="button"
-          onClick={() =>
-            setUpiQuickMode((prev) => (prev === 'upi_debit' ? 'none' : 'upi_debit'))
-          }
+          onClick={() => {
+            setActivePreset(null);
+            setUpiQuickMode((prev) => (prev === 'upi_debit' ? 'none' : 'upi_debit'));
+          }}
           className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
             upiQuickMode === 'upi_debit'
               ? 'border-rose-700 bg-rose-700 text-white'
@@ -1167,6 +1201,22 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   placeholder="e.g. 20 (optional)"
                   className="h-10 w-full rounded-lg border border-emerald-300 bg-white px-3 font-mono text-sm font-semibold text-emerald-900"
                 />
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {FEE_CHIPS.map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setUpiQuickFee(String(val))}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        Number(upiQuickFee) === val && upiQuickFee !== ''
+                          ? 'border-emerald-700 bg-emerald-100 text-emerald-900'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      ₹{val}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -1250,25 +1300,65 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             </div>
           </div>
 
-          {upiQuickMode === 'upi_debit' && (Number(upiQuickAmt || 0) > 0 || Number(upiQuickFee || 0) > 0) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-center gap-3 font-mono">
-                <span className="font-semibold text-slate-800">
-                  From: {accounts.find((a) => a.id === effectiveUpiDebitFrom)?.name || 'Bank/UPI'} (−{formatINR(Number(upiQuickAmt || 0))})
-                </span>
-                {upiQuickToAcc && (
-                  <span className="font-bold text-blue-800">
-                    → {accounts.find((a) => a.id === upiQuickToAcc)?.name} (+{formatINR(Number(upiQuickAmt || 0))} Dr.)
-                  </span>
+          {upiQuickMode === 'upi_debit' && (Number(upiQuickAmt || 0) > 0 || Number(upiQuickFee || 0) > 0) && (() => {
+            const qAmt = Math.max(0, Number(upiQuickAmt || 0));
+            const qFee = Math.max(0, Number(upiQuickFee || 0));
+            const fromA = accounts.find((a) => a.id === effectiveUpiDebitFrom);
+            const toA = upiQuickToAcc ? accounts.find((a) => a.id === upiQuickToAcc) : null;
+            const toIsCash = Boolean(defaultCashAcc && toA?.id === defaultCashAcc.id);
+            const toDelta = qAmt > 0 ? -(qAmt + (toIsCash && upiQuickIncludeCashComm ? qFee : 0)) : 0;
+            return (
+              <div className="space-y-2 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 font-mono">
+                  <span className="font-sans font-bold text-slate-600">Selected A/c Live Status:</span>
+                  {fromA && (
+                    <span className="rounded border border-rose-200 bg-rose-50/60 px-2 py-0.5 font-semibold text-slate-900">
+                      {fromA.name} (Cr.−): {formatRawBalance(Number(fromA.balance || 0))} →{' '}
+                      <strong className="text-rose-700">{formatRawBalance(Number(fromA.balance || 0) + qAmt)}</strong>
+                    </span>
+                  )}
+                  {toA && (
+                    <span className="rounded border border-blue-200 bg-blue-50/60 px-2 py-0.5 font-semibold text-blue-950">
+                      {toA.name} (Dr.+): {formatRawBalance(Number(toA.balance || 0))} →{' '}
+                      <strong className="text-blue-800">{formatRawBalance(Number(toA.balance || 0) + toDelta)}</strong>
+                    </span>
+                  )}
+                  {qFee > 0 && upiQuickIncludeCashComm && defaultCashAcc && !toIsCash && (
+                    <span className="rounded border border-blue-200 bg-blue-50/60 px-2 py-0.5 font-semibold text-blue-900">
+                      💵 {defaultCashAcc.name} (+Comm): {formatRawBalance(Number(defaultCashAcc.balance || 0))} →{' '}
+                      <strong>{formatRawBalance(Number(defaultCashAcc.balance || 0) - qFee)}</strong>
+                    </span>
+                  )}
+                  {qFee > 0 && upiQuickIncludeVyaparComm && (
+                    <span className="rounded border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 font-semibold text-emerald-900">
+                      🟢 {vyaparAcc?.name || 'Vyapar (Assets)'} (+Comm): {vyaparAcc ? formatRawBalance(Number(vyaparAcc.balance || 0)) : '₹0'} →{' '}
+                      <strong>{formatRawBalance(Number(vyaparAcc?.balance || 0) - qFee)}</strong>
+                    </span>
+                  )}
+                </div>
+                {qFee > 0 && (
+                  <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-1.5">
+                    <label className="inline-flex items-center gap-1.5 font-semibold text-blue-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={upiQuickIncludeCashComm}
+                        onChange={(e) => setUpiQuickIncludeCashComm(e.target.checked)}
+                      />
+                      <span>Add Comm (+{formatINR(qFee)}) to {defaultCashAcc?.name || 'Cash Galla'}</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 font-semibold text-emerald-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={upiQuickIncludeVyaparComm}
+                        onChange={(e) => setUpiQuickIncludeVyaparComm(e.target.checked)}
+                      />
+                      <span>Add Comm (+{formatINR(qFee)}) to {vyaparAcc?.name || 'Vyapar (Assets)'}</span>
+                    </label>
+                  </div>
                 )}
               </div>
-              {Number(upiQuickFee || 0) > 0 && (
-                <span className="font-mono font-bold text-emerald-700">
-                  + Comm {formatINR(Number(upiQuickFee || 0))} → Cash Galla &amp; {vyaparAcc?.name || 'Vyapar'}
-                </span>
-              )}
-            </div>
-          )}
+            );
+          })()}
 
           {upiQuickMode === 'scanner_credit' && (() => {
             const destAcc = accounts.find((a) => a.id === effectiveScannerCreditDest);
@@ -1371,8 +1461,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     itrClass: upiQuickItr,
                     amount: amt,
                     fee: quickFee,
-                    includeCommissionInCashGalla: quickFee > 0,
-                    includeCommissionInVyapar: quickFee > 0,
+                    includeCommissionInCashGalla: quickFee > 0 && upiQuickIncludeCashComm,
+                    includeCommissionInVyapar: quickFee > 0 && upiQuickIncludeVyaparComm,
                     vyaparAccountId: vyaparAcc?.id,
                     note: upiQuickNote.trim() || (cashTarget ? 'Money Transfer / UPI Out' : 'Outgoing UPI Transfer'),
                     timestamp: new Date().toISOString(),
@@ -1382,6 +1472,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 setUpiQuickFee('');
                 setUpiQuickNote('');
                 setUpiQuickManualExternal(false);
+                setUpiQuickIncludeCashComm(true);
+                setUpiQuickIncludeVyaparComm(true);
                 setUpiQuickMode('none');
               }}
               className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white ${
@@ -1833,19 +1925,32 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         )}
 
         {mode === 'transfer' && (
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-start">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">
-                From Account (Cr. — Money Out)
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-700">
+                TRANSFER (Khate Se Khate) — Cr. From Account (−) · Dr. To Account (+)
               </label>
-              <select
-                value={effectiveFrom}
-                onChange={(e) => setFromAcc(e.target.value)}
-                className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                  cashGallaVisual ? cashGallaVisual.textClass : 'text-slate-700'
+                }`}
               >
-                {accounts.map(renderAccountOption)}
-              </select>
+                💵 Cash Galla: {cashGallaVisual ? formatRawBalance(cashGallaVisual.raw) : '₹0'}
+              </span>
             </div>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-start">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  From Account (Cr. — Money Out)
+                </label>
+                <select
+                  value={effectiveFrom}
+                  onChange={(e) => setFromAcc(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+                >
+                  {accounts.map(renderAccountOption)}
+                </select>
+              </div>
             <div>
               <div className="mb-1 flex items-center justify-between gap-1">
                 <label className="text-xs font-medium text-slate-600">
@@ -1927,6 +2032,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 ))}
               </div>
             </div>
+          </div>
           </div>
         )}
 
@@ -2012,8 +2118,16 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             }
           }
 
-          if (pFee > 0 && vyaparAcc) {
-            previewItems.push({ acc: vyaparAcc, delta: -pFee, role: 'Comm → Vyapar (Assets +Dr.)' });
+          if (pFee > 0) {
+            const previewVyapar: ShopAccount = vyaparAcc || {
+              id: '__vyapar_new__',
+              shop_id: accounts[0]?.shop_id || 'DHANLAXMI-SHOP',
+              name: 'Vyapar (Auto Under Assets)',
+              category: 'Vyapar Khata::vyapar',
+              opening: 0,
+              balance: 0,
+            };
+            previewItems.push({ acc: previewVyapar, delta: -pFee, role: 'Comm → Vyapar (Assets +Dr.)' });
           }
 
           if (previewItems.length === 0) return null;
@@ -2503,6 +2617,44 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 </div>
               )}
 
+              {pendingSingleConfirm.parsedFee > 0 && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2 text-xs">
+                  <div className="font-bold text-slate-800">
+                    Commission (+{formatINR(pendingSingleConfirm.parsedFee)}) Auto-Add Targets:
+                  </div>
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 font-semibold text-blue-950 cursor-pointer">
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={pendingSingleConfirm.includeCashGalla}
+                        onChange={(e) =>
+                          setPendingSingleConfirm({
+                            ...pendingSingleConfirm,
+                            includeCashGalla: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>💵 {defaultCashAcc?.name || 'Cash Galla'} (+{formatINR(pendingSingleConfirm.parsedFee)} Dr.)</span>
+                    </span>
+                  </label>
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 font-semibold text-emerald-950 cursor-pointer">
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={pendingSingleConfirm.includeVyapar}
+                        onChange={(e) =>
+                          setPendingSingleConfirm({
+                            ...pendingSingleConfirm,
+                            includeVyapar: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>🟢 {vyaparAcc?.name || 'Vyapar (Auto Under Assets)'} (+{formatINR(pendingSingleConfirm.parsedFee)} Dr.)</span>
+                    </span>
+                  </label>
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
@@ -2527,7 +2679,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                         snap.pInterest,
                         snap.combinedNote,
                         snap.hasKyc,
-                        snap.cleanFullAadhaar
+                        snap.cleanFullAadhaar,
+                        snap.includeCashGalla,
+                        snap.includeVyapar
                       )
                     ) {
                       return;
@@ -2540,7 +2694,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                       snap.pInterest,
                       snap.combinedNote,
                       snap.hasKyc,
-                      snap.cleanFullAadhaar
+                      snap.cleanFullAadhaar,
+                      snap.includeCashGalla,
+                      snap.includeVyapar
                     );
                   }}
                   className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-5 text-xs font-bold text-white ${

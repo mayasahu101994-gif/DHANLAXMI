@@ -6145,6 +6145,7 @@ Period: ${dateRange.label} | Staff: ${staff}
               </div>
               <p className="mt-1 text-xs text-slate-600">
                 {totals.b1Count} a/c · Cash {formatINR(totals.cashTotal)} · Banks {formatINR(totals.bankTotal)} · Portals {formatINR(totals.portalTotal)}
+                {totals.vyaparCount > 0 ? ` · Vyapar ${formatINR(Math.max(0, totals.vyaparKhataTotal))}` : ''}
               </p>
               {totals.bucket1CrCount > 0 && (
                 <p className="mt-0.5 font-mono text-[11px] font-semibold text-rose-700 tabular-nums">

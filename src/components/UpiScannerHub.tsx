@@ -1190,9 +1190,12 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
             >
               {accounts.map((a) => {
                 const d = getDisplayBalance(a);
+                const isVyapar = getSpecialKhataKind(a) === 'vyapar';
+                const isGalla = cashGallaAcc?.id === a.id;
                 return (
                   <option key={a.id} value={a.id}>
-                    Pay From: {a.name} ({formatINR(d.absAmount)} {d.side})
+                    Pay From: {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : ''}
+                    {a.name} ({formatINR(d.absAmount)} {d.side})
                   </option>
                 );
               })}

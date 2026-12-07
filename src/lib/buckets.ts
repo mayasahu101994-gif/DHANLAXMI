@@ -220,7 +220,9 @@ export function computeBucketTotals(accounts: ShopAccount[]) {
         bucket1CrCount++;
         bucket1CrTotal += negCr;
       }
-      if (baseLower.includes('bank')) {
+      if (specialKind === 'vyapar') {
+        // Vyapar updates directly inside 24x7 Apne Assets (totalAssets / b1Count) without conflating physical Cash
+      } else if (baseLower.includes('bank')) {
         bankTotal += pos;
         bankCrTotal += negCr;
       } else if (baseLower.includes('portal')) {

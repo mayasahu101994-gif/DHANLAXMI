@@ -1,7 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import type { ItrClass, PendingScannerConfirm, ShopAccount } from '../types/hisab';
-import { formatINR, getDisplayBalance } from '../lib/accounting';
+import {
+  findVyaparAccount,
+  formatINR,
+  getAccountBucket,
+  getDisplayBalance,
+  getSpecialKhataKind,
+} from '../lib/accounting';
 
 interface UpiPaymentModalProps {
   open: boolean;
@@ -16,6 +22,16 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
   onClose,
   onTriggerConfirm,
 }) => {
+  const cashGallaAcc = useMemo(
+    () =>
+      accounts.find((a) => a.name.toLowerCase().includes('cash galla')) ||
+      accounts.find((a) => a.name.toLowerCase().includes('galla') && getAccountBucket(a) === 'bucket1') ||
+      null,
+    [accounts]
+  );
+
+  const vyaparAcc = useMemo(() => findVyaparAccount(accounts), [accounts]);
+
   const defaultFromId = useMemo(
     () =>
       accounts.find((a) => a.name.toLowerCase().includes('upi bank'))?.id ||
@@ -28,14 +44,27 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
 
   const [fromAccId, setFromAccId] = useState('');
   const [amount, setAmount] = useState('');
+  const [commission, setCommission] = useState('');
+  const [includeCommInCashGalla, setIncludeCommInCashGalla] = useState(true);
+  const [includeCommInVyapar, setIncludeCommInVyapar] = useState(true);
   const [toKhataId, setToKhataId] = useState('');
+  const [manualExternal, setManualExternal] = useState(false);
   const [itrClass, setItrClass] = useState<ItrClass>('party_other');
   const [note, setNote] = useState('');
   const [errMsg, setErrMsg] = useState('');
 
+  const effectiveFrom = fromAccId || defaultFromId;
+
+  useEffect(() => {
+    const amt = Number(amount || 0);
+    if (amt > 0 && !toKhataId && !manualExternal && cashGallaAcc && cashGallaAcc.id !== effectiveFrom) {
+      setToKhataId(cashGallaAcc.id);
+    }
+  }, [amount, toKhataId, manualExternal, cashGallaAcc, effectiveFrom]);
+
   if (!open) return null;
 
-  const effectiveFrom = fromAccId || defaultFromId;
+  const parsedFee = Math.max(0, Number(commission || 0));
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,20 +74,30 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
       return;
     }
     setErrMsg('');
+    const isCashTarget = Boolean(cashGallaAcc && toKhataId === cashGallaAcc.id);
     onClose();
     onTriggerConfirm({
       id: `upi_pay_${Date.now()}`,
       flow: 'upi_debit',
-      scannerName: 'UPI Payment (Auto Debit)',
+      scannerName: isCashTarget ? 'Money Transfer (UPI/Bank → Cash Galla)' : 'UPI Payment (Auto Debit)',
       linkedAccountId: effectiveFrom,
       counterpartyAccountId: toKhataId || undefined,
+      purposeType: isCashTarget ? 'money_transfer' : undefined,
       itrClass,
       amount: amt,
+      fee: parsedFee,
+      includeCommissionInCashGalla: parsedFee > 0 && includeCommInCashGalla,
+      includeCommissionInVyapar: parsedFee > 0 && includeCommInVyapar,
+      vyaparAccountId: vyaparAcc?.id,
       note: note.trim() || 'UPI Payment Outgoing',
       timestamp: new Date().toISOString(),
     });
     setAmount('');
+    setCommission('');
     setNote('');
+    setManualExternal(false);
+    setIncludeCommInCashGalla(true);
+    setIncludeCommInVyapar(true);
   };
 
   return (
@@ -75,7 +114,7 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
             <div>
               <h3 className="text-base font-bold text-slate-900">UPI Payment (Auto Debit)</h3>
               <p className="text-xs text-slate-600">
-                Cr. Selected Account −Amount · Dr. Receiver / Expense / Khata
+                Cr. Selected Account −Amount · Dr. Receiver / Cash Galla / Khata
               </p>
             </div>
           </div>
@@ -100,8 +139,10 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
             >
               {accounts.map((a) => {
                 const d = getDisplayBalance(a);
+                const isVyapar = getSpecialKhataKind(a) === 'vyapar';
                 return (
                   <option key={a.id} value={a.id}>
+                    {isVyapar ? '🟢 Vyapar (Assets): ' : ''}
                     {a.name} ({formatINR(d.absAmount)} {d.side})
                   </option>
                 );
@@ -109,50 +150,114 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
             </select>
           </div>
 
-          <div>
-            <label className="mb-1 block font-semibold text-slate-700">Amount (₹)</label>
-            <input
-              type="number"
-              min="1"
-              step="any"
-              required
-              autoFocus
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="e.g. 1500"
-              className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-base font-bold text-slate-900"
-            />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block font-semibold text-slate-700">Amount (₹)</label>
+              <input
+                type="number"
+                min="1"
+                step="any"
+                required
+                autoFocus
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="e.g. 2000"
+                className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-base font-bold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-emerald-800">Commission (₹)</label>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={commission}
+                onChange={(e) => setCommission(e.target.value)}
+                placeholder="e.g. 20"
+                className="h-11 w-full rounded-xl border border-emerald-300 bg-emerald-50/30 px-3 font-mono text-base font-bold text-emerald-900"
+              />
+            </div>
           </div>
 
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">
-              To / Receiver / Khata / Category
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="font-semibold text-slate-700">
+                To / Receiver / Khata / Category
+              </label>
+              {cashGallaAcc && cashGallaAcc.id !== effectiveFrom && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManualExternal(false);
+                    setToKhataId(cashGallaAcc.id);
+                  }}
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                    toKhataId === cashGallaAcc.id
+                      ? 'border-blue-700 bg-blue-600 text-white'
+                      : 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                  }`}
+                >
+                  💵 {cashGallaAcc.name}
+                </button>
+              )}
+            </div>
             <select
               value={toKhataId ? `acc:${toKhataId}` : `itr:${itrClass}`}
               onChange={(e) => {
                 const val = e.target.value;
                 if (val.startsWith('acc:')) {
+                  setManualExternal(false);
                   setToKhataId(val.slice(4));
                 } else {
+                  setManualExternal(true);
                   setToKhataId('');
                   setItrClass(val.slice(4) as ItrClass);
                 }
               }}
-              className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900"
+              className={`h-11 w-full rounded-xl border px-3 text-xs font-medium text-slate-900 ${
+                cashGallaAcc && toKhataId === cashGallaAcc.id
+                  ? 'border-blue-500 bg-blue-50/40 font-semibold text-blue-950'
+                  : 'border-slate-300 bg-white'
+              }`}
             >
               <option value="itr:party_other">➖ Party / Receiver / External UPI</option>
               <option value="itr:dukan_kharch">🏪 Dukan Kharch (ITR Expense)</option>
               <option value="itr:ghar_kharch">🏠 Ghar Kharch (Drawings)</option>
               {accounts
                 .filter((a) => a.id !== effectiveFrom)
-                .map((a) => (
-                  <option key={a.id} value={`acc:${a.id}`}>
-                    Khata: {a.name}
-                  </option>
-                ))}
+                .map((a) => {
+                  const isVyapar = getSpecialKhataKind(a) === 'vyapar';
+                  const isGalla = cashGallaAcc?.id === a.id;
+                  return (
+                    <option key={a.id} value={`acc:${a.id}`}>
+                      {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : 'Khata: '}
+                      {a.name}
+                    </option>
+                  );
+                })}
             </select>
           </div>
+
+          {parsedFee > 0 && (
+            <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-2.5">
+              <label className="flex items-center gap-2 font-semibold text-blue-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeCommInCashGalla}
+                  onChange={(e) => setIncludeCommInCashGalla(e.target.checked)}
+                />
+                <span>Add Comm (+{formatINR(parsedFee)}) to {cashGallaAcc?.name || 'Cash Galla'}</span>
+              </label>
+              <label className="flex items-center gap-2 font-semibold text-emerald-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeCommInVyapar}
+                  onChange={(e) => setIncludeCommInVyapar(e.target.checked)}
+                />
+                <span>Add Comm (+{formatINR(parsedFee)}) to {vyaparAcc?.name || 'Vyapar (Assets)'}</span>
+              </label>
+            </div>
+          )}
 
           <div>
             <label className="mb-1 block font-semibold text-slate-700">
