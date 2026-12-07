@@ -35,6 +35,7 @@ import type {
   ParsedScannerRow,
   PostEntrySectionRequest,
   ScanPartyMode,
+  ScannerAccountPreview,
   ShopAccount,
   ShopTransaction,
   StaffMember,
@@ -48,7 +49,7 @@ import {
   getStoredGeminiApiKey,
   getStoredGeminiModel,
 } from '../lib/geminiClient';
-import { formatINR, getDisplayBalance } from '../lib/accounting';
+import { formatINR, getAccountBucket, getBaseCategory, getDisplayBalance } from '../lib/accounting';
 import { learnGreenDebitAccounts } from '../lib/greenDebitRules';
 import { computeStandaloneKhatabookParties } from '../lib/khatabookVault';
 import {
@@ -63,6 +64,7 @@ import {
   formatMergedEntryNote,
   formatSignedDr,
   formatSplitFailureMessage,
+  inferBucketFromName,
   isNoiseSummaryRow,
   isPlaceholderPartyLabel,
   mergeBandPayloads,
@@ -447,6 +449,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   } | null>(null);
   const [scanning, setScanning] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [applyingGroupKey, setApplyingGroupKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
   // Page range & cancel control for huge 50-100+ page PDFs (default 1–20 pages + 1-click All Pages toggle)
@@ -1603,6 +1606,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       );
       setGroupOverrides((prev) => {
         const next = { ...prev };
+        const matchedBucket = matchedTarget ? getAccountBucket(matchedTarget) : undefined;
+        const matchedCat = matchedTarget ? getBaseCategory(matchedTarget.category) || 'Udhari' : undefined;
         if (next[newKey]) {
           next[newKey] = {
             ...next[newKey],
@@ -1612,6 +1617,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                   matchedAccountId: matchedTarget.id,
                   selectedAccountIds: [matchedTarget.id],
                   matchConfirmed: true,
+                  bucket: next[newKey].bucket || matchedBucket,
+                  category: next[newKey].category || matchedCat,
+                  bucketVerified: true,
                 }
               : {}),
           };
@@ -1621,6 +1629,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
             matchedAccountId: matchedTarget.id,
             selectedAccountIds: [matchedTarget.id],
             matchConfirmed: true,
+            bucket: matchedBucket,
+            category: matchedCat,
+            bucketVerified: true,
             balanceAction: null,
           };
         }
@@ -1676,7 +1687,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       nextRows.push(updated);
     }
 
-    const matchedUpdates: Record<string, { partyName: string; matchedAccountId?: string }> = {};
+    const matchedUpdates: Record<
+      string,
+      { partyName: string; matchedAccountId?: string; bucket?: BucketType; category?: string }
+    > = {};
     for (const r of nextRows) {
       const newKey = normalizePartyKey(r.partyName);
       if (!newKey) continue;
@@ -1689,6 +1703,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         matchedUpdates[newKey] = {
           partyName: matchedTarget.name,
           matchedAccountId: matchedTarget.id,
+          bucket: getAccountBucket(matchedTarget),
+          category: getBaseCategory(matchedTarget.category) || 'Udhari',
         };
       }
     }
@@ -1707,6 +1723,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                   ? next[k].selectedAccountIds
                   : [info.matchedAccountId],
               matchConfirmed: true,
+              bucket: next[k]?.bucket || info.bucket,
+              category: next[k]?.category || info.category,
+              bucketVerified: true,
             };
           }
         }
@@ -2385,32 +2404,218 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       setShowCheckUpdatePanel(false);
       setFeedback({
         type: 'ok',
-        msg: `Saved to Supabase: ${res.accountsCreated} new account(s) created, ${res.accountsUpdated} existing account(s) updated, ${res.transactionsSaved} transaction(s) recorded cleanly${extraMergeSummary}!`,
+        msg: `Verified & Saved to Supabase: ${res.accountsCreated} new account(s) created, ${res.accountsUpdated} existing account(s) updated, ${res.transactionsSaved} transaction(s) applied cleanly to balances${extraMergeSummary}!`,
       });
-
-      if (onRequestPostSectionUpdate && primaryAbs > 0) {
-        onRequestPostSectionUpdate({
-          id: `scan_sec_${Date.now()}`,
-          origin: 'scanner',
-          title: `Imported: ${primaryParty} · ${formatINR(primaryAbs)}`,
-          subtitle: `${res.accountsCreated + res.accountsUpdated} account(s) · ${res.transactionsSaved} row(s) imported`,
-          direction: primarySigned >= 0 ? 'outgoing' : 'incoming',
-          directionLabel:
-            primarySigned >= 0 ? 'Scanned / Imported (Dr.)' : 'Scanned / Imported (Cr.)',
-          partyName: primaryGroup.partyName.trim() || 'Imported Party',
-          amount: primaryAbs,
-          date: new Date().toISOString().slice(0, 10),
-          note: `[Scanned Import] ${primaryParty}`,
-          staff,
-          suggestedSection: 'skip',
-        });
-      }
     } catch (err) {
       setFeedback({
         type: 'err',
         msg: err instanceof Error ? err.message : 'Supabase import failed',
       });
     } finally {
+      setImporting(false);
+    }
+  };
+
+  // Confirm matched account ("हाँ"): auto-verify bucket, auto-select smart action, and sync name across all 3 places
+  const confirmMatchedAccountForGroup = (
+    g: ScannerAccountPreview,
+    acc: ShopAccount,
+    opts?: { keepExistingAction?: boolean }
+  ) => {
+    const inferred = inferBucketFromName(acc.name, acc);
+    const accBucket: BucketType = getAccountBucket(acc) || inferred.bucket;
+    const accCategory = getBaseCategory(acc.category) || inferred.category || 'Udhari';
+    const oldKey = g.groupKey;
+    const newKey = normalizePartyKey(acc.name) || oldKey;
+    const scannedSigned =
+      g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
+
+    const existingAction = opts?.keepExistingAction ? g.balanceAction : null;
+    const autoBalanceAction: BalanceActionMode =
+      existingAction && existingAction !== 'new_account'
+        ? existingAction
+        : g.reconcileMode === 'exact_statement' &&
+          lastReportedClosingSignedDr !== null &&
+          g.rows.length > 1
+        ? 'replace'
+        : accBucket === 'bucket3'
+        ? scannedSigned < 0
+          ? 'add'
+          : 'minus'
+        : scannedSigned >= 0
+        ? 'add'
+        : 'minus';
+
+    // Place 2: Update all matching rows in Extracted Transactions & Check & Update table (keeping amounts locked)
+    const groupRowIds = new Set(g.rows.map((r) => r.id));
+    const isScopedKey =
+      Boolean(oldKey) && oldKey !== '__shop_target__' && oldKey !== '__single_party__';
+    const rowBelongsToGroup = (r: ParsedScannerRow) =>
+      groupRowIds.has(r.id) || (isScopedKey && normalizePartyKey(r.partyName) === oldKey);
+
+    setRows((prev) =>
+      prev.map((r) => (rowBelongsToGroup(r) ? { ...r, partyName: acc.name } : r))
+    );
+
+    setReviewRowDrafts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [rowId, draft] of Object.entries(next)) {
+        const targetRow = rows.find((x) => x.id === rowId);
+        if (groupRowIds.has(rowId) || (targetRow && rowBelongsToGroup(targetRow))) {
+          next[rowId] = { ...draft, partyName: acc.name, customMode: false };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    if (oldKey && newKey && oldKey !== newKey) {
+      setPartySummaryMap((prev) => {
+        if (!prev[oldKey] || prev[newKey]) return prev;
+        return { ...prev, [newKey]: prev[oldKey] };
+      });
+      if (partyFilter === oldKey) {
+        setPartyFilter(newKey);
+      }
+    }
+
+    if (detectedMode === 'shop_account') {
+      setTargetAccountId(acc.id);
+    }
+
+    // Place 1 & 3: Update Upper Detail Card + Auto-Verify Bucket + Lock Target Account ID (no duplicate accounts)
+    const overridePatch: GroupManualOverride = {
+      partyName: acc.name,
+      matchedAccountId: acc.id,
+      selectedAccountIds: [acc.id],
+      matchConfirmed: true,
+      bucket: accBucket,
+      category: accCategory,
+      bucketVerified: true,
+      balanceAction: autoBalanceAction,
+    };
+
+    setGroupOverrides((prev) => {
+      const next = { ...prev };
+      next[oldKey] = { ...next[oldKey], ...overridePatch };
+      if (newKey && newKey !== oldKey) {
+        next[newKey] = { ...next[oldKey], ...next[newKey], ...overridePatch };
+      }
+      return next;
+    });
+
+    setChoosingAccountForGroup((prev) => ({
+      ...prev,
+      [oldKey]: false,
+      ...(newKey ? { [newKey]: false } : {}),
+    }));
+
+    const bucketLabel =
+      accBucket === 'bucket1'
+        ? '🔵 Assets'
+        : accBucket === 'bucket3'
+        ? '🟢 Loan / Dena'
+        : '🔴 Udhari';
+    setFeedback({
+      type: 'ok',
+      msg: `✓ "${acc.name}" confirmed across Detail Card, Table Rows & Accounts List · Bucket Auto-Verified: ${bucketLabel}. Click "Verify & Apply Balance Now" to update live balance immediately.`,
+    });
+  };
+
+  // Immediately verify & apply a single card's Rozamel/scanned entries to Accounts + 3-Bucket totals + Supabase
+  const handleApplySingleGroupToSupabase = async (g: ScannerAccountPreview) => {
+    const groupRowIds = new Set(g.rows.map((r) => r.id));
+    let effectiveRowsForGroup = g.rows;
+    const pendingForGroup = g.rows.some((r) => Boolean(reviewRowDrafts[r.id]));
+    if (pendingForGroup) {
+      const patched: ParsedScannerRow[] = [];
+      for (const r of g.rows) {
+        const draft = reviewRowDrafts[r.id];
+        if (!draft) {
+          patched.push(r);
+          continue;
+        }
+        const resolved = resolveDraftPartyAndAmount(r, draft);
+        if (!resolved) {
+          setFeedback({
+            type: 'err',
+            msg: 'Placeholder names like "Account 1" or "Party 1" allowed nahi hain — sahi naam dalein.',
+          });
+          return;
+        }
+        patched.push(resolved);
+      }
+      effectiveRowsForGroup = patched;
+    }
+
+    setImporting(true);
+    setApplyingGroupKey(g.groupKey);
+    setFeedback(null);
+    try {
+      const batch: AccountImportBatch = {
+        partyName: g.partyName.trim() || 'Customer Ledger',
+        matchedAccountId: g.matchedAccountId,
+        selectedAccountIds: g.selectedAccountIds,
+        multiAccountSplitMode: g.multiAccountSplitMode,
+        perAccountAmounts: g.perAccountAmounts,
+        bucket: g.bucket,
+        category: g.category,
+        reconcileMode: g.reconcileMode,
+        balanceAction: (g.selectedAccountIds.length > 0
+          ? g.balanceAction || 'add'
+          : 'new_account') as BalanceActionMode,
+        perspective: g.perspective,
+        openingSignedDr: g.openingSignedDr,
+        calculatedSignedDr: g.calculatedSignedDr,
+        statementSignedDr: g.statementSignedDr,
+        rows: effectiveRowsForGroup,
+        sourceLabel:
+          detectedMode === 'shop_account'
+            ? 'AI Rojmel / Statement Scanner'
+            : detectedMode === 'single_party'
+            ? 'Khatabook Single-Party Import'
+            : 'Khatabook Multi-Party Import',
+        forceCreateNew: g.selectedAccountIds.length === 0,
+      };
+
+      const res = await onBatchImportAccounts([batch]);
+
+      const remainingRows = rows.filter((r) => !groupRowIds.has(r.id));
+      if (remainingRows.length === 0) {
+        resetExtractionState();
+        setShowCheckUpdatePanel(false);
+      } else {
+        setRows(verifyMathRunningBalances(remainingRows));
+        setReviewRowDrafts((prev) => {
+          const next = { ...prev };
+          for (const id of groupRowIds) delete next[id];
+          return next;
+        });
+        setGroupOverrides((prev) => {
+          const next = { ...prev };
+          delete next[g.groupKey];
+          return next;
+        });
+      }
+
+      const bucketTag =
+        g.bucket === 'bucket1'
+          ? '🔵 Assets'
+          : g.bucket === 'bucket3'
+          ? '🟢 Loan / Dena'
+          : '🔴 Udhari';
+      setFeedback({
+        type: 'ok',
+        msg: `✓ "${batch.partyName}" verified & balance updated immediately in ${bucketTag} & Supabase (${res.transactionsSaved} entry recorded)!`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Failed to apply verified balance to Supabase',
+      });
+    } finally {
+      setApplyingGroupKey(null);
       setImporting(false);
     }
   };
@@ -3069,7 +3274,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                 ) : (
                   <>
                     <BookOpenCheck className="h-4 w-4" />
-                    ✓ Save Directly to Supabase ({groups.length} Account{groups.length > 1 ? 's' : ''})
+                    ✓ Verify &amp; Apply Balances to Supabase ({groups.length} Account{groups.length > 1 ? 's' : ''})
                   </>
                 )}
               </button>
@@ -3291,17 +3496,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                         onChange={(e) => {
                           const acc = accounts.find((a) => a.id === e.target.value);
                           if (!acc) return;
-                          setGroupOverrides((prev) => ({
-                            ...prev,
-                            [g.groupKey]: {
-                              ...prev[g.groupKey],
-                              partyName: acc.name,
-                              matchedAccountId: acc.id,
-                              selectedAccountIds: [acc.id],
-                              matchConfirmed: true,
-                              balanceAction: null,
-                            },
-                          }));
+                          confirmMatchedAccountForGroup(g, acc);
                         }}
                         className="h-9 max-w-[190px] rounded-lg border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700"
                       >
@@ -3349,6 +3544,51 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           Confirm Account Match
                         </span>
                       )}
+
+                      <select
+                        value={g.bucket}
+                        aria-label="Verified Bucket"
+                        onChange={(e) => {
+                          const nextBucket = e.target.value as BucketType;
+                          const nextCat =
+                            nextBucket === 'bucket1'
+                              ? g.category && /cash|bank|portal/i.test(g.category)
+                                ? g.category
+                                : 'Cash'
+                              : nextBucket === 'bucket3'
+                              ? g.category && /loan|card/i.test(g.category)
+                                ? g.category
+                                : 'Loan'
+                              : 'Udhari';
+                          setGroupOverrides((prev) => ({
+                            ...prev,
+                            [g.groupKey]: {
+                              ...prev[g.groupKey],
+                              bucket: nextBucket,
+                              category: nextCat,
+                              bucketVerified: true,
+                            },
+                          }));
+                        }}
+                        className={`h-7 rounded-lg border px-2 text-[11px] font-bold ${
+                          g.bucket === 'bucket1'
+                            ? 'border-blue-300 bg-blue-50 text-blue-800'
+                            : g.bucket === 'bucket3'
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                            : 'border-rose-300 bg-rose-50 text-rose-800'
+                        }`}
+                      >
+                        <option value="bucket1">
+                          {g.bucketVerified ? '✓ Verified: ' : ''}🔵 Assets
+                        </option>
+                        <option value="bucket2">
+                          {g.bucketVerified ? '✓ Verified: ' : ''}🔴 Udhari
+                        </option>
+                        <option value="bucket3">
+                          {g.bucketVerified ? '✓ Verified: ' : ''}🟢 Loan / Dena
+                        </option>
+                      </select>
+
                       <button
                         type="button"
                         onClick={() =>
@@ -3386,20 +3626,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                             <button
                               key={cand.account.id}
                               type="button"
-                              onClick={() => {
-                                setGroupOverrides((prev) => ({
-                                  ...prev,
-                                  [g.groupKey]: {
-                                    ...prev[g.groupKey],
-                                    matchedAccountId: cand.account.id,
-                                    selectedAccountIds: [cand.account.id],
-                                    matchConfirmed: true,
-                                    // Reset balanceAction so user explicitly chooses Add / Minus / Replace
-                                    balanceAction: null,
-                                  },
-                                }));
-                                setChoosingAccountForGroup((prev) => ({ ...prev, [g.groupKey]: false }));
-                              }}
+                              onClick={() => confirmMatchedAccountForGroup(g, cand.account)}
                               className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
                                 isSelected
                                   ? 'border-blue-700 bg-blue-50 text-blue-900 font-bold'
@@ -3427,6 +3654,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            const inf = inferBucketFromName(g.partyName, null);
                             setGroupOverrides((prev) => ({
                               ...prev,
                               [g.groupKey]: {
@@ -3434,6 +3662,9 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                                 matchedAccountId: null,
                                 selectedAccountIds: [],
                                 matchConfirmed: true,
+                                bucket: prev[g.groupKey]?.bucket || inf.bucket,
+                                category: prev[g.groupKey]?.category || inf.category,
+                                bucketVerified: true,
                                 balanceAction: 'new_account',
                               },
                             }));
@@ -3574,18 +3805,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                                   <button
                                     key={cand.account.id}
                                     type="button"
-                                    onClick={() =>
-                                      setGroupOverrides((prev) => ({
-                                        ...prev,
-                                        [g.groupKey]: {
-                                          ...prev[g.groupKey],
-                                          matchedAccountId: cand.account.id,
-                                          selectedAccountIds: [cand.account.id],
-                                          matchConfirmed: true,
-                                          balanceAction: null,
-                                        },
-                                      }))
-                                    }
+                                    onClick={() => confirmMatchedAccountForGroup(g, cand.account)}
                                     className="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 font-bold text-slate-900 hover:bg-amber-100"
                                   >
                                     <UserCheck className="h-3 w-3 text-blue-700" />
@@ -3613,16 +3833,22 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                             value={g.matchedAccountId || '__create_new__'}
                             onChange={(e) => {
                               const val = e.target.value;
-                              setGroupOverrides((prev) => ({
-                                ...prev,
-                                [g.groupKey]: {
-                                  ...prev[g.groupKey],
-                                  matchedAccountId: val === '__create_new__' ? null : val,
-                                  selectedAccountIds: val === '__create_new__' ? [] : [val],
-                                  matchConfirmed: true,
-                                  balanceAction: val === '__create_new__' ? 'new_account' : null,
-                                },
-                              }));
+                              if (val === '__create_new__') {
+                                setGroupOverrides((prev) => ({
+                                  ...prev,
+                                  [g.groupKey]: {
+                                    ...prev[g.groupKey],
+                                    matchedAccountId: null,
+                                    selectedAccountIds: [],
+                                    matchConfirmed: true,
+                                    bucketVerified: true,
+                                    balanceAction: 'new_account',
+                                  },
+                                }));
+                                return;
+                              }
+                              const acc = accounts.find((a) => a.id === val);
+                              if (acc) confirmMatchedAccountForGroup(g, acc);
                             }}
                             className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs"
                           >
@@ -4507,6 +4733,89 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           </div>
                         </button>
                       </div>
+
+                      {g.matchConfirmed && g.balanceAction && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-blue-200 pt-2.5">
+                          <span className="text-[11px] font-semibold text-slate-700">
+                            Bucket Verified:{' '}
+                            <strong
+                              className={
+                                g.bucket === 'bucket1'
+                                  ? 'text-blue-700'
+                                  : g.bucket === 'bucket3'
+                                  ? 'text-emerald-700'
+                                  : 'text-rose-700'
+                              }
+                            >
+                              {g.bucket === 'bucket1'
+                                ? '🔵 Apne Assets'
+                                : g.bucket === 'bucket3'
+                                ? '🟢 Loan / Dena'
+                                : '🔴 Udhari'}
+                            </strong>{' '}
+                            · New Balance:{' '}
+                            <strong className="font-mono text-slate-900">
+                              {g.balanceAction === 'add'
+                                ? addOutcome.resultingDisplay
+                                : g.balanceAction === 'minus'
+                                ? minusOutcome.resultingDisplay
+                                : replaceOutcome.resultingDisplay}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={importing}
+                            onClick={() => handleApplySingleGroupToSupabase(g)}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                          >
+                            {applyingGroupKey === g.groupKey ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Applying...
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                ✓ Verify &amp; Apply Balance Now
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {!matchedAcc && g.matchConfirmed && g.selectedAccountIds.length === 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5">
+                      <span className="text-[11px] font-semibold text-emerald-950">
+                        Ready to create &quot;{g.partyName}&quot; in{' '}
+                        <strong>
+                          {g.bucket === 'bucket1'
+                            ? '🔵 Assets'
+                            : g.bucket === 'bucket3'
+                            ? '🟢 Loan / Dena'
+                            : '🔴 Udhari'}
+                        </strong>{' '}
+                        ({formatINR(scannedAmountAbs)})
+                      </span>
+                      <button
+                        type="button"
+                        disabled={importing}
+                        onClick={() => handleApplySingleGroupToSupabase(g)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                      >
+                        {applyingGroupKey === g.groupKey ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Creating &amp; Applying...
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            ✓ Verify &amp; Create Account Now
+                          </>
+                        )}
+                      </button>
                     </div>
                   )}
                 </div>
@@ -4576,6 +4885,31 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
               >
                 <Check className="h-3.5 w-3.5" />
                 Update All
+              </button>
+
+              <button
+                type="button"
+                disabled={importing || groups.every((g) => g.rows.length === 0)}
+                onClick={() => {
+                  if (unresolvedGroups.length > 0) {
+                    setFeedback({
+                      type: 'err',
+                      msg: `Pehle upar ke ${unresolvedGroups.length} pending account card par "हाँ" ya account match confirm karein.`,
+                    });
+                    return;
+                  }
+                  handleConfirmSaveBatches();
+                }}
+                className={`inline-flex h-9 items-center gap-1 rounded-lg px-3 text-xs font-bold text-white disabled:opacity-60 ${
+                  unresolvedGroups.length > 0
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-emerald-700 hover:bg-emerald-800'
+                }`}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {unresolvedGroups.length > 0
+                  ? `Confirm ${unresolvedGroups.length} Match(es) Above`
+                  : 'Verify & Apply All Balances'}
               </button>
 
               <button
@@ -4998,7 +5332,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                 ) : (
                   <>
                     <FileUp className="h-4 w-4" />
-                    ✓ Save Directly to Supabase ({rows.filter((r) => r.selected).length} Rows)
+                    ✓ Verify &amp; Apply All Balances ({rows.filter((r) => r.selected).length} Rows)
                   </>
                 )}
               </button>

@@ -117,6 +117,7 @@ export interface ScannerAccountPreview {
   matchConfirmed: boolean;
   candidates: AccountMatchCandidate[];
   bucket: BucketType;
+  bucketVerified?: boolean;
   category: string;
   reconcileMode: 'exact_statement' | 'append_only';
   balanceAction: BalanceActionMode | null;

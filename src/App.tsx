@@ -80,6 +80,7 @@ import {
   formatRawBalance,
   getAccountBucket,
   getAccountVisualMeta,
+  getBaseCategory,
   getDateRangeForPeriod,
   getDisplayBalance,
   getSpecialKhataKind,
@@ -3078,9 +3079,22 @@ export default function App() {
           }
         }
 
+        const currentBucket = getAccountBucket(targetAcc);
+        const shouldSyncBucketCategory =
+          getSpecialKhataKind(targetAcc) === null &&
+          Boolean(batch.bucket) &&
+          currentBucket !== batch.bucket;
+        const nextCategory = shouldSyncBucketCategory
+          ? withBucketSuffix(getBaseCategory(targetAcc.category) || batch.category || 'Account', batch.bucket)
+          : targetAcc.category;
+
         const { data: updatedAcc, error: balErr } = await supabase
           .from('shop_accounts')
-          .update({ balance: targetRaw })
+          .update(
+            shouldSyncBucketCategory
+              ? { balance: targetRaw, category: nextCategory }
+              : { balance: targetRaw }
+          )
           .eq('id', targetAcc.id)
           .eq('shop_id', SHOP_ID)
           .select()
@@ -3088,12 +3102,16 @@ export default function App() {
 
         if (balErr) throw new Error(balErr.message);
         if (updatedAcc) {
+          const freshAccObj = updatedAcc as ShopAccount;
           targetAcc.balance = targetRaw;
-          setAccounts((prev) =>
-            prev.map((a) => (a.id === targetAcc.id ? (updatedAcc as ShopAccount) : a))
-          );
-          if (getAccountBucket(updatedAcc as ShopAccount) === 'bucket1' && targetRaw < -0.01) {
-            learnGreenDebitAccounts([updatedAcc as ShopAccount]);
+          targetAcc.category = freshAccObj.category;
+          setAccounts((prev) => {
+            const next = prev.map((a) => (a.id === targetAcc.id ? freshAccObj : a));
+            overwriteLocalAccountsCache(next, 'cloud');
+            return next;
+          });
+          if (getAccountBucket(freshAccObj) === 'bucket1' && targetRaw < -0.01) {
+            learnGreenDebitAccounts([freshAccObj]);
           }
           const existingSnap = batchUndoSnapshots.get(targetAcc.id);
           if (existingSnap) {
@@ -3102,7 +3120,7 @@ export default function App() {
             batchUndoSnapshots.set(targetAcc.id, {
               accountId: targetAcc.id,
               accountName: targetAcc.name,
-              category: targetAcc.category,
+              category: freshAccObj.category,
               opening: targetAcc.opening,
               existedBefore: true,
               existedAfter: true,
@@ -3152,18 +3170,29 @@ export default function App() {
           setTransactions((prev) => {
             const existingIds = new Set(prev.map((t) => t.id));
             const fresh = insertedAll.filter((t) => !existingIds.has(t.id)).reverse();
-            return [...fresh, ...prev];
+            const nextTxs = [...fresh, ...prev];
+            overwriteLocalTransactionsCache(nextTxs);
+            return nextTxs;
           });
         }
       }
     }
 
     const finalSnaps = Array.from(batchUndoSnapshots.values());
+    const batchLabel =
+      batches.length === 1
+        ? `Import: ${batches[0].partyName}`
+        : `Rozamel / Scan Batch (${batches.length} Accounts)`;
+    overwriteLocalAccountsCache(liveAccounts, 'cloud');
+    saveAccountsBackupSnapshot(liveAccounts, batchLabel);
+    recordBalanceCheckpoint(`After ${batchLabel}`, 'scanner', liveAccounts, {
+      force: true,
+    });
+    setSyncSource('cloud_synced');
+    setCloudAccountCount(liveAccounts.length);
+    setLastSyncedAt(new Date().toISOString());
+
     if (finalSnaps.length > 0 || allBatchTxIds.length > 0) {
-      const batchLabel =
-        batches.length === 1
-          ? `Import: ${batches[0].partyName}`
-          : `Rozamel / Scan Batch (${batches.length} Accounts)`;
       if (batchNoticeChanges.length > 0) {
         publishBalanceUpdate(batchLabel, batchNoticeChanges, allBatchTxIds);
       }

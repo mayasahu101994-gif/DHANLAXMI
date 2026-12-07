@@ -1133,6 +1133,7 @@ export interface GroupManualOverride {
   perAccountAmounts?: Record<string, number>;
   matchConfirmed?: boolean;
   bucket?: BucketType;
+  bucketVerified?: boolean;
   category?: string;
   reconcileMode?: 'exact_statement' | 'append_only';
   balanceAction?: BalanceActionMode | null;
@@ -1723,6 +1724,7 @@ export function buildScannerAccountGroups(params: {
           matchConfirmed: ov.matchConfirmed ?? true,
           candidates,
           bucket,
+          bucketVerified: ov.bucketVerified ?? Boolean(ov.matchConfirmed && matchedAcc),
           category,
           reconcileMode: ov.reconcileMode || (effectiveStatementSignedDr !== null ? 'exact_statement' : 'append_only'),
           balanceAction,
@@ -1914,6 +1916,7 @@ export function buildScannerAccountGroups(params: {
           matchConfirmed,
           candidates,
           bucket: effectiveBucket,
+          bucketVerified: ov.bucketVerified ?? Boolean(matchConfirmed && (primaryMatchedAcc || matchedAcc)),
           category: ov.category || (primaryMatchedAcc ? getBaseCategory(primaryMatchedAcc.category) : inferred.category),
           reconcileMode: ov.reconcileMode || 'exact_statement',
           balanceAction,
@@ -2088,6 +2091,7 @@ export function buildScannerAccountGroups(params: {
       matchConfirmed,
       candidates,
       bucket: effectiveBucket,
+      bucketVerified: ov.bucketVerified ?? Boolean(matchConfirmed && (primaryMatchedAcc || matchedAcc)),
       category: ov.category || (primaryMatchedAcc ? getBaseCategory(primaryMatchedAcc.category) : inferred.category),
       reconcileMode: ov.reconcileMode || 'exact_statement',
       balanceAction,
