@@ -1600,48 +1600,98 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
     const oldKey = normalizePartyKey(existingRow.partyName);
     const newKey = normalizePartyKey(updated.partyName);
+    const partyChanged =
+      oldKey !== newKey ||
+      (existingRow.partyName || '').trim().toLowerCase() !==
+        (updated.partyName || '').trim().toLowerCase();
+    const amtChanged =
+      Number(existingRow.debit || 0) !== Number(updated.debit || 0) ||
+      Number(existingRow.credit || 0) !== Number(updated.credit || 0);
+    const sanitizedUpdated: ParsedScannerRow =
+      partyChanged || amtChanged ? { ...updated, balance: null } : updated;
+
+    const nextRows = verifyMathRunningBalances(
+      rows.map((x) => (x.id === rowId ? sanitizedUpdated : x))
+    );
+
     if (oldKey !== newKey && newKey) {
       const matchedTarget = accounts.find(
-        (a) => normalizePartyKey(a.name) === newKey || a.name.trim().toLowerCase() === (updated.partyName || '').trim().toLowerCase()
+        (a) =>
+          normalizePartyKey(a.name) === newKey ||
+          a.name.trim().toLowerCase() === (sanitizedUpdated.partyName || '').trim().toLowerCase()
       );
+      const oldStillHasRows = Boolean(
+        oldKey && nextRows.some((x) => normalizePartyKey(x.partyName) === oldKey)
+      );
+      const allActiveMatchSameTarget =
+        Boolean(matchedTarget) &&
+        nextRows
+          .filter((x) => x.selected)
+          .every((x) => normalizePartyKey(x.partyName) === newKey);
+
       setGroupOverrides((prev) => {
         const next = { ...prev };
+        if (oldKey && !oldStillHasRows && oldKey !== '__shop_target__' && oldKey !== '__single_party__') {
+          delete next[oldKey];
+        }
         const matchedBucket = matchedTarget ? getAccountBucket(matchedTarget) : undefined;
         const matchedCat = matchedTarget ? getBaseCategory(matchedTarget.category) || 'Udhari' : undefined;
-        if (next[newKey]) {
+        const targetPersp: StatementPerspective | undefined = matchedTarget
+          ? matchedBucket === 'bucket2' || matchedBucket === 'bucket3'
+            ? 'our_books'
+            : undefined
+          : undefined;
+        if (matchedTarget) {
           next[newKey] = {
             ...next[newKey],
-            partyName: updated.partyName,
-            ...(matchedTarget
-              ? {
-                  matchedAccountId: matchedTarget.id,
-                  selectedAccountIds: [matchedTarget.id],
-                  matchConfirmed: true,
-                  bucket: next[newKey].bucket || matchedBucket,
-                  category: next[newKey].category || matchedCat,
-                  bucketVerified: true,
-                }
-              : {}),
-          };
-        } else if (matchedTarget) {
-          next[newKey] = {
             partyName: matchedTarget.name,
             matchedAccountId: matchedTarget.id,
             selectedAccountIds: [matchedTarget.id],
+            multiAccountSplitMode: 'each',
+            perAccountAmounts: undefined,
             matchConfirmed: true,
             bucket: matchedBucket,
             category: matchedCat,
             bucketVerified: true,
-            balanceAction: null,
+            perspective: targetPersp,
+            statementSignedDr: undefined,
+            openingSignedDr: undefined,
+            balanceAction: next[newKey]?.balanceAction ?? null,
           };
+          if (allActiveMatchSameTarget && (detectedMode === 'single_party' || detectedMode === 'shop_account')) {
+            const singleKey = detectedMode === 'shop_account' ? '__shop_target__' : '__single_party__';
+            next[singleKey] = {
+              partyName: matchedTarget.name,
+              matchedAccountId: matchedTarget.id,
+              selectedAccountIds: [matchedTarget.id],
+              multiAccountSplitMode: 'each',
+              perAccountAmounts: undefined,
+              matchConfirmed: true,
+              bucket: matchedBucket,
+              category: matchedCat,
+              bucketVerified: true,
+              perspective: targetPersp,
+              openingSignedDr: 0,
+              statementSignedDr: null,
+              reconcileMode: 'append_only',
+              balanceAction: next[newKey]?.balanceAction ?? null,
+            };
+          }
         }
         return next;
       });
+
+      if (matchedTarget && allActiveMatchSameTarget && (detectedMode === 'single_party' || detectedMode === 'shop_account')) {
+        setTargetAccountId(matchedTarget.id);
+        setPageAccountHints([matchedTarget.name]);
+        setFirstPageOpeningSignedDr(null);
+        setLastReportedClosingSignedDr(null);
+        setFirstPageOpeningRawSide(null);
+        setLastReportedClosingRawSide(null);
+      }
     }
 
-    setRows((prev) =>
-      verifyMathRunningBalances(prev.map((x) => (x.id === rowId ? updated : x)))
-    );
+    setRows(nextRows);
     clearStaleGroupClosingOnRowMutation(oldKey);
     if (newKey && newKey !== oldKey) {
       clearStaleGroupClosingOnRowMutation(newKey);
@@ -1664,6 +1714,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
   const handleCommitAllRowEdits = (): boolean => {
     const affectedKeys = new Set<string>();
+    const droppedKeys = new Set<string>();
     const nextRows: ParsedScannerRow[] = [];
 
     for (const existingRow of rows) {
@@ -1672,8 +1723,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         nextRows.push(existingRow);
         continue;
       }
-      const updated = resolveDraftPartyAndAmount(existingRow, draft);
-      if (!updated) {
+      const resolved = resolveDraftPartyAndAmount(existingRow, draft);
+      if (!resolved) {
         setFeedback({
           type: 'err',
           msg: 'Placeholder names like "Account 1" or "Party 1" allowed nahi hain — sahi account ya customer naam dalein.',
@@ -1681,15 +1732,23 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         return false;
       }
       const oldKey = normalizePartyKey(existingRow.partyName);
-      const newKey = normalizePartyKey(updated.partyName);
+      const newKey = normalizePartyKey(resolved.partyName);
+      const partyChanged =
+        oldKey !== newKey ||
+        (existingRow.partyName || '').trim().toLowerCase() !==
+          (resolved.partyName || '').trim().toLowerCase();
+      const amtChanged =
+        Number(existingRow.debit || 0) !== Number(resolved.debit || 0) ||
+        Number(existingRow.credit || 0) !== Number(resolved.credit || 0);
       if (oldKey) affectedKeys.add(oldKey);
       if (newKey) affectedKeys.add(newKey);
-      nextRows.push(updated);
+      if (oldKey && oldKey !== newKey) droppedKeys.add(oldKey);
+      nextRows.push(partyChanged || amtChanged ? { ...resolved, balance: null } : resolved);
     }
 
     const matchedUpdates: Record<
       string,
-      { partyName: string; matchedAccountId?: string; bucket?: BucketType; category?: string }
+      { acc: ShopAccount; partyName: string; matchedAccountId: string; bucket: BucketType; category: string }
     > = {};
     for (const r of nextRows) {
       const newKey = normalizePartyKey(r.partyName);
@@ -1701,6 +1760,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       );
       if (matchedTarget) {
         matchedUpdates[newKey] = {
+          acc: matchedTarget,
           partyName: matchedTarget.name,
           matchedAccountId: matchedTarget.id,
           bucket: getAccountBucket(matchedTarget),
@@ -1709,28 +1769,68 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       }
     }
 
-    if (Object.keys(matchedUpdates).length > 0) {
-      setGroupOverrides((prev) => {
-        const next = { ...prev };
-        for (const [k, info] of Object.entries(matchedUpdates)) {
-          if (info.matchedAccountId) {
-            next[k] = {
-              ...next[k],
-              partyName: info.partyName,
-              matchedAccountId: info.matchedAccountId,
-              selectedAccountIds:
-                next[k]?.selectedAccountIds && next[k].selectedAccountIds!.length > 1
-                  ? next[k].selectedAccountIds
-                  : [info.matchedAccountId],
-              matchConfirmed: true,
-              bucket: next[k]?.bucket || info.bucket,
-              category: next[k]?.category || info.category,
-              bucketVerified: true,
-            };
-          }
+    const activeRowKeys = new Set(
+      nextRows.filter((r) => r.selected).map((r) => normalizePartyKey(r.partyName)).filter(Boolean)
+    );
+    const singleMatchedKey = activeRowKeys.size === 1 ? Array.from(activeRowKeys)[0] : '';
+    const singleMatchedInfo = singleMatchedKey ? matchedUpdates[singleMatchedKey] : undefined;
+
+    setGroupOverrides((prev) => {
+      const next = { ...prev };
+      for (const dk of droppedKeys) {
+        const stillExists = nextRows.some((r) => normalizePartyKey(r.partyName) === dk);
+        if (!stillExists && dk !== '__shop_target__' && dk !== '__single_party__') {
+          delete next[dk];
         }
-        return next;
-      });
+      }
+      for (const [k, info] of Object.entries(matchedUpdates)) {
+        const isSingleSwitched = droppedKeys.has(k) || !next[k] || next[k].matchedAccountId !== info.matchedAccountId;
+        const targetPersp: StatementPerspective | undefined =
+          info.bucket === 'bucket2' || info.bucket === 'bucket3' ? 'our_books' : undefined;
+        next[k] = {
+          ...(isSingleSwitched ? {} : next[k]),
+          partyName: info.partyName,
+          matchedAccountId: info.matchedAccountId,
+          selectedAccountIds:
+            !isSingleSwitched && next[k]?.selectedAccountIds && next[k].selectedAccountIds!.length > 1
+              ? next[k].selectedAccountIds
+              : [info.matchedAccountId],
+          matchConfirmed: true,
+          bucket: info.bucket,
+          category: info.category,
+          bucketVerified: true,
+          ...(targetPersp ? { perspective: targetPersp } : {}),
+        };
+      }
+      if (singleMatchedInfo && (detectedMode === 'single_party' || detectedMode === 'shop_account')) {
+        const singleKey = detectedMode === 'shop_account' ? '__shop_target__' : '__single_party__';
+        const prevTargetId = next[singleKey]?.matchedAccountId;
+        const switchedSingle = prevTargetId && prevTargetId !== singleMatchedInfo.matchedAccountId;
+        const targetPersp: StatementPerspective | undefined =
+          singleMatchedInfo.bucket === 'bucket2' || singleMatchedInfo.bucket === 'bucket3'
+            ? 'our_books'
+            : undefined;
+        next[singleKey] = {
+          ...(switchedSingle ? {} : next[singleKey]),
+          partyName: singleMatchedInfo.partyName,
+          matchedAccountId: singleMatchedInfo.matchedAccountId,
+          selectedAccountIds: [singleMatchedInfo.matchedAccountId],
+          multiAccountSplitMode: 'each',
+          perAccountAmounts: undefined,
+          matchConfirmed: true,
+          bucket: singleMatchedInfo.bucket,
+          category: singleMatchedInfo.category,
+          bucketVerified: true,
+          ...(targetPersp ? { perspective: targetPersp } : {}),
+          ...(switchedSingle ? { openingSignedDr: 0, statementSignedDr: null, reconcileMode: 'append_only' } : {}),
+        };
+      }
+      return next;
+    });
+
+    if (singleMatchedInfo && (detectedMode === 'single_party' || detectedMode === 'shop_account')) {
+      setTargetAccountId(singleMatchedInfo.matchedAccountId);
+      setPageAccountHints([singleMatchedInfo.partyName]);
     }
 
     setRows(verifyMathRunningBalances(nextRows));
@@ -1821,7 +1921,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       x.id === rowId
         ? {
             ...x,
-            partyName: cleanTarget,
+            partyName: matchedAcc ? matchedAcc.name : cleanTarget,
             balance: null,
           }
         : x
@@ -1835,17 +1935,66 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     clearStaleGroupClosingOnRowMutation(oldGroupKey);
 
     if (newKey) {
+      const allActiveBelongToNew = updatedRows
+        .filter((r) => r.selected)
+        .every((r) => normalizePartyKey(r.partyName) === newKey);
+      const oldStillHasRows = Boolean(
+        oldGroupKey &&
+          oldGroupKey !== '__shop_target__' &&
+          oldGroupKey !== '__single_party__' &&
+          updatedRows.some((r) => normalizePartyKey(r.partyName) === oldGroupKey)
+      );
+
       setGroupOverrides((prev) => {
         const next = { ...prev };
+        if (
+          oldGroupKey &&
+          oldGroupKey !== newKey &&
+          oldGroupKey !== '__shop_target__' &&
+          oldGroupKey !== '__single_party__' &&
+          !oldStillHasRows
+        ) {
+          delete next[oldGroupKey];
+        }
         if (matchedAcc) {
+          const accBucket = getAccountBucket(matchedAcc);
+          const accCat = getBaseCategory(matchedAcc.category) || 'Udhari';
+          const targetPersp: StatementPerspective | undefined =
+            accBucket === 'bucket2' || accBucket === 'bucket3' ? 'our_books' : undefined;
+          const switched = next[newKey]?.matchedAccountId !== matchedAcc.id;
           next[newKey] = {
-            ...next[newKey],
+            ...(switched ? {} : next[newKey]),
             partyName: matchedAcc.name,
             matchedAccountId: matchedAcc.id,
             selectedAccountIds: [matchedAcc.id],
+            multiAccountSplitMode: 'each',
+            perAccountAmounts: undefined,
             matchConfirmed: true,
+            bucket: accBucket,
+            category: accCat,
+            bucketVerified: true,
+            ...(targetPersp ? { perspective: targetPersp } : {}),
             balanceAction: next[newKey]?.balanceAction ?? null,
           };
+          if (allActiveBelongToNew && (detectedMode === 'single_party' || detectedMode === 'shop_account')) {
+            const singleKey = detectedMode === 'shop_account' ? '__shop_target__' : '__single_party__';
+            next[singleKey] = {
+              partyName: matchedAcc.name,
+              matchedAccountId: matchedAcc.id,
+              selectedAccountIds: [matchedAcc.id],
+              multiAccountSplitMode: 'each',
+              perAccountAmounts: undefined,
+              matchConfirmed: true,
+              bucket: accBucket,
+              category: accCat,
+              bucketVerified: true,
+              ...(targetPersp ? { perspective: targetPersp } : {}),
+              openingSignedDr: 0,
+              statementSignedDr: null,
+              reconcileMode: 'append_only',
+              balanceAction: next[singleKey]?.balanceAction ?? null,
+            };
+          }
         } else if (!next[newKey]) {
           next[newKey] = {
             partyName: cleanTarget,
@@ -1854,6 +2003,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         }
         return next;
       });
+
+      if (matchedAcc && allActiveBelongToNew && (detectedMode === 'single_party' || detectedMode === 'shop_account')) {
+        setTargetAccountId(matchedAcc.id);
+        setPageAccountHints([matchedAcc.name]);
+        setFirstPageOpeningSignedDr(null);
+        setFirstPageOpeningRawSide(null);
+      }
     }
 
     if (importedSourceKind !== 'pdf' && scanPartyMode !== 'multi_party') {
@@ -2416,7 +2572,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     }
   };
 
-  // Confirm matched account ("हाँ"): auto-verify bucket, auto-select smart action, and sync name across all 3 places
+  // Confirm matched account ("हाँ"): auto-verify bucket, switch full balance/amount context to confirmed account, and sync name across all 3 places
   const confirmMatchedAccountForGroup = (
     g: ScannerAccountPreview,
     acc: ShopAccount,
@@ -2427,35 +2583,119 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     const accCategory = getBaseCategory(acc.category) || inferred.category || 'Udhari';
     const oldKey = g.groupKey;
     const newKey = normalizePartyKey(acc.name) || oldKey;
-    const scannedSigned =
-      g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
+    const isScopedKey =
+      Boolean(oldKey) && oldKey !== '__shop_target__' && oldKey !== '__single_party__';
 
-    const existingAction = opts?.keepExistingAction ? g.balanceAction : null;
+    const oldPartyNameNorm = normalizePartyKey(g.partyName);
+    const newPartyNameNorm = normalizePartyKey(acc.name);
+    const oldMatchedAccount = g.matchedAccountId
+      ? accounts.find((a) => a.id === g.matchedAccountId) || null
+      : null;
+    const oldHintNorm = pageAccountHints[0] ? normalizePartyKey(pageAccountHints[0]) : '';
+    const oldHintMatchesOtherAccount = Boolean(
+      oldHintNorm &&
+        oldHintNorm !== newPartyNameNorm &&
+        accounts.some(
+          (a) =>
+            a.id !== acc.id &&
+            (normalizePartyKey(a.name) === oldHintNorm ||
+              a.name.trim().toLowerCase() === (pageAccountHints[0] || '').trim().toLowerCase())
+        )
+    );
+    const oldNameMatchesOtherAccount = Boolean(
+      oldPartyNameNorm &&
+        oldPartyNameNorm !== newPartyNameNorm &&
+        accounts.some(
+          (a) =>
+            a.id !== acc.id &&
+            (normalizePartyKey(a.name) === oldPartyNameNorm ||
+              a.name.trim().toLowerCase() === g.partyName.trim().toLowerCase())
+        )
+    );
+    const isSwitchingAccount = Boolean(
+      (oldMatchedAccount && oldMatchedAccount.id !== acc.id) ||
+        (g.selectedAccountIds.length > 0 && !g.selectedAccountIds.includes(acc.id)) ||
+        (detectedMode === 'shop_account' && targetAccount && targetAccount.id !== acc.id) ||
+        oldNameMatchesOtherAccount ||
+        (groups.length <= 1 && oldHintMatchesOtherAccount)
+    );
+
+    const hasBankReport = pageReportTypes.some((t) => t === 'bank_statement');
+    const accCatLower = accCategory.toLowerCase();
+    const isPortalOrBank =
+      accBucket === 'bucket1' &&
+      (accCatLower.includes('bank') || accCatLower.includes('portal') || accCatLower.includes('wallet'));
+    const targetPerspective: StatementPerspective =
+      accBucket === 'bucket2' || accBucket === 'bucket3'
+        ? 'our_books'
+        : hasBankReport || isPortalOrBank
+        ? 'bank_statement'
+        : 'our_books';
+
+    const rowsTotalDebit = g.rows.reduce((s, r) => s + Number(r.debit || 0), 0);
+    const rowsTotalCredit = g.rows.reduce((s, r) => s + Number(r.credit || 0), 0);
+    const recalculatedSigned =
+      targetPerspective === 'bank_statement'
+        ? rowsTotalCredit - rowsTotalDebit
+        : rowsTotalDebit - rowsTotalCredit;
+
+    const newPartySummary = newKey ? partySummaryMap[newKey] : undefined;
+    const hasNewPartyClosing =
+      newPartySummary?.closingSignedDr !== null && newPartySummary?.closingSignedDr !== undefined;
+    const alignedNewPartyClosing = hasNewPartyClosing
+      ? targetPerspective === 'bank_statement' &&
+        accBucket === 'bucket1' &&
+        newPartySummary!.closingRawSide
+        ? newPartySummary!.closingRawSide === 'Cr'
+          ? Math.abs(Number(newPartySummary!.closingSignedDr))
+          : -Math.abs(Number(newPartySummary!.closingSignedDr))
+        : Number(newPartySummary!.closingSignedDr)
+      : null;
+
+    const effectiveScannedSigned = isSwitchingAccount
+      ? alignedNewPartyClosing !== null
+        ? alignedNewPartyClosing
+        : recalculatedSigned
+      : g.statementSignedDr !== null
+      ? g.perspective !== targetPerspective && g.statementSignedDr === g.calculatedSignedDr
+        ? recalculatedSigned
+        : g.statementSignedDr
+      : recalculatedSigned;
+
+    const existingAction = opts?.keepExistingAction && !isSwitchingAccount ? g.balanceAction : null;
     const autoBalanceAction: BalanceActionMode =
       existingAction && existingAction !== 'new_account'
         ? existingAction
-        : g.reconcileMode === 'exact_statement' &&
+        : !isSwitchingAccount &&
+          g.reconcileMode === 'exact_statement' &&
           lastReportedClosingSignedDr !== null &&
           g.rows.length > 1
         ? 'replace'
         : accBucket === 'bucket3'
-        ? scannedSigned < 0
+        ? effectiveScannedSigned < 0
           ? 'add'
           : 'minus'
-        : scannedSigned >= 0
+        : effectiveScannedSigned >= 0
         ? 'add'
         : 'minus';
 
-    // Place 2: Update all matching rows in Extracted Transactions & Check & Update table (keeping amounts locked)
+    // Place 2: Update all matching rows in Extracted Transactions & Check & Update table (keeping exact amounts locked)
     const groupRowIds = new Set(g.rows.map((r) => r.id));
-    const isScopedKey =
-      Boolean(oldKey) && oldKey !== '__shop_target__' && oldKey !== '__single_party__';
     const rowBelongsToGroup = (r: ParsedScannerRow) =>
       groupRowIds.has(r.id) || (isScopedKey && normalizePartyKey(r.partyName) === oldKey);
 
-    setRows((prev) =>
-      prev.map((r) => (rowBelongsToGroup(r) ? { ...r, partyName: acc.name } : r))
+    const nextRowsSnapshot = verifyMathRunningBalances(
+      rows.map((r) =>
+        rowBelongsToGroup(r)
+          ? {
+              ...r,
+              partyName: acc.name,
+              ...(isSwitchingAccount ? { balance: null } : {}),
+            }
+          : r
+      )
     );
+    setRows(nextRowsSnapshot);
 
     setReviewRowDrafts((prev) => {
       let changed = false;
@@ -2470,37 +2710,92 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       return changed ? next : prev;
     });
 
-    if (oldKey && newKey && oldKey !== newKey) {
+    if (!isSwitchingAccount && isScopedKey && oldKey && newKey && oldKey !== newKey) {
       setPartySummaryMap((prev) => {
         if (!prev[oldKey] || prev[newKey]) return prev;
         return { ...prev, [newKey]: prev[oldKey] };
       });
-      if (partyFilter === oldKey) {
-        setPartyFilter(newKey);
-      }
+    }
+    if (partyFilter === oldKey && newKey) {
+      setPartyFilter(newKey);
     }
 
-    if (detectedMode === 'shop_account') {
+    if (detectedMode === 'shop_account' || detectedMode === 'single_party' || groups.length <= 1) {
       setTargetAccountId(acc.id);
+      setPageAccountHints([acc.name]);
+    } else if (oldKey) {
+      setPageAccountHints((prev) => {
+        if (!prev.some((h) => normalizePartyKey(h) === oldKey)) return prev;
+        return prev.map((h) => (normalizePartyKey(h) === oldKey ? acc.name : h));
+      });
     }
 
-    // Place 1 & 3: Update Upper Detail Card + Auto-Verify Bucket + Lock Target Account ID (no duplicate accounts)
+    if (
+      isSwitchingAccount &&
+      (detectedMode === 'shop_account' || detectedMode === 'single_party' || groups.length <= 1) &&
+      !hasNewPartyClosing
+    ) {
+      setFirstPageOpeningSignedDr(null);
+      setLastReportedClosingSignedDr(null);
+      setFirstPageOpeningRawSide(null);
+      setLastReportedClosingRawSide(null);
+    }
+
+    if (groups.length <= 1 || isSwitchingAccount) {
+      setDetectedClosingInput(String(Math.abs(Math.round(effectiveScannedSigned))));
+    }
+
+    // Place 1 & 3: Update Upper Detail Card + Auto-Verify Bucket + Lock Target Account ID & Balance Context
+    const hasNewPartyOpening =
+      newPartySummary?.openingSignedDr !== null && newPartySummary?.openingSignedDr !== undefined;
+
     const overridePatch: GroupManualOverride = {
       partyName: acc.name,
       matchedAccountId: acc.id,
       selectedAccountIds: [acc.id],
+      multiAccountSplitMode: 'each',
+      perAccountAmounts: undefined,
       matchConfirmed: true,
       bucket: accBucket,
       category: accCategory,
       bucketVerified: true,
       balanceAction: autoBalanceAction,
+      perspective: targetPerspective,
+      ...(isSwitchingAccount
+        ? {
+            openingSignedDr: hasNewPartyOpening ? undefined : 0,
+            statementSignedDr: hasNewPartyClosing ? undefined : null,
+            reconcileMode: hasNewPartyClosing ? 'exact_statement' : 'append_only',
+          }
+        : {}),
     };
+
+    const oldStillHasOtherRows = Boolean(
+      isScopedKey &&
+        oldKey &&
+        oldKey !== newKey &&
+        nextRowsSnapshot.some((r) => !rowBelongsToGroup(r) && normalizePartyKey(r.partyName) === oldKey)
+    );
 
     setGroupOverrides((prev) => {
       const next = { ...prev };
-      next[oldKey] = { ...next[oldKey], ...overridePatch };
-      if (newKey && newKey !== oldKey) {
-        next[newKey] = { ...next[oldKey], ...next[newKey], ...overridePatch };
+      if (isScopedKey && oldKey && newKey && oldKey !== newKey) {
+        if (!oldStillHasOtherRows) {
+          delete next[oldKey];
+        }
+        next[newKey] = {
+          ...(isSwitchingAccount ? {} : prev[oldKey]),
+          ...(isSwitchingAccount ? {} : prev[newKey]),
+          ...overridePatch,
+        };
+      } else {
+        next[oldKey] = {
+          ...(isSwitchingAccount ? {} : prev[oldKey]),
+          ...overridePatch,
+        };
+        if (newKey && newKey !== oldKey && next[newKey]) {
+          delete next[newKey];
+        }
       }
       return next;
     });
@@ -2517,9 +2812,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         : accBucket === 'bucket3'
         ? '🟢 Loan / Dena'
         : '🔴 Udhari';
+    const currDisp = getDisplayBalance(acc);
     setFeedback({
       type: 'ok',
-      msg: `✓ "${acc.name}" confirmed across Detail Card, Table Rows & Accounts List · Bucket Auto-Verified: ${bucketLabel}. Click "Verify & Apply Balance Now" to update live balance immediately.`,
+      msg: `✓ "${acc.name}" (${formatINR(currDisp.absAmount)} ${currDisp.side}) confirmed across Detail Card, Table Rows & Accounts List · Scanned ${formatINR(Math.abs(Math.round(effectiveScannedSigned)))} locked · Bucket Auto-Verified: ${bucketLabel}.`,
     });
   };
 
@@ -2527,9 +2823,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   const handleApplySingleGroupToSupabase = async (g: ScannerAccountPreview) => {
     const groupRowIds = new Set(g.rows.map((r) => r.id));
     let effectiveRowsForGroup = g.rows;
+    let effectiveCalculatedSignedDr = g.calculatedSignedDr;
+    let effectiveStatementSignedDr = g.statementSignedDr;
     const pendingForGroup = g.rows.some((r) => Boolean(reviewRowDrafts[r.id]));
     if (pendingForGroup) {
       const patched: ParsedScannerRow[] = [];
+      let rowsAmtChanged = false;
       for (const r of g.rows) {
         const draft = reviewRowDrafts[r.id];
         if (!draft) {
@@ -2544,9 +2843,22 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           });
           return;
         }
+        if (
+          Number(r.debit || 0) !== Number(resolved.debit || 0) ||
+          Number(r.credit || 0) !== Number(resolved.credit || 0)
+        ) {
+          rowsAmtChanged = true;
+        }
         patched.push(resolved);
       }
       effectiveRowsForGroup = patched;
+      const totD = patched.reduce((s, r) => s + Number(r.debit || 0), 0);
+      const totC = patched.reduce((s, r) => s + Number(r.credit || 0), 0);
+      const netDelta = g.perspective === 'bank_statement' ? totC - totD : totD - totC;
+      effectiveCalculatedSignedDr = g.openingSignedDr + netDelta;
+      if (rowsAmtChanged) {
+        effectiveStatementSignedDr = null;
+      }
     }
 
     setImporting(true);
@@ -2567,8 +2879,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           : 'new_account') as BalanceActionMode,
         perspective: g.perspective,
         openingSignedDr: g.openingSignedDr,
-        calculatedSignedDr: g.calculatedSignedDr,
-        statementSignedDr: g.statementSignedDr,
+        calculatedSignedDr: effectiveCalculatedSignedDr,
+        statementSignedDr: effectiveStatementSignedDr,
         rows: effectiveRowsForGroup,
         sourceLabel:
           detectedMode === 'shop_account'
@@ -3478,12 +3790,42 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                         type="text"
                         value={g.partyName}
                         placeholder="Type customer / party name..."
-                        onChange={(e) =>
-                          setGroupOverrides((prev) => ({
-                            ...prev,
-                            [g.groupKey]: { ...prev[g.groupKey], partyName: e.target.value },
-                          }))
-                        }
+                        onChange={(e) => {
+                          const typed = e.target.value;
+                          const typedNorm = normalizePartyKey(typed);
+                          setGroupOverrides((prev) => {
+                            const curOv = prev[g.groupKey] || {};
+                            const linkedAcc = curOv.matchedAccountId
+                              ? accounts.find((a) => a.id === curOv.matchedAccountId) || null
+                              : null;
+                            const stillMatchesLinked = Boolean(
+                              linkedAcc &&
+                                (linkedAcc.name.trim().toLowerCase() === typed.trim().toLowerCase() ||
+                                  (typedNorm && normalizePartyKey(linkedAcc.name) === typedNorm))
+                            );
+                            if (curOv.matchedAccountId && !stillMatchesLinked) {
+                              return {
+                                ...prev,
+                                [g.groupKey]: {
+                                  ...curOv,
+                                  partyName: typed,
+                                  matchedAccountId: undefined,
+                                  selectedAccountIds: undefined,
+                                  matchConfirmed: false,
+                                  balanceAction: null,
+                                  bucket: undefined,
+                                  category: undefined,
+                                  perspective: undefined,
+                                  bucketVerified: false,
+                                },
+                              };
+                            }
+                            return {
+                              ...prev,
+                              [g.groupKey]: { ...curOv, partyName: typed },
+                            };
+                          });
+                        }}
                         className={`h-9 min-w-[180px] rounded-lg border px-2.5 text-sm font-bold text-slate-900 ${
                           isUnclearParty
                             ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-200'
@@ -4016,6 +4358,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                                     const nextIds = e.target.checked
                                       ? [...g.selectedAccountIds, a.id]
                                       : g.selectedAccountIds.filter((id) => id !== a.id);
+                                    if (nextIds.length === 1) {
+                                      const singleAcc = accounts.find((x) => x.id === nextIds[0]);
+                                      if (singleAcc) {
+                                        confirmMatchedAccountForGroup(g, singleAcc);
+                                        return;
+                                      }
+                                    }
                                     const nextMode: 'split' | 'each' | 'custom' =
                                       nextIds.length > 1
                                         ? g.multiAccountSplitMode === 'split'

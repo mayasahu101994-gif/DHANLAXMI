@@ -1601,8 +1601,12 @@ export function buildScannerAccountGroups(params: {
     bucket?: BucketType,
     category?: string
   ): StatementPerspective => {
+    const effectiveBucket = bucket || (account ? getAccountBucket(account) : 'bucket2');
+    if (effectiveBucket === 'bucket2' || effectiveBucket === 'bucket3') {
+      return 'our_books';
+    }
     if (hasBankReport) return 'bank_statement';
-    if (isPortalOrBankAsset(account, bucket, category)) return 'bank_statement';
+    if (isPortalOrBankAsset(account, effectiveBucket, category)) return 'bank_statement';
     return 'our_books';
   };
 
@@ -1794,12 +1798,28 @@ export function buildScannerAccountGroups(params: {
     const totalCredit = chronoRows.reduce((s, r) => s + Number(r.credit || 0), 0);
 
     const partySum = partySummaryMap[normalizePartyKey(finalPartyName)];
-    const alignedFirstOpening = alignSummarySignedForPerspective(
-      firstPageOpeningSignedDr,
-      firstPageOpeningRawSide,
-      perspective,
-      bucket
+    const hintMatchedAcc = firstHintKey
+      ? accounts.find(
+          (a) =>
+            normalizePartyKey(a.name) === firstHintKey ||
+            a.name.trim().toLowerCase() === (hintPartyDisplay[firstHintKey] || '').trim().toLowerCase()
+        ) || null
+      : null;
+    const pageSummaryBelongsToOtherAccount = Boolean(
+      !isConsolidatedMultiParty &&
+        hintMatchedAcc &&
+        primaryMatchedAcc &&
+        hintMatchedAcc.id !== primaryMatchedAcc.id
     );
+
+    const alignedFirstOpening = pageSummaryBelongsToOtherAccount
+      ? null
+      : alignSummarySignedForPerspective(
+          firstPageOpeningSignedDr,
+          firstPageOpeningRawSide,
+          perspective,
+          bucket
+        );
     const alignedPartyOpening = alignSummarySignedForPerspective(
       partySum?.openingSignedDr,
       partySum?.openingRawSide,
@@ -1820,7 +1840,7 @@ export function buildScannerAccountGroups(params: {
       if (alignedPartyOpening !== null) {
         return alignedPartyOpening;
       }
-      if (chronoRows.length > 0 && chronoRows[0].balance !== null) {
+      if (!pageSummaryBelongsToOtherAccount && chronoRows.length > 0 && chronoRows[0].balance !== null) {
         const firstBal = toSignedDr(chronoRows[0].balance, chronoRows[0].balanceSide, 'Dr', perspective);
         const firstDelta =
           perspective === 'bank_statement'
@@ -1837,7 +1857,9 @@ export function buildScannerAccountGroups(params: {
     const calculatedSignedDr = openingSignedDr + netTxSignedDelta;
 
     const latestRowBal =
-      chronoRows.length > 0 && chronoRows[chronoRows.length - 1].balance !== null
+      !pageSummaryBelongsToOtherAccount &&
+      chronoRows.length > 0 &&
+      chronoRows[chronoRows.length - 1].balance !== null
         ? toSignedDr(
             chronoRows[chronoRows.length - 1].balance,
             chronoRows[chronoRows.length - 1].balanceSide,
@@ -1846,12 +1868,14 @@ export function buildScannerAccountGroups(params: {
           )
         : null;
 
-    const alignedLastClosing = alignSummarySignedForPerspective(
-      lastReportedClosingSignedDr,
-      lastReportedClosingRawSide,
-      perspective,
-      bucket
-    );
+    const alignedLastClosing = pageSummaryBelongsToOtherAccount
+      ? null
+      : alignSummarySignedForPerspective(
+          lastReportedClosingSignedDr,
+          lastReportedClosingRawSide,
+          perspective,
+          bucket
+        );
     const alignedPartyClosing = alignSummarySignedForPerspective(
       partySum?.closingSignedDr,
       partySum?.closingRawSide,
