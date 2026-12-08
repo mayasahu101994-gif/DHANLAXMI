@@ -3310,8 +3310,11 @@ export default function App() {
           batch.perAccountAmounts?.[targetAcc.id] !== undefined &&
           Number.isFinite(Number(batch.perAccountAmounts?.[targetAcc.id]));
         const customAbs = hasCustomAmt
-          ? Math.abs(Math.round(Number(batch.perAccountAmounts?.[targetAcc.id])))
+          ? Math.abs(Math.round(Number(batch.perAccountAmounts?.[targetAcc.id]) * 100) / 100)
           : null;
+        if (isCustomPerAccountMode && (customAbs === null || customAbs <= 0)) {
+          continue;
+        }
 
         let totalTxRawDelta = 0;
         const baseDateMs = new Map<string, number>();

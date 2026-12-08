@@ -2425,6 +2425,50 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     }
   };
 
+  const resolveMultiAccountOverridesForGroup = (g: ScannerAccountPreview) => {
+    if (g.selectedAccountIds.length <= 1) {
+      return {
+        multiAccountSplitMode: g.multiAccountSplitMode,
+        perAccountAmounts: g.perAccountAmounts,
+        effectivePartyName: g.partyName.trim() || 'Customer Ledger',
+      };
+    }
+    const selectedNames = g.selectedAccountIds
+      .map((id) => accounts.find((a) => a.id === id)?.name)
+      .filter((n): n is string => Boolean(n));
+    const joinedPartyName =
+      selectedNames.length === 0
+        ? g.partyName.trim() || 'Multi-Account Allocation'
+        : selectedNames.length <= 3
+        ? selectedNames.join(', ')
+        : `${selectedNames.slice(0, 3).join(', ')} (+${selectedNames.length - 3} more)`;
+
+    const drafts = multiAccountDraftAmounts[g.groupKey];
+    const hasDrafts = Boolean(drafts && Object.keys(drafts).length > 0);
+    if (g.multiAccountSplitMode === 'custom' || hasDrafts) {
+      const mergedAmounts: Record<string, number> = { ...(g.perAccountAmounts || {}) };
+      for (const accId of g.selectedAccountIds) {
+        const rawDraft = drafts?.[accId];
+        if (rawDraft !== undefined && rawDraft.trim() !== '') {
+          const parsed = Math.max(0, Number(rawDraft));
+          mergedAmounts[accId] = Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : 0;
+        } else if (mergedAmounts[accId] === undefined) {
+          mergedAmounts[accId] = 0;
+        }
+      }
+      return {
+        multiAccountSplitMode: 'custom' as const,
+        perAccountAmounts: mergedAmounts,
+        effectivePartyName: joinedPartyName,
+      };
+    }
+    return {
+      multiAccountSplitMode: g.multiAccountSplitMode,
+      perAccountAmounts: g.perAccountAmounts,
+      effectivePartyName: joinedPartyName,
+    };
+  };
+
   const handleConfirmSaveBatches = async () => {
     if (groups.length === 0 || unresolvedGroups.length > 0) return;
 
@@ -2474,29 +2518,32 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     setImporting(true);
     setFeedback(null);
     try {
-      const batches: AccountImportBatch[] = effectiveGroups.map((g) => ({
-        partyName: g.partyName.trim() || 'Customer Ledger',
-        matchedAccountId: g.matchedAccountId,
-        selectedAccountIds: g.selectedAccountIds,
-        multiAccountSplitMode: g.multiAccountSplitMode,
-        perAccountAmounts: g.perAccountAmounts,
-        bucket: g.bucket,
-        category: g.category,
-        reconcileMode: g.reconcileMode,
-        balanceAction: (g.selectedAccountIds.length > 0 ? g.balanceAction : 'new_account') as BalanceActionMode,
-        perspective: g.perspective,
-        openingSignedDr: g.openingSignedDr,
-        calculatedSignedDr: g.calculatedSignedDr,
-        statementSignedDr: g.statementSignedDr,
-        rows: g.rows,
-        sourceLabel:
-          detectedMode === 'shop_account'
-            ? 'AI Rojmel / Statement Scanner'
-            : detectedMode === 'single_party'
-            ? 'Khatabook Single-Party Import'
-            : 'Khatabook Multi-Party Import',
-        forceCreateNew: g.selectedAccountIds.length === 0 && g.matchConfirmed,
-      }));
+      const batches: AccountImportBatch[] = effectiveGroups.map((g) => {
+        const resolvedMulti = resolveMultiAccountOverridesForGroup(g);
+        return {
+          partyName: resolvedMulti.effectivePartyName,
+          matchedAccountId: g.matchedAccountId,
+          selectedAccountIds: g.selectedAccountIds,
+          multiAccountSplitMode: resolvedMulti.multiAccountSplitMode,
+          perAccountAmounts: resolvedMulti.perAccountAmounts,
+          bucket: g.bucket,
+          category: g.category,
+          reconcileMode: g.reconcileMode,
+          balanceAction: (g.selectedAccountIds.length > 0 ? g.balanceAction : 'new_account') as BalanceActionMode,
+          perspective: g.perspective,
+          openingSignedDr: g.openingSignedDr,
+          calculatedSignedDr: g.calculatedSignedDr,
+          statementSignedDr: g.statementSignedDr,
+          rows: g.rows,
+          sourceLabel:
+            detectedMode === 'shop_account'
+              ? 'AI Rojmel / Statement Scanner'
+              : detectedMode === 'single_party'
+              ? 'Khatabook Single-Party Import'
+              : 'Khatabook Multi-Party Import',
+          forceCreateNew: g.selectedAccountIds.length === 0 && g.matchConfirmed,
+        };
+      });
 
       const res = await onBatchImportAccounts(batches);
       const greenDebitTargets: Array<Pick<ShopAccount, 'id' | 'name' | 'category'>> = [];
@@ -2865,12 +2912,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     setApplyingGroupKey(g.groupKey);
     setFeedback(null);
     try {
+      const resolvedMulti = resolveMultiAccountOverridesForGroup(g);
       const batch: AccountImportBatch = {
-        partyName: g.partyName.trim() || 'Customer Ledger',
+        partyName: resolvedMulti.effectivePartyName,
         matchedAccountId: g.matchedAccountId,
         selectedAccountIds: g.selectedAccountIds,
-        multiAccountSplitMode: g.multiAccountSplitMode,
-        perAccountAmounts: g.perAccountAmounts,
+        multiAccountSplitMode: resolvedMulti.multiAccountSplitMode,
+        perAccountAmounts: resolvedMulti.perAccountAmounts,
         bucket: g.bucket,
         category: g.category,
         reconcileMode: g.reconcileMode,
@@ -3513,6 +3561,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                   type="button"
                   onClick={() => {
                     const g = groups[0];
+                    const resolvedMulti = resolveMultiAccountOverridesForGroup(g);
                     const signed =
                       g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
                     const absAmt = Math.abs(Math.round(signed));
@@ -3520,15 +3569,15 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                     onRequestPostSectionUpdate({
                       id: `scan_preview_sec_${Date.now()}`,
                       origin: 'scanner',
-                      title: `Scanned Item: ${g.partyName} · ${formatINR(absAmt)}`,
+                      title: `Scanned Item: ${resolvedMulti.effectivePartyName} · ${formatINR(absAmt)}`,
                       subtitle: `${g.rows.length} row(s) extracted`,
                       direction: signed >= 0 ? 'outgoing' : 'incoming',
                       directionLabel:
                         signed >= 0 ? 'Scanned Dr. (Outgoing / Udhari)' : 'Scanned Cr. (Incoming)',
-                      partyName: g.partyName,
+                      partyName: resolvedMulti.effectivePartyName,
                       amount: absAmt,
                       date: g.rows[0]?.date || new Date().toISOString().slice(0, 10),
-                      note: `[Scanned] ${g.partyName}`,
+                      note: `[Scanned] ${resolvedMulti.effectivePartyName}`,
                       staff,
                       suggestedSection: g.bucket === 'bucket3' ? 'loan' : g.bucket === 'bucket1' ? 'assets' : 'udhari',
                     });
@@ -3559,7 +3608,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                       type: 'err',
                       msg: `Pehle upar/niche ke ${unresolvedGroups.length} pending account card par "${unresolvedGroups
                         .slice(0, 2)
-                        .map((g) => g.partyName)
+                        .map((ug) => resolveMultiAccountOverridesForGroup(ug).effectivePartyName)
                         .join(', ')}" confirm karke Add (+) / Minus (−) / Replace choose karein.`,
                     });
                     return;
@@ -3730,14 +3779,28 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
           <div className="grid grid-cols-1 gap-4">
             {groups.map((g) => {
+              const selectedAccountsForGroup = g.selectedAccountIds
+                .map((id) => accounts.find((a) => a.id === id))
+                .filter((a): a is ShopAccount => Boolean(a));
+              const isMultiAccountSelected =
+                !isPdfSingleAccountMode && selectedAccountsForGroup.length > 1;
+              const multiDisplaySummary =
+                selectedAccountsForGroup.length <= 3
+                  ? selectedAccountsForGroup.map((a) => a.name).join(', ')
+                  : `${selectedAccountsForGroup
+                      .slice(0, 3)
+                      .map((a) => a.name)
+                      .join(', ')} (+${selectedAccountsForGroup.length - 3} more)`;
+
               const matchedAcc = g.matchedAccountId
                 ? accounts.find((a) => a.id === g.matchedAccountId) || null
                 : null;
               const isUnclearParty =
-                !g.partyName.trim() ||
-                /^(general party|customer ledger|shop account|unnamed|party|customer)$/i.test(
-                  g.partyName.trim()
-                );
+                !isMultiAccountSelected &&
+                (!g.partyName.trim() ||
+                  /^(general party|customer ledger|shop account|unnamed|party|customer)$/i.test(
+                    g.partyName.trim()
+                  ));
               const scannedSigned =
                 g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
               const scannedAmountAbs = Math.abs(Math.round(scannedSigned));
@@ -3780,86 +3843,97 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                       : 'border-rose-200 bg-rose-50/15'
                   }`}
                 >
-                  {/* Card Header: Extracted Name + Quick Pick + Match Status */}
+                  {/* Card Header: Single-Account Name/Pick OR Multi-Account Allocation Header */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                      <span className="text-[11px] font-semibold text-slate-500">
-                        Party / Customer Name:
-                      </span>
-                      <input
-                        type="text"
-                        value={g.partyName}
-                        placeholder="Type customer / party name..."
-                        onChange={(e) => {
-                          const typed = e.target.value;
-                          const typedNorm = normalizePartyKey(typed);
-                          setGroupOverrides((prev) => {
-                            const curOv = prev[g.groupKey] || {};
-                            const linkedAcc = curOv.matchedAccountId
-                              ? accounts.find((a) => a.id === curOv.matchedAccountId) || null
-                              : null;
-                            const stillMatchesLinked = Boolean(
-                              linkedAcc &&
-                                (linkedAcc.name.trim().toLowerCase() === typed.trim().toLowerCase() ||
-                                  (typedNorm && normalizePartyKey(linkedAcc.name) === typedNorm))
-                            );
-                            if (curOv.matchedAccountId && !stillMatchesLinked) {
+                    {isMultiAccountSelected ? (
+                      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-extrabold text-indigo-950">
+                          🔀 Multi-Account Allocation ({selectedAccountsForGroup.length} Accounts)
+                        </span>
+                        <span className="text-xs font-bold text-slate-800 truncate">
+                          {multiDisplaySummary}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          Party / Customer Name:
+                        </span>
+                        <input
+                          type="text"
+                          value={g.partyName}
+                          placeholder="Type customer / party name..."
+                          onChange={(e) => {
+                            const typed = e.target.value;
+                            const typedNorm = normalizePartyKey(typed);
+                            setGroupOverrides((prev) => {
+                              const curOv = prev[g.groupKey] || {};
+                              const linkedAcc = curOv.matchedAccountId
+                                ? accounts.find((a) => a.id === curOv.matchedAccountId) || null
+                                : null;
+                              const stillMatchesLinked = Boolean(
+                                linkedAcc &&
+                                  (linkedAcc.name.trim().toLowerCase() === typed.trim().toLowerCase() ||
+                                    (typedNorm && normalizePartyKey(linkedAcc.name) === typedNorm))
+                              );
+                              if (curOv.matchedAccountId && !stillMatchesLinked) {
+                                return {
+                                  ...prev,
+                                  [g.groupKey]: {
+                                    ...curOv,
+                                    partyName: typed,
+                                    matchedAccountId: undefined,
+                                    selectedAccountIds: undefined,
+                                    matchConfirmed: false,
+                                    balanceAction: null,
+                                    bucket: undefined,
+                                    category: undefined,
+                                    perspective: undefined,
+                                    bucketVerified: false,
+                                  },
+                                };
+                              }
                               return {
                                 ...prev,
-                                [g.groupKey]: {
-                                  ...curOv,
-                                  partyName: typed,
-                                  matchedAccountId: undefined,
-                                  selectedAccountIds: undefined,
-                                  matchConfirmed: false,
-                                  balanceAction: null,
-                                  bucket: undefined,
-                                  category: undefined,
-                                  perspective: undefined,
-                                  bucketVerified: false,
-                                },
+                                [g.groupKey]: { ...curOv, partyName: typed },
                               };
-                            }
-                            return {
-                              ...prev,
-                              [g.groupKey]: { ...curOv, partyName: typed },
-                            };
-                          });
-                        }}
-                        className={`h-9 min-w-[180px] rounded-lg border px-2.5 text-sm font-bold text-slate-900 ${
-                          isUnclearParty
-                            ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-200'
-                            : 'border-slate-300 bg-white'
-                        }`}
-                      />
-                      <select
-                        value=""
-                        aria-label="Pick Existing Account"
-                        onChange={(e) => {
-                          const acc = accounts.find((a) => a.id === e.target.value);
-                          if (!acc) return;
-                          confirmMatchedAccountForGroup(g, acc);
-                        }}
-                        className="h-9 max-w-[190px] rounded-lg border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700"
-                      >
-                        <option value="">Pick Existing Account...</option>
-                        {accounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name} ({a.category})
-                          </option>
-                        ))}
-                      </select>
-                      {isUnclearParty && (
-                        <span className="rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
-                          ⚠️ नाम स्पष्ट करें या Account चुनें
-                        </span>
-                      )}
-                      {g.englishNameHint && g.englishNameHint.toLowerCase() !== g.partyName.toLowerCase() && (
-                        <span className="rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
-                          Roman: {g.englishNameHint}
-                        </span>
-                      )}
-                    </div>
+                            });
+                          }}
+                          className={`h-9 min-w-[180px] rounded-lg border px-2.5 text-sm font-bold text-slate-900 ${
+                            isUnclearParty
+                              ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-200'
+                              : 'border-slate-300 bg-white'
+                          }`}
+                        />
+                        <select
+                          value=""
+                          aria-label="Pick Existing Account"
+                          onChange={(e) => {
+                            const acc = accounts.find((a) => a.id === e.target.value);
+                            if (!acc) return;
+                            confirmMatchedAccountForGroup(g, acc);
+                          }}
+                          className="h-9 max-w-[190px] rounded-lg border border-slate-300 bg-white px-2 text-xs font-medium text-slate-700"
+                        >
+                          <option value="">Pick Existing Account...</option>
+                          {accounts.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name} ({a.category})
+                            </option>
+                          ))}
+                        </select>
+                        {isUnclearParty && (
+                          <span className="rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                            ⚠️ नाम स्पष्ट करें या Account चुनें
+                          </span>
+                        )}
+                        {g.englishNameHint && g.englishNameHint.toLowerCase() !== g.partyName.toLowerCase() && (
+                          <span className="rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
+                            Roman: {g.englishNameHint}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="flex items-center gap-2 flex-wrap">
                       {g.learnedGreenDebitReason && (
@@ -3874,8 +3948,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                       {g.matchConfirmed ? (
                         <span className="inline-flex items-center gap-1 rounded-lg bg-blue-100 px-2.5 py-1 text-[11px] font-bold text-blue-900">
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          {g.selectedAccountIds.length > 1
-                            ? `Linked: ${g.selectedAccountIds.length} Accounts Selected`
+                          {isMultiAccountSelected
+                            ? `Linked: ${selectedAccountsForGroup.length} Accounts Selected`
                             : matchedAcc
                             ? `Linked: ${matchedAcc.name}`
                             : `New Account: ${g.partyName}`}
@@ -3946,8 +4020,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                     </div>
                   </div>
 
-                  {/* STEP 1: "क्या यह [Existing Account Name] खाता है?" Match & Duplicate Prevention Prompt */}
-                  {g.candidates.length > 0 && (!g.matchConfirmed || showPicker) && (
+                  {/* STEP 1: "क्या यह [Existing Account Name] खाता है?" Match & Duplicate Prevention Prompt (hidden in multi-account mode) */}
+                  {!isMultiAccountSelected && g.candidates.length > 0 && (!g.matchConfirmed || showPicker) && (
                     <div className="rounded-xl border border-amber-300 bg-white p-3.5 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs font-bold text-slate-900">
@@ -4166,46 +4240,48 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                   {/* Full Existing Accounts Picker (Single Dropdown + Multi-Account Checkboxes) */}
                   {showPicker && (
                     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <div>
-                          <label className="mb-0.5 block text-[10px] font-semibold text-slate-500">
-                            Quick Single Account / Create New
-                          </label>
-                          <select
-                            value={g.matchedAccountId || '__create_new__'}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val === '__create_new__') {
-                                setGroupOverrides((prev) => ({
-                                  ...prev,
-                                  [g.groupKey]: {
-                                    ...prev[g.groupKey],
-                                    matchedAccountId: null,
-                                    selectedAccountIds: [],
-                                    matchConfirmed: true,
-                                    bucketVerified: true,
-                                    balanceAction: 'new_account',
-                                  },
-                                }));
-                                return;
-                              }
-                              const acc = accounts.find((a) => a.id === val);
-                              if (acc) confirmMatchedAccountForGroup(g, acc);
-                            }}
-                            className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs"
-                          >
-                            <option value="__create_new__">+ Create Brand-New &quot;{g.partyName}&quot;</option>
-                            {accounts.map((a) => {
-                              const d = getDisplayBalance(a);
-                              const active = Math.abs(a.balance) > 0 || recentAccountIds.has(a.id);
-                              return (
-                                <option key={a.id} value={a.id}>
-                                  {a.name} ({d.isSettled ? '₹0 Settled' : `${formatINR(d.absAmount)} ${d.side} · ${active ? 'Active' : 'Inactive'}`})
-                                </option>
-                              );
-                            })}
-                          </select>
-                        </div>
+                      <div className={`grid grid-cols-1 gap-2 ${isMultiAccountSelected ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+                        {!isMultiAccountSelected && (
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-500">
+                              Quick Single Account / Create New
+                            </label>
+                            <select
+                              value={g.matchedAccountId || '__create_new__'}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === '__create_new__') {
+                                  setGroupOverrides((prev) => ({
+                                    ...prev,
+                                    [g.groupKey]: {
+                                      ...prev[g.groupKey],
+                                      matchedAccountId: null,
+                                      selectedAccountIds: [],
+                                      matchConfirmed: true,
+                                      bucketVerified: true,
+                                      balanceAction: 'new_account',
+                                    },
+                                  }));
+                                  return;
+                                }
+                                const acc = accounts.find((a) => a.id === val);
+                                if (acc) confirmMatchedAccountForGroup(g, acc);
+                              }}
+                              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs"
+                            >
+                              <option value="__create_new__">+ Create Brand-New &quot;{g.partyName}&quot;</option>
+                              {accounts.map((a) => {
+                                const d = getDisplayBalance(a);
+                                const active = Math.abs(a.balance) > 0 || recentAccountIds.has(a.id);
+                                return (
+                                  <option key={a.id} value={a.id}>
+                                    {a.name} ({d.isSettled ? '₹0 Settled' : `${formatINR(d.absAmount)} ${d.side} · ${active ? 'Active' : 'Inactive'}`})
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </div>
+                        )}
 
                         <div>
                           <label className="mb-0.5 block text-[10px] font-semibold text-slate-500">
@@ -4392,7 +4468,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                                         matchedAccountId: nextIds[0] || null,
                                         multiAccountSplitMode: nextMode,
                                         matchConfirmed: true,
-                                        balanceAction: nextIds.length === 0 ? 'new_account' : prev[g.groupKey]?.balanceAction ?? null,
+                                        balanceAction:
+                                          nextIds.length === 0
+                                            ? 'new_account'
+                                            : prev[g.groupKey]?.balanceAction === 'new_account'
+                                            ? null
+                                            : prev[g.groupKey]?.balanceAction ?? null,
                                       },
                                     }));
                                   }}
@@ -4405,192 +4486,297 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                             );
                           })}
                         </div>
-
-                        {/* Individual Per-Account Amounts Panel + Update Button */}
-                        {g.selectedAccountIds.length > 1 && (() => {
-                          const draftsForGroup = multiAccountDraftAmounts[g.groupKey] || {};
-                          const committedForGroup = g.perAccountAmounts || {};
-                          const assignedTotal = g.selectedAccountIds.reduce((sum, id) => {
-                            const rawStr =
-                              draftsForGroup[id] !== undefined
-                                ? draftsForGroup[id]
-                                : committedForGroup[id] !== undefined
-                                ? String(committedForGroup[id])
-                                : g.multiAccountSplitMode === 'split'
-                                ? String(Math.round(scannedAmountAbs / g.selectedAccountIds.length))
-                                : g.multiAccountSplitMode === 'each'
-                                ? String(scannedAmountAbs)
-                                : '';
-                            const val = Math.max(0, Number(rawStr || 0));
-                            return sum + (Number.isFinite(val) ? val : 0);
-                          }, 0);
-                          const remainingDiff = scannedAmountAbs - assignedTotal;
-                          const flashMsg = multiAccountUpdateFlash[g.groupKey];
-
-                          return (
-                            <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2.5">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div>
-                                  <div className="text-xs font-bold text-indigo-950">
-                                    Individual Account Amounts ({g.selectedAccountIds.length} accounts selected)
-                                  </div>
-                                  <p className="text-[11px] text-slate-600">
-                                    Enter exact ₹ for each account (e.g., PayPoint → 3743, Mobisafar → 1771) and click <strong>Update</strong>. Other accounts stay untouched.
-                                  </p>
-                                </div>
-                                <div className="flex items-center gap-2 text-[11px] font-mono">
-                                  <span className="rounded-md border border-slate-200 bg-white px-2 py-1 font-bold text-slate-800">
-                                    Assigned: {formatINR(assignedTotal)} / {formatINR(scannedAmountAbs)}
-                                  </span>
-                                  {remainingDiff !== 0 && (
-                                    <span
-                                      className={`rounded-md px-2 py-1 font-bold ${
-                                        remainingDiff > 0
-                                          ? 'bg-amber-100 text-amber-900'
-                                          : 'bg-rose-100 text-rose-800'
-                                      }`}
-                                    >
-                                      {remainingDiff > 0
-                                        ? `Left: ${formatINR(remainingDiff)}`
-                                        : `Over: ${formatINR(Math.abs(remainingDiff))}`}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                {g.selectedAccountIds.map((accId) => {
-                                  const acc = accounts.find((x) => x.id === accId);
-                                  if (!acc) return null;
-                                  const d = getDisplayBalance(acc);
-                                  const inputVal =
-                                    draftsForGroup[accId] !== undefined
-                                      ? draftsForGroup[accId]
-                                      : committedForGroup[accId] !== undefined
-                                      ? String(committedForGroup[accId])
-                                      : g.multiAccountSplitMode === 'split'
-                                      ? String(Math.round(scannedAmountAbs / g.selectedAccountIds.length))
-                                      : g.multiAccountSplitMode === 'each'
-                                      ? String(scannedAmountAbs)
-                                      : '';
-                                  return (
-                                    <div
-                                      key={accId}
-                                      className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-white px-2.5 py-2"
-                                    >
-                                      <div className="min-w-0 flex-1">
-                                        <div className="truncate text-xs font-bold text-slate-900">
-                                          {acc.name}
-                                        </div>
-                                        <div className="text-[10px] font-mono text-slate-500">
-                                          Curr: {formatINR(d.absAmount)} {d.side}
-                                        </div>
-                                      </div>
-                                      <div className="flex items-center gap-1">
-                                        <span className="text-xs font-bold text-slate-500">₹</span>
-                                        <input
-                                          type="number"
-                                          step="any"
-                                          min="0"
-                                          value={inputVal}
-                                          placeholder="0"
-                                          aria-label={`Amount for ${acc.name}`}
-                                          onChange={(e) => {
-                                            const val = e.target.value;
-                                            setMultiAccountDraftAmounts((prev) => ({
-                                              ...prev,
-                                              [g.groupKey]: {
-                                                ...(prev[g.groupKey] || {}),
-                                                [accId]: val,
-                                              },
-                                            }));
-                                          }}
-                                          className="h-8 w-24 rounded-md border border-slate-300 bg-white px-2 text-right font-mono text-xs font-bold text-blue-900"
-                                        />
-                                        <button
-                                          type="button"
-                                          title={`Remove ${acc.name}`}
-                                          onClick={() => {
-                                            const nextIds = g.selectedAccountIds.filter((x) => x !== accId);
-                                            setGroupOverrides((prev) => ({
-                                              ...prev,
-                                              [g.groupKey]: {
-                                                ...prev[g.groupKey],
-                                                selectedAccountIds: nextIds,
-                                                matchedAccountId: nextIds[0] || null,
-                                                multiAccountSplitMode:
-                                                  nextIds.length > 1 ? g.multiAccountSplitMode : 'each',
-                                              },
-                                            }));
-                                          }}
-                                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
-                                        >
-                                          <X className="h-3.5 w-3.5" />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                                <span className="text-[11px] font-semibold text-emerald-700">
-                                  {flashMsg || ''}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const nextAmounts: Record<string, number> = {
-                                      ...(g.perAccountAmounts || {}),
-                                    };
-                                    for (const accId of g.selectedAccountIds) {
-                                      const rawStr =
-                                        draftsForGroup[accId] !== undefined
-                                          ? draftsForGroup[accId]
-                                          : committedForGroup[accId] !== undefined
-                                          ? String(committedForGroup[accId])
-                                          : g.multiAccountSplitMode === 'split'
-                                          ? String(Math.round(scannedAmountAbs / g.selectedAccountIds.length))
-                                          : g.multiAccountSplitMode === 'each'
-                                          ? String(scannedAmountAbs)
-                                          : '0';
-                                      const num = Math.max(0, Number(rawStr || 0));
-                                      nextAmounts[accId] = Number.isFinite(num) ? num : 0;
-                                    }
-                                    setGroupOverrides((prev) => ({
-                                      ...prev,
-                                      [g.groupKey]: {
-                                        ...prev[g.groupKey],
-                                        multiAccountSplitMode: 'custom',
-                                        perAccountAmounts: nextAmounts,
-                                        matchConfirmed: true,
-                                      },
-                                    }));
-                                    setMultiAccountUpdateFlash((prev) => ({
-                                      ...prev,
-                                      [g.groupKey]: `✓ Updated ${g.selectedAccountIds.length} account amounts!`,
-                                    }));
-                                    setTimeout(() => {
-                                      setMultiAccountUpdateFlash((prev) => {
-                                        const copy = { ...prev };
-                                        delete copy[g.groupKey];
-                                        return copy;
-                                      });
-                                    }, 2500);
-                                  }}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 text-xs font-bold text-white hover:bg-indigo-800 shadow-xs"
-                                >
-                                  <Check className="h-3.5 w-3.5" />
-                                  Update
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })()}
                       </div>
                       )}
                     </div>
                   )}
+
+                  {/* Individual Per-Account Amounts Panel + Per-Row & Batch Update (stays visible whenever 2+ accounts selected) */}
+                  {isMultiAccountSelected && (() => {
+                    const draftsForGroup = multiAccountDraftAmounts[g.groupKey] || {};
+                    const committedForGroup = g.perAccountAmounts || {};
+                    const getResolvedInputStr = (accId: string) =>
+                      draftsForGroup[accId] !== undefined
+                        ? draftsForGroup[accId]
+                        : committedForGroup[accId] !== undefined
+                        ? String(committedForGroup[accId])
+                        : g.multiAccountSplitMode === 'split'
+                        ? String(Math.round(scannedAmountAbs / selectedAccountsForGroup.length))
+                        : g.multiAccountSplitMode === 'each'
+                        ? String(scannedAmountAbs)
+                        : '';
+                    const assignedTotal = selectedAccountsForGroup.reduce((sum, acc) => {
+                      const val = Math.max(0, Number(getResolvedInputStr(acc.id) || 0));
+                      return sum + (Number.isFinite(val) ? val : 0);
+                    }, 0);
+                    const remainingDiff = Math.round((scannedAmountAbs - assignedTotal) * 100) / 100;
+                    const flashMsg = multiAccountUpdateFlash[g.groupKey];
+
+                    const commitPerAccountAmounts = (onlyAccId?: string) => {
+                      const nextAmounts: Record<string, number> = {
+                        ...(g.perAccountAmounts || {}),
+                      };
+                      const targetList = onlyAccId
+                        ? selectedAccountsForGroup.filter((x) => x.id === onlyAccId)
+                        : selectedAccountsForGroup;
+
+                      if (onlyAccId && g.multiAccountSplitMode !== 'custom') {
+                        for (const item of selectedAccountsForGroup) {
+                          if (item.id === onlyAccId) continue;
+                          if (nextAmounts[item.id] === undefined) {
+                            const fallbackNum = Math.max(0, Number(getResolvedInputStr(item.id) || 0));
+                            nextAmounts[item.id] = Number.isFinite(fallbackNum)
+                              ? Math.round(fallbackNum * 100) / 100
+                              : 0;
+                          }
+                        }
+                      }
+
+                      for (const item of targetList) {
+                        const rawStr = getResolvedInputStr(item.id);
+                        const num = Math.max(0, Number(rawStr || 0));
+                        nextAmounts[item.id] = Number.isFinite(num) ? Math.round(num * 100) / 100 : 0;
+                      }
+
+                      setGroupOverrides((prev) => ({
+                        ...prev,
+                        [g.groupKey]: {
+                          ...prev[g.groupKey],
+                          multiAccountSplitMode: 'custom',
+                          perAccountAmounts: nextAmounts,
+                          matchConfirmed: true,
+                        },
+                      }));
+                      const labelAcc = onlyAccId
+                        ? selectedAccountsForGroup.find((x) => x.id === onlyAccId)?.name
+                        : null;
+                      setMultiAccountUpdateFlash((prev) => ({
+                        ...prev,
+                        [g.groupKey]: labelAcc
+                          ? `✓ Updated ${labelAcc} (${formatINR(nextAmounts[onlyAccId!] || 0)})!`
+                          : `✓ Updated ${selectedAccountsForGroup.length} account amounts!`,
+                      }));
+                      setTimeout(() => {
+                        setMultiAccountUpdateFlash((prev) => {
+                          const copy = { ...prev };
+                          delete copy[g.groupKey];
+                          return copy;
+                        });
+                      }, 2500);
+                    };
+
+                    return (
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-indigo-950">
+                              Individual Account Amounts ({selectedAccountsForGroup.length} accounts selected)
+                            </div>
+                            <p className="text-[11px] text-slate-600">
+                              Enter exact ₹ beside each selected portal/account and click <strong>Update</strong>. Other accounts stay untouched.
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-white border border-indigo-200 p-0.5 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextAmounts: Record<string, number> = {};
+                                  const nextDrafts: Record<string, string> = {};
+                                  for (const acc of selectedAccountsForGroup) {
+                                    const existing = getResolvedInputStr(acc.id);
+                                    nextDrafts[acc.id] = existing;
+                                    nextAmounts[acc.id] = Math.max(0, Number(existing || 0));
+                                  }
+                                  setMultiAccountDraftAmounts((prev) => ({
+                                    ...prev,
+                                    [g.groupKey]: nextDrafts,
+                                  }));
+                                  setGroupOverrides((prev) => ({
+                                    ...prev,
+                                    [g.groupKey]: {
+                                      ...prev[g.groupKey],
+                                      multiAccountSplitMode: 'custom',
+                                      perAccountAmounts: nextAmounts,
+                                    },
+                                  }));
+                                }}
+                                className={`rounded-md px-2 py-1 font-semibold ${
+                                  g.multiAccountSplitMode === 'custom'
+                                    ? 'bg-indigo-700 text-white shadow-xs'
+                                    : 'text-slate-600 hover:bg-slate-100'
+                                }`}
+                              >
+                                Individual Amounts
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGroupOverrides((prev) => ({
+                                    ...prev,
+                                    [g.groupKey]: {
+                                      ...prev[g.groupKey],
+                                      multiAccountSplitMode: 'split',
+                                    },
+                                  }))
+                                }
+                                className={`rounded-md px-2 py-1 font-semibold ${
+                                  g.multiAccountSplitMode === 'split'
+                                    ? 'bg-indigo-700 text-white shadow-xs'
+                                    : 'text-slate-600 hover:bg-slate-100'
+                                }`}
+                              >
+                                Split Equally ({formatINR(Math.round(scannedAmountAbs / selectedAccountsForGroup.length))})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setGroupOverrides((prev) => ({
+                                    ...prev,
+                                    [g.groupKey]: {
+                                      ...prev[g.groupKey],
+                                      multiAccountSplitMode: 'each',
+                                    },
+                                  }))
+                                }
+                                className={`rounded-md px-2 py-1 font-semibold ${
+                                  g.multiAccountSplitMode === 'each'
+                                    ? 'bg-indigo-700 text-white shadow-xs'
+                                    : 'text-slate-600 hover:bg-slate-100'
+                                }`}
+                              >
+                                Full Amt Each
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                              <span className="rounded-md border border-slate-200 bg-white px-2 py-1 font-bold text-slate-800">
+                                Assigned: {formatINR(assignedTotal)} / {formatINR(scannedAmountAbs)}
+                              </span>
+                              {remainingDiff !== 0 ? (
+                                <span
+                                  className={`rounded-md px-2 py-1 font-bold ${
+                                    remainingDiff > 0
+                                      ? 'bg-amber-100 text-amber-900'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {remainingDiff > 0
+                                    ? `Left: ${formatINR(remainingDiff)}`
+                                    : `Over: ${formatINR(Math.abs(remainingDiff))}`}
+                                </span>
+                              ) : (
+                                <span className="rounded-md bg-emerald-100 px-2 py-1 font-bold text-emerald-800">
+                                  ✓ Exact Match
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {selectedAccountsForGroup.map((acc) => {
+                            const d = getDisplayBalance(acc);
+                            const inputVal = getResolvedInputStr(acc.id);
+                            const isCommitted =
+                              g.multiAccountSplitMode === 'custom' &&
+                              committedForGroup[acc.id] !== undefined &&
+                              Number(committedForGroup[acc.id]) === Math.max(0, Number(inputVal || 0));
+                            return (
+                              <div
+                                key={acc.id}
+                                className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-white px-2.5 py-2"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-xs font-bold text-slate-900">
+                                    {acc.name}
+                                  </div>
+                                  <div className="text-[10px] font-mono text-slate-500">
+                                    Curr: {formatINR(d.absAmount)} {d.side}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="text-xs font-bold text-slate-500">₹</span>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={inputVal}
+                                    placeholder="0"
+                                    aria-label={`Amount for ${acc.name}`}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setMultiAccountDraftAmounts((prev) => ({
+                                        ...prev,
+                                        [g.groupKey]: {
+                                          ...(prev[g.groupKey] || {}),
+                                          [acc.id]: val,
+                                        },
+                                      }));
+                                    }}
+                                    className="h-8 w-24 rounded-md border border-slate-300 bg-white px-2 text-right font-mono text-xs font-bold text-blue-900"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => commitPerAccountAmounts(acc.id)}
+                                    className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-[11px] font-bold transition-colors ${
+                                      isCommitted
+                                        ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                        : 'bg-indigo-700 text-white hover:bg-indigo-800'
+                                    }`}
+                                  >
+                                    <Check className="h-3 w-3" />
+                                    Update
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={`Remove ${acc.name}`}
+                                    onClick={() => {
+                                      const nextIds = g.selectedAccountIds.filter((x) => x !== acc.id);
+                                      if (nextIds.length === 1) {
+                                        const singleAcc = accounts.find((x) => x.id === nextIds[0]);
+                                        if (singleAcc) {
+                                          confirmMatchedAccountForGroup(g, singleAcc);
+                                          return;
+                                        }
+                                      }
+                                      setGroupOverrides((prev) => ({
+                                        ...prev,
+                                        [g.groupKey]: {
+                                          ...prev[g.groupKey],
+                                          selectedAccountIds: nextIds,
+                                          matchedAccountId: nextIds[0] || null,
+                                          multiAccountSplitMode:
+                                            nextIds.length > 1 ? g.multiAccountSplitMode : 'each',
+                                        },
+                                      }));
+                                    }}
+                                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <span className="text-[11px] font-semibold text-emerald-700">
+                            {flashMsg || ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => commitPerAccountAmounts()}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 text-xs font-bold text-white hover:bg-indigo-800 shadow-xs"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            Update All ({selectedAccountsForGroup.length})
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Extracted Numbers Breakdown */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
@@ -4932,207 +5118,324 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                   })()}
 
                   {/* STEP 2: Explicit Balance Action Prompt (Add vs Minus vs Update/Replace) */}
-                  {matchedAcc && addOutcome && minusOutcome && replaceOutcome && (
-                    <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex flex-wrap items-center gap-3">
-                          <span>
-                            Current Balance in App (<strong>{matchedAcc.name}</strong>):{' '}
-                            <strong className="font-mono text-slate-900">
-                              {addOutcome.currentDisplay}
-                            </strong>
-                          </span>
-                          <span className="text-slate-300">|</span>
-                          <span>
-                            New / Scanned Amount:{' '}
-                            <strong className="font-mono text-blue-800">
-                              {formatINR(scannedAmountAbs)}
-                            </strong>
-                          </span>
-                        </div>
-                        {g.balanceAction === null && (
-                          <span className="rounded-md bg-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-950">
-                            Action Required
-                          </span>
-                        )}
-                      </div>
+                  {matchedAcc && addOutcome && minusOutcome && replaceOutcome && (() => {
+                    const draftsForStep2 = multiAccountDraftAmounts[g.groupKey] || {};
+                    const committedForStep2 = g.perAccountAmounts || {};
+                    const multiAccountStep2Previews = isMultiAccountSelected
+                      ? selectedAccountsForGroup.map((acc) => {
+                          const rawAmtStr =
+                            draftsForStep2[acc.id] !== undefined
+                              ? draftsForStep2[acc.id]
+                              : committedForStep2[acc.id] !== undefined
+                              ? String(committedForStep2[acc.id])
+                              : g.multiAccountSplitMode === 'split'
+                              ? String(Math.round(scannedAmountAbs / selectedAccountsForGroup.length))
+                              : g.multiAccountSplitMode === 'each'
+                              ? String(scannedAmountAbs)
+                              : '0';
+                          const accAbs =
+                            g.multiAccountSplitMode === 'custom' || Object.keys(draftsForStep2).length > 0
+                              ? Math.max(0, Math.round(Number(rawAmtStr || 0) * 100) / 100)
+                              : g.multiAccountSplitMode === 'split'
+                              ? Math.round(scannedAmountAbs / selectedAccountsForGroup.length)
+                              : scannedAmountAbs;
+                          const accSigned = scannedSigned < 0 ? -accAbs : accAbs;
+                          const previewAction: BalanceActionMode = g.balanceAction || 'add';
+                          const outcome =
+                            accAbs > 0
+                              ? computeBalanceActionOutcome({
+                                  account: acc,
+                                  scannedAmountAbs: accAbs,
+                                  scannedSignedDr: accSigned,
+                                  action: previewAction,
+                                })
+                              : null;
+                          const curDisp = getDisplayBalance(acc);
+                          return {
+                            acc,
+                            accAbs,
+                            curDisplay: `${formatINR(curDisp.absAmount)} ${curDisp.side}`,
+                            resultDisplay: outcome
+                              ? outcome.resultingDisplay
+                              : `${formatINR(curDisp.absAmount)} ${curDisp.side} (Untouched)`,
+                          };
+                        })
+                      : [];
+                    const multiAssignedSum = multiAccountStep2Previews.reduce(
+                      (s, p) => s + p.accAbs,
+                      0
+                    );
 
-                      {g.bucket === 'bucket1' && replaceOutcome.resultingRaw > 0 && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] text-rose-900">
-                          <span>
-                            ⚠️ <strong>Asset Sign Guard:</strong> &quot;{matchedAcc.name}&quot; ek Portal/Wallet/Cash Asset hai, par Replace se ye{' '}
-                            <strong>{formatINR(scannedAmountAbs)} Cr. (Red)</strong> ho jayega. Agar ye dukan ka jama balance hai to Blue Asset Dr. (Make Green Debit) rakhein:
-                          </span>
+                    return (
+                      <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          {isMultiAccountSelected ? (
+                            <div className="flex flex-wrap items-center gap-3">
+                              <span>
+                                Selected Accounts ({selectedAccountsForGroup.length}):{' '}
+                                <strong className="text-slate-900">{multiDisplaySummary}</strong>
+                              </span>
+                              <span className="text-slate-300">|</span>
+                              <span>
+                                Total Assigned Amount:{' '}
+                                <strong className="font-mono text-blue-800">
+                                  {formatINR(multiAssignedSum)}
+                                </strong>
+                                {multiAssignedSum !== scannedAmountAbs && (
+                                  <span className="ml-1 text-[11px] text-slate-500">
+                                    (Scanned: {formatINR(scannedAmountAbs)})
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-3">
+                              <span>
+                                Current Balance in App (<strong>{matchedAcc.name}</strong>):{' '}
+                                <strong className="font-mono text-slate-900">
+                                  {addOutcome.currentDisplay}
+                                </strong>
+                              </span>
+                              <span className="text-slate-300">|</span>
+                              <span>
+                                New / Scanned Amount:{' '}
+                                <strong className="font-mono text-blue-800">
+                                  {formatINR(scannedAmountAbs)}
+                                </strong>
+                              </span>
+                            </div>
+                          )}
+                          {g.balanceAction === null && (
+                            <span className="rounded-md bg-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-950">
+                              Action Required
+                            </span>
+                          )}
+                        </div>
+
+                        {g.bucket === 'bucket1' && replaceOutcome.resultingRaw > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] text-rose-900">
+                            <span>
+                              ⚠️ <strong>Asset Sign Guard:</strong> &quot;
+                              {isMultiAccountSelected ? multiDisplaySummary : matchedAcc.name}
+                              &quot; Portal/Wallet/Cash Asset hai, par Replace se ye{' '}
+                              <strong>Cr. (Red)</strong> ho sakta hai. Agar ye dukan ka jama balance hai to Blue Asset Dr. (Make Green Debit) rakhein:
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                learnGreenDebitAccounts(
+                                  isMultiAccountSelected ? selectedAccountsForGroup : [matchedAcc]
+                                );
+                                setGroupOverrides((prev) => ({
+                                  ...prev,
+                                  [g.groupKey]: {
+                                    ...prev[g.groupKey],
+                                    statementSignedDr: Math.abs(scannedSigned),
+                                  },
+                                }));
+                              }}
+                              className="rounded-lg bg-blue-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-800 shrink-0"
+                            >
+                              🔵 Make Green Debit (Dr. +{formatINR(scannedAmountAbs)})
+                            </button>
+                          </div>
+                        )}
+
+                        <p className="text-xs font-bold text-slate-900">
+                          {isMultiAccountSelected
+                            ? `क्या सभी ${selectedAccountsForGroup.length} selected accounts में assigned amounts को Add (+), Minus (−), या Update / Replace करना है?`
+                            : `क्या ${formatINR(scannedAmountAbs)} Add (+) करना है, Minus (−) करना है, या ${addOutcome.currentDisplay} को ${formatINR(scannedAmountAbs)} से Update / Replace करना है?`}
+                        </p>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              learnGreenDebitAccounts([matchedAcc]);
+                            onClick={() =>
                               setGroupOverrides((prev) => ({
                                 ...prev,
                                 [g.groupKey]: {
                                   ...prev[g.groupKey],
-                                  statementSignedDr: Math.abs(scannedSigned),
+                                  matchConfirmed: true,
+                                  balanceAction: 'add',
                                 },
-                              }));
-                            }}
-                            className="rounded-lg bg-blue-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-800 shrink-0"
-                          >
-                            🔵 Make Green Debit (Dr. +{formatINR(scannedAmountAbs)})
-                          </button>
-                        </div>
-                      )}
-
-                      <p className="text-xs font-bold text-slate-900">
-                        क्या {formatINR(scannedAmountAbs)} Add (+) करना है, Minus (−) करना है, या{' '}
-                        {addOutcome.currentDisplay} को {formatINR(scannedAmountAbs)} से Update / Replace करना है?
-                      </p>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setGroupOverrides((prev) => ({
-                              ...prev,
-                              [g.groupKey]: {
-                                ...prev[g.groupKey],
-                                matchConfirmed: true,
-                                balanceAction: 'add',
-                              },
-                            }))
-                          }
-                          className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
-                            g.balanceAction === 'add'
-                              ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
-                              : 'border-blue-300 bg-white text-slate-900 hover:bg-blue-50'
-                          }`}
-                        >
-                          <div className="flex items-center gap-1.5 text-xs font-bold">
-                            <Plus className="h-3.5 w-3.5" />
-                            DEBIT / Add (+{formatINR(scannedAmountAbs)})
-                          </div>
-                          <div
-                            className={`mt-1 font-mono text-[11px] ${
-                              g.balanceAction === 'add' ? 'text-blue-100' : 'text-slate-500'
+                              }))
+                            }
+                            className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                              g.balanceAction === 'add'
+                                ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
+                                : 'border-blue-300 bg-white text-slate-900 hover:bg-blue-50'
                             }`}
                           >
-                            Result: {addOutcome.resultingDisplay}
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setGroupOverrides((prev) => ({
-                              ...prev,
-                              [g.groupKey]: {
-                                ...prev[g.groupKey],
-                                matchConfirmed: true,
-                                balanceAction: 'minus',
-                              },
-                            }))
-                          }
-                          className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
-                            g.balanceAction === 'minus'
-                              ? 'border-rose-700 bg-rose-700 text-white shadow-xs'
-                              : 'border-rose-300 bg-white text-slate-900 hover:bg-rose-50'
-                          }`}
-                        >
-                          <div className="flex items-center gap-1.5 text-xs font-bold">
-                            <Minus className="h-3.5 w-3.5" />
-                            Minus (−{formatINR(scannedAmountAbs)})
-                          </div>
-                          <div
-                            className={`mt-1 font-mono text-[11px] ${
-                              g.balanceAction === 'minus' ? 'text-rose-100' : 'text-slate-500'
-                            }`}
-                          >
-                            Result: {minusOutcome.resultingDisplay}
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setGroupOverrides((prev) => ({
-                              ...prev,
-                              [g.groupKey]: {
-                                ...prev[g.groupKey],
-                                matchConfirmed: true,
-                                balanceAction: 'replace',
-                              },
-                            }))
-                          }
-                          className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
-                            g.balanceAction === 'replace'
-                              ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
-                              : 'border-blue-300 bg-white text-slate-900 hover:bg-blue-50'
-                          }`}
-                        >
-                          <div className="flex items-center gap-1.5 text-xs font-bold">
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            Update / Replace to {formatINR(scannedAmountAbs)}
-                          </div>
-                          <div
-                            className={`mt-1 font-mono text-[11px] ${
-                              g.balanceAction === 'replace' ? 'text-blue-100' : 'text-slate-500'
-                            }`}
-                          >
-                            Diff: {formatINR(replaceOutcome.diffDisplayAmount)} →{' '}
-                            {replaceOutcome.resultingDisplay}
-                          </div>
-                        </button>
-                      </div>
-
-                      {g.matchConfirmed && g.balanceAction && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-blue-200 pt-2.5">
-                          <span className="text-[11px] font-semibold text-slate-700">
-                            Bucket Verified:{' '}
-                            <strong
-                              className={
-                                g.bucket === 'bucket1'
-                                  ? 'text-blue-700'
-                                  : g.bucket === 'bucket3'
-                                  ? 'text-emerald-700'
-                                  : 'text-rose-700'
-                              }
+                            <div className="flex items-center gap-1.5 text-xs font-bold">
+                              <Plus className="h-3.5 w-3.5" />
+                              DEBIT / Add (+{formatINR(isMultiAccountSelected ? multiAssignedSum : scannedAmountAbs)})
+                            </div>
+                            <div
+                              className={`mt-1 font-mono text-[11px] ${
+                                g.balanceAction === 'add' ? 'text-blue-100' : 'text-slate-500'
+                              }`}
                             >
-                              {g.bucket === 'bucket1'
-                                ? '🔵 Apne Assets'
-                                : g.bucket === 'bucket3'
-                                ? '🟢 Loan / Dena'
-                                : '🔴 Udhari'}
-                            </strong>{' '}
-                            · New Balance:{' '}
-                            <strong className="font-mono text-slate-900">
-                              {g.balanceAction === 'add'
-                                ? addOutcome.resultingDisplay
-                                : g.balanceAction === 'minus'
-                                ? minusOutcome.resultingDisplay
-                                : replaceOutcome.resultingDisplay}
-                            </strong>
-                          </span>
+                              {isMultiAccountSelected
+                                ? `Apply per-account (+) to ${selectedAccountsForGroup.length} accounts`
+                                : `Result: ${addOutcome.resultingDisplay}`}
+                            </div>
+                          </button>
+
                           <button
                             type="button"
-                            disabled={importing}
-                            onClick={() => handleApplySingleGroupToSupabase(g)}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                            onClick={() =>
+                              setGroupOverrides((prev) => ({
+                                ...prev,
+                                [g.groupKey]: {
+                                  ...prev[g.groupKey],
+                                  matchConfirmed: true,
+                                  balanceAction: 'minus',
+                                },
+                              }))
+                            }
+                            className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                              g.balanceAction === 'minus'
+                                ? 'border-rose-700 bg-rose-700 text-white shadow-xs'
+                                : 'border-rose-300 bg-white text-slate-900 hover:bg-rose-50'
+                            }`}
                           >
-                            {applyingGroupKey === g.groupKey ? (
-                              <>
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                Applying...
-                              </>
-                            ) : (
-                              <>
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                ✓ Verify &amp; Apply Balance Now
-                              </>
-                            )}
+                            <div className="flex items-center gap-1.5 text-xs font-bold">
+                              <Minus className="h-3.5 w-3.5" />
+                              Minus (−{formatINR(isMultiAccountSelected ? multiAssignedSum : scannedAmountAbs)})
+                            </div>
+                            <div
+                              className={`mt-1 font-mono text-[11px] ${
+                                g.balanceAction === 'minus' ? 'text-rose-100' : 'text-slate-500'
+                              }`}
+                            >
+                              {isMultiAccountSelected
+                                ? `Apply per-account (−) to ${selectedAccountsForGroup.length} accounts`
+                                : `Result: ${minusOutcome.resultingDisplay}`}
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGroupOverrides((prev) => ({
+                                ...prev,
+                                [g.groupKey]: {
+                                  ...prev[g.groupKey],
+                                  matchConfirmed: true,
+                                  balanceAction: 'replace',
+                                },
+                              }))
+                            }
+                            className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                              g.balanceAction === 'replace'
+                                ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
+                                : 'border-blue-300 bg-white text-slate-900 hover:bg-blue-50'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 text-xs font-bold">
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              {isMultiAccountSelected
+                                ? `Update / Replace (${selectedAccountsForGroup.length} Accounts)`
+                                : `Update / Replace to ${formatINR(scannedAmountAbs)}`}
+                            </div>
+                            <div
+                              className={`mt-1 font-mono text-[11px] ${
+                                g.balanceAction === 'replace' ? 'text-blue-100' : 'text-slate-500'
+                              }`}
+                            >
+                              {isMultiAccountSelected
+                                ? `Set each selected account to its assigned ₹`
+                                : `Diff: ${formatINR(replaceOutcome.diffDisplayAmount)} → ${replaceOutcome.resultingDisplay}`}
+                            </div>
                           </button>
                         </div>
-                      )}
-                    </div>
-                  )}
+
+                        {isMultiAccountSelected && multiAccountStep2Previews.length > 0 && (
+                          <div className="rounded-lg border border-blue-200 bg-white p-2.5 space-y-1">
+                            <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                              Selected Accounts Balance Preview ({g.balanceAction ? g.balanceAction.toUpperCase() : 'ADD PREVIEW'}):
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                              {multiAccountStep2Previews.map((p) => (
+                                <div
+                                  key={p.acc.id}
+                                  className="flex items-center justify-between gap-2 rounded border border-slate-100 bg-slate-50 px-2 py-1"
+                                >
+                                  <span className="font-bold text-slate-900 truncate">
+                                    {p.acc.name} ({formatINR(p.accAbs)})
+                                  </span>
+                                  <span className="font-mono text-slate-600 shrink-0">
+                                    {p.curDisplay} → <strong className="text-blue-800">{p.resultDisplay}</strong>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {g.matchConfirmed && g.balanceAction && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-blue-200 pt-2.5">
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              Bucket Verified:{' '}
+                              <strong
+                                className={
+                                  g.bucket === 'bucket1'
+                                    ? 'text-blue-700'
+                                    : g.bucket === 'bucket3'
+                                    ? 'text-emerald-700'
+                                    : 'text-rose-700'
+                                }
+                              >
+                                {g.bucket === 'bucket1'
+                                  ? '🔵 Apne Assets'
+                                  : g.bucket === 'bucket3'
+                                  ? '🟢 Loan / Dena'
+                                  : '🔴 Udhari'}
+                              </strong>{' '}
+                              ·{' '}
+                              {isMultiAccountSelected ? (
+                                <>
+                                  Accounts:{' '}
+                                  <strong className="text-slate-900">
+                                    {selectedAccountsForGroup.length} selected ({formatINR(multiAssignedSum)})
+                                  </strong>
+                                </>
+                              ) : (
+                                <>
+                                  New Balance:{' '}
+                                  <strong className="font-mono text-slate-900">
+                                    {g.balanceAction === 'add'
+                                      ? addOutcome.resultingDisplay
+                                      : g.balanceAction === 'minus'
+                                      ? minusOutcome.resultingDisplay
+                                      : replaceOutcome.resultingDisplay}
+                                  </strong>
+                                </>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={importing}
+                              onClick={() => handleApplySingleGroupToSupabase(g)}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                            >
+                              {applyingGroupKey === g.groupKey ? (
+                                <>
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  Applying...
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  ✓ Verify &amp; Apply Balance Now
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {!matchedAcc && g.matchConfirmed && g.selectedAccountIds.length === 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5">
