@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type {
   BalanceChangeRecord,
+  CustomerRegisterDraftMeta,
   EntryMode,
   ItrClass,
   KycPrefillEntryPayload,
@@ -49,6 +50,7 @@ import {
 import { deriveAadhaarLast4, formatAadhaarDisplay, searchKycCustomers } from '../lib/kycVault';
 import { sortAccountsForScannerReceive } from '../lib/scanners';
 import { findMatchingRecentTransactions } from '../lib/txDedup';
+import { parseQuickCustomerText } from '../lib/customerRegisterVault';
 
 export type KioskPresetId =
   | 'aeps_sbi'
@@ -91,6 +93,7 @@ interface QuickEntryPanelProps {
     note: string;
     source: string;
     kycCustomer?: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string };
+    customerRegisterMeta?: CustomerRegisterDraftMeta;
   }) => Promise<{ kycRecord?: WalkInCustomer; changes?: BalanceChangeRecord[] } | WalkInCustomer | void>;
 }
 
@@ -190,9 +193,14 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [upiQuickIncludeVyaparComm, setUpiQuickIncludeVyaparComm] = useState(true);
   const [upiQuickItr, setUpiQuickItr] = useState<ItrClass>('party_other');
   const [upiQuickNote, setUpiQuickNote] = useState('');
+  const [upiQuickCustName, setUpiQuickCustName] = useState('');
+  const [upiQuickCustPhone, setUpiQuickCustPhone] = useState('');
+  const [upiQuickCustIdRef, setUpiQuickCustIdRef] = useState('');
+  const [upiQuickCustPhoto, setUpiQuickCustPhoto] = useState('');
 
   const receiptInputRef = useRef<HTMLInputElement>(null);
   const kycPhotoRef = useRef<HTMLInputElement>(null);
+  const upiQuickPhotoRef = useRef<HTMLInputElement>(null);
   const submitLockRef = useRef(false);
 
   const sortedScannerReceiveAccounts = useMemo(
@@ -546,6 +554,22 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         transfer: 'Account Transfer',
       };
 
+      const hasRegisterMeta = Boolean(
+        custName.trim() ||
+          custPhone.trim() ||
+          custPhoto ||
+          customerQuickInfo.trim() ||
+          custAadhaar4.trim() ||
+          cleanFullAadhaar ||
+          custJanAadhaar.trim() ||
+          custPan.trim() ||
+          loadedKycId
+      );
+
+      const quickParsed = parseQuickCustomerText(customerQuickInfo);
+      const regName = custName.trim() || quickParsed.name || undefined;
+      const regPhone = custPhone.trim() || quickParsed.phone || undefined;
+
       const postResult = await onPostEntry({
         mode: resolvedMode,
         amount: finalAmt,
@@ -563,6 +587,25 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         note: combinedNote,
         source: sourceMap[resolvedMode],
         kycCustomer: hasKyc ? buildKycPayload(finalAmt, combinedNote, cleanFullAadhaar) : undefined,
+        customerRegisterMeta:
+          hasRegisterMeta && (resolvedMode === 'aeps' || resolvedMode === 'dmt')
+            ? {
+                customerName: regName,
+                customerPhone: regPhone,
+                idOrRef:
+                  custJanAadhaar.trim() ||
+                  (cleanFullAadhaar
+                    ? `UID XXXX-${cleanFullAadhaar.slice(-4)}`
+                    : custAadhaar4.trim()
+                    ? `UID XXXX-${custAadhaar4.trim()}`
+                    : custPan.trim()
+                    ? `PAN:${custPan.trim().toUpperCase()}`
+                    : undefined),
+                customerPhotoDataUrl: custPhoto || undefined,
+                serviceType: resolvedMode === 'aeps' ? 'AEPS' : 'DMT',
+                kycCustomerId: loadedKycId,
+              }
+            : undefined,
       });
 
       if (resolvedMode === 'debit') {
@@ -1415,6 +1458,73 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             );
           })()}
 
+          {/* Optional Customer Register Details for UPI / Scanner Transactions */}
+          <div className="rounded-lg border border-slate-200 bg-white/90 p-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-slate-700">
+                📒 Customer Register Details (Optional — Logs Walk-In Customer Only)
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={upiQuickPhotoRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    try {
+                      const compressed = await compressImageTo150KB(file);
+                      setUpiQuickCustPhoto(compressed);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => upiQuickPhotoRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <Camera className="h-3 w-3" />
+                  {upiQuickCustPhoto ? 'Change Photo' : '📷 Photo'}
+                </button>
+                {upiQuickCustPhoto && (
+                  <img
+                    src={upiQuickCustPhoto}
+                    alt="Customer"
+                    className="h-7 w-7 rounded border border-slate-300 object-cover"
+                  />
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <input
+                type="text"
+                value={upiQuickCustName}
+                onChange={(e) => setUpiQuickCustName(e.target.value)}
+                placeholder="Customer Name (for Register)"
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+              />
+              <input
+                type="tel"
+                value={upiQuickCustPhone}
+                onChange={(e) => setUpiQuickCustPhone(e.target.value)}
+                placeholder="Customer Mobile No."
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
+              />
+              <input
+                type="text"
+                value={upiQuickCustIdRef}
+                onChange={(e) => setUpiQuickCustIdRef(e.target.value)}
+                placeholder="ID / Aadhaar / UTR Ref"
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
+              />
+            </div>
+          </div>
+
           <div className="flex justify-end">
             <button
               type="button"
@@ -1424,6 +1534,22 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   setFeedback({ type: 'err', msg: 'Please enter a valid positive amount (₹).' });
                   return;
                 }
+                const hasRegCust = Boolean(
+                  upiQuickCustName.trim() ||
+                    upiQuickCustPhone.trim() ||
+                    upiQuickCustIdRef.trim() ||
+                    upiQuickCustPhoto
+                );
+                const regMeta = hasRegCust
+                  ? {
+                      customerName: upiQuickCustName.trim() || undefined,
+                      customerPhone: upiQuickCustPhone.trim() || undefined,
+                      idOrRef: upiQuickCustIdRef.trim() || undefined,
+                      customerPhotoDataUrl: upiQuickCustPhoto || undefined,
+                      serviceType: 'UPI' as const,
+                    }
+                  : undefined;
+
                 if (upiQuickMode === 'scanner_credit') {
                   const targetAccId = effectiveScannerCreditDest;
                   const gallaId =
@@ -1444,6 +1570,21 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                       upiQuickNote.trim() ||
                       `QR Payment received → ${destName}${gallaId ? ` (Cash Galla Deducted −₹${amt})` : ''}`,
                     timestamp: new Date().toISOString(),
+                    customerRegisterMeta: regMeta,
+                    kycCustomer: hasRegCust
+                      ? {
+                          name: upiQuickCustName.trim() || `Customer (${upiQuickCustPhone.trim() || upiQuickCustIdRef.trim()})`,
+                          phone: upiQuickCustPhone.trim(),
+                          aadhaarLast4: '',
+                          pan: '',
+                          serviceType: 'UPI Scanner Receipt',
+                          amount: amt,
+                          photoDataUrl: upiQuickCustPhoto || '',
+                          note: upiQuickNote.trim(),
+                          staff,
+                          accountId: targetAccId,
+                        }
+                      : undefined,
                   });
                 } else {
                   const quickFee = Math.max(0, Number(upiQuickFee || 0));
@@ -1466,11 +1607,30 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     vyaparAccountId: vyaparAcc?.id,
                     note: upiQuickNote.trim() || (cashTarget ? 'Money Transfer / UPI Out' : 'Outgoing UPI Transfer'),
                     timestamp: new Date().toISOString(),
+                    customerRegisterMeta: regMeta,
+                    kycCustomer: hasRegCust
+                      ? {
+                          name: upiQuickCustName.trim() || `Customer (${upiQuickCustPhone.trim() || upiQuickCustIdRef.trim()})`,
+                          phone: upiQuickCustPhone.trim(),
+                          aadhaarLast4: '',
+                          pan: '',
+                          serviceType: 'UPI Transfer',
+                          amount: amt,
+                          photoDataUrl: upiQuickCustPhoto || '',
+                          note: upiQuickNote.trim(),
+                          staff,
+                          accountId: effectiveUpiDebitFrom,
+                        }
+                      : undefined,
                   });
                 }
                 setUpiQuickAmt('');
                 setUpiQuickFee('');
                 setUpiQuickNote('');
+                setUpiQuickCustName('');
+                setUpiQuickCustPhone('');
+                setUpiQuickCustIdRef('');
+                setUpiQuickCustPhoto('');
                 setUpiQuickManualExternal(false);
                 setUpiQuickIncludeCashComm(true);
                 setUpiQuickIncludeVyaparComm(true);
@@ -1602,7 +1762,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <label className="block text-xs font-medium text-slate-600">
-                    Customer Name / Mobile (Optional)
+                    Customer Name / Mobile (Register)
                   </label>
                   <button
                     type="button"
@@ -1616,9 +1776,33 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   type="text"
                   value={customerQuickInfo}
                   onChange={(e) => setCustomerQuickInfo(e.target.value)}
-                  placeholder="Walk-in Portal Service / Name / Mobile"
+                  placeholder="Name / Mobile (auto-logs to Register)"
                   className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900"
                 />
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={custJanAadhaar}
+                    onChange={(e) => setCustJanAadhaar(e.target.value)}
+                    placeholder="ID / Aadhaar last 4 / UTR"
+                    className="h-8 flex-1 rounded-lg border border-slate-300 px-2.5 font-mono text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => kycPhotoRef.current?.click()}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {custPhoto ? 'Photo ✓' : 'Photo'}
+                  </button>
+                  {custPhoto && (
+                    <img
+                      src={custPhoto}
+                      alt="Customer"
+                      className="h-8 w-8 rounded border border-slate-300 object-cover shrink-0"
+                    />
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -1733,7 +1917,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <label className="block text-xs font-medium text-slate-600">
-                    Customer Name / Mobile (Optional)
+                    Customer Name / Mobile (Register)
                   </label>
                   <button
                     type="button"
@@ -1747,9 +1931,33 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   type="text"
                   value={customerQuickInfo}
                   onChange={(e) => setCustomerQuickInfo(e.target.value)}
-                  placeholder="Walk-in Portal Service / Name / Mobile"
+                  placeholder="Name / Mobile (auto-logs to Register)"
                   className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900"
                 />
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={custJanAadhaar}
+                    onChange={(e) => setCustJanAadhaar(e.target.value)}
+                    placeholder="ID / Aadhaar / UTR Ref"
+                    className="h-8 flex-1 rounded-lg border border-slate-300 px-2.5 font-mono text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => kycPhotoRef.current?.click()}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {custPhoto ? 'Photo ✓' : 'Photo'}
+                  </button>
+                  {custPhoto && (
+                    <img
+                      src={custPhoto}
+                      alt="Customer"
+                      className="h-8 w-8 rounded border border-slate-300 object-cover shrink-0"
+                    />
+                  )}
+                </div>
               </div>
             </div>
           </div>

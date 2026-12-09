@@ -171,6 +171,38 @@ export interface ShopQrScanner {
   createdAt: string;
 }
 
+export type CustomerRegisterServiceType = 'AEPS' | 'UPI' | 'DMT';
+
+export type CustomerRegisterPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
+
+export interface CustomerRegisterDraftMeta {
+  customerName?: string;
+  customerPhone?: string;
+  idOrRef?: string;
+  customerPhotoDataUrl?: string;
+  serviceType?: CustomerRegisterServiceType;
+  kycCustomerId?: string;
+}
+
+export interface CustomerRegisterEntry {
+  id: string;
+  createdAt: string;
+  updatedAt?: string;
+  serviceType: CustomerRegisterServiceType;
+  customerName: string;
+  customerPhone: string;
+  customerPhotoDataUrl: string;
+  idOrRef: string;
+  amount: number;
+  commission: number;
+  portalOrMode: string;
+  note?: string;
+  staff: StaffMember;
+  txId?: number;
+  kycCustomerId?: string;
+  supabaseId?: number;
+}
+
 export interface PendingScannerConfirm {
   id: string;
   flow: 'scanner_credit' | 'upi_debit';
@@ -193,6 +225,7 @@ export interface PendingScannerConfirm {
   sourceApp?: string;
   rawText?: string;
   kycCustomer?: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string };
+  customerRegisterMeta?: CustomerRegisterDraftMeta;
 }
 
 export interface BalanceChangeRecord {

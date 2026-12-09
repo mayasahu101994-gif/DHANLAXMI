@@ -806,6 +806,71 @@ export function formatSignedDr(signedDr: number): string {
   return `₹${abs.toLocaleString('en-IN')} ${side}`;
 }
 
+export function hasVerifiedZeroClosingChain(rows: ParsedScannerRow[]): boolean {
+  if (rows.length < 2) return false;
+  const last = rows[rows.length - 1];
+  const prev = rows[rows.length - 2];
+  return (
+    last.balance !== null &&
+    Math.abs(Number(last.balance)) < 0.01 &&
+    last.mathValid === true &&
+    prev.balance !== null &&
+    Math.abs(Number(prev.balance)) > 0.01
+  );
+}
+
+export function resolveEffectiveStatementSignedDr(params: {
+  ovStatementSignedDr?: number | null;
+  alignedLastClosing?: number | null;
+  alignedPartyClosing?: number | null;
+  latestRowBal?: number | null;
+  calculatedSignedDr: number;
+  totalDebit: number;
+  totalCredit: number;
+  rows: ParsedScannerRow[];
+}): number | null {
+  const {
+    ovStatementSignedDr,
+    alignedLastClosing,
+    alignedPartyClosing,
+    latestRowBal,
+    calculatedSignedDr,
+    totalDebit,
+    totalCredit,
+    rows,
+  } = params;
+
+  const hasCalc = Math.abs(calculatedSignedDr) >= 0.5;
+  const verifiedZero = hasVerifiedZeroClosingChain(rows);
+  const singleSided = totalDebit <= 0 || totalCredit <= 0;
+
+  if (ovStatementSignedDr !== undefined) {
+    if (
+      ovStatementSignedDr === 0 &&
+      hasCalc &&
+      (singleSided || !verifiedZero)
+    ) {
+      return null;
+    }
+    return ovStatementSignedDr;
+  }
+
+  const pickNonBogus = (candidate: number | null | undefined): number | null => {
+    if (candidate === null || candidate === undefined) return null;
+    if (Math.abs(candidate) < 0.01 && hasCalc && (singleSided || !verifiedZero)) {
+      return null;
+    }
+    return candidate;
+  };
+
+  return (
+    pickNonBogus(alignedLastClosing) ??
+    pickNonBogus(alignedPartyClosing) ??
+    pickNonBogus(latestRowBal) ??
+    null
+  );
+}
+
 export function computeBalanceActionOutcome(params: {
   account: ShopAccount;
   scannedAmountAbs: number;
@@ -1672,10 +1737,15 @@ export function buildScannerAccountGroups(params: {
       bucket
     );
 
-    const statementSignedDr =
-      ov.statementSignedDr !== undefined
-        ? ov.statementSignedDr
-        : alignedLastClosing ?? latestRowBal;
+    const statementSignedDr = resolveEffectiveStatementSignedDr({
+      ovStatementSignedDr: ov.statementSignedDr,
+      alignedLastClosing,
+      latestRowBal,
+      calculatedSignedDr,
+      totalDebit,
+      totalCredit,
+      rows: chronoRows,
+    });
 
     const candidates = findAccountMatchCandidates(
       matchedAcc?.name || pageAccountHints[0] || '',
@@ -1846,6 +1916,20 @@ export function buildScannerAccountGroups(params: {
           perspective === 'bank_statement'
             ? chronoRows[0].credit - chronoRows[0].debit
             : chronoRows[0].debit - chronoRows[0].credit;
+        if (Math.abs(firstBal) < 0.01 && Math.abs(firstDelta) > 0.5) {
+          // Only treat a 0 balance on row 0 as genuine if there's a verified running-balance chain continuing from 0
+          if (chronoRows.length < 2 || chronoRows[1].balance === null) {
+            return 0;
+          }
+          const secondBal = toSignedDr(chronoRows[1].balance, chronoRows[1].balanceSide, 'Dr', perspective);
+          const secondDelta =
+            perspective === 'bank_statement'
+              ? chronoRows[1].credit - chronoRows[1].debit
+              : chronoRows[1].debit - chronoRows[1].credit;
+          if (Math.abs(secondBal) < 0.01 || Math.abs(secondBal - secondDelta) > 2) {
+            return 0;
+          }
+        }
         return firstBal - firstDelta;
       }
       return 0;
@@ -1884,7 +1968,15 @@ export function buildScannerAccountGroups(params: {
     );
 
     const statementSignedDr = (() => {
-      if (ov.statementSignedDr !== undefined) return ov.statementSignedDr;
+      if (ov.statementSignedDr !== undefined) {
+        return resolveEffectiveStatementSignedDr({
+          ovStatementSignedDr: ov.statementSignedDr,
+          calculatedSignedDr,
+          totalDebit,
+          totalCredit,
+          rows: chronoRows,
+        });
+      }
       if (isConsolidatedMultiParty) {
         const summaryValues = Object.values(partySummaryMap || {});
         if (
@@ -1892,11 +1984,26 @@ export function buildScannerAccountGroups(params: {
           rowParties.size <= summaryValues.length &&
           summaryValues.every((s) => s.closingSignedDr !== null)
         ) {
-          return summaryValues.reduce((acc, s) => acc + Number(s.closingSignedDr || 0), 0);
+          const sumVal = summaryValues.reduce((acc, s) => acc + Number(s.closingSignedDr || 0), 0);
+          return resolveEffectiveStatementSignedDr({
+            alignedLastClosing: sumVal,
+            calculatedSignedDr,
+            totalDebit,
+            totalCredit,
+            rows: chronoRows,
+          });
         }
         return null;
       }
-      return alignedLastClosing ?? alignedPartyClosing ?? latestRowBal;
+      return resolveEffectiveStatementSignedDr({
+        alignedLastClosing,
+        alignedPartyClosing,
+        latestRowBal,
+        calculatedSignedDr,
+        totalDebit,
+        totalCredit,
+        rows: chronoRows,
+      });
     })();
 
     const ruleMatch = matchesLearnedGreenDebitRule(
@@ -2045,6 +2152,19 @@ export function buildScannerAccountGroups(params: {
           perspective === 'bank_statement'
             ? chronoRows[0].credit - chronoRows[0].debit
             : chronoRows[0].debit - chronoRows[0].credit;
+        if (Math.abs(firstBal) < 0.01 && Math.abs(firstDelta) > 0.5) {
+          if (chronoRows.length < 2 || chronoRows[1].balance === null) {
+            return 0;
+          }
+          const secondBal = toSignedDr(chronoRows[1].balance, chronoRows[1].balanceSide, 'Dr', perspective);
+          const secondDelta =
+            perspective === 'bank_statement'
+              ? chronoRows[1].credit - chronoRows[1].debit
+              : chronoRows[1].debit - chronoRows[1].credit;
+          if (Math.abs(secondBal) < 0.01 || Math.abs(secondBal - secondDelta) > 2) {
+            return 0;
+          }
+        }
         if (Math.abs(firstBal - firstDelta) > 1 && chronoRows.length > 1) {
           return firstBal - firstDelta;
         }
@@ -2074,10 +2194,15 @@ export function buildScannerAccountGroups(params: {
       bucket
     );
 
-    const statementSignedDr =
-      ov.statementSignedDr !== undefined
-        ? ov.statementSignedDr
-        : alignedPartyClosing ?? latestRowBal;
+    const statementSignedDr = resolveEffectiveStatementSignedDr({
+      ovStatementSignedDr: ov.statementSignedDr,
+      alignedPartyClosing,
+      latestRowBal,
+      calculatedSignedDr,
+      totalDebit,
+      totalCredit,
+      rows: chronoRows,
+    });
 
     const ruleMatch = matchesLearnedGreenDebitRule(
       {

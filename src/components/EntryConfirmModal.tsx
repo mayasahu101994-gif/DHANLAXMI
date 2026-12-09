@@ -9,6 +9,7 @@ import {
   Loader2,
   Clock,
   Sparkles,
+  Camera,
 } from 'lucide-react';
 import type { ItrClass, PendingScannerConfirm, ShopAccount, ShopQrScanner, StaffMember } from '../types/hisab';
 import {
@@ -23,6 +24,7 @@ import {
 } from '../lib/accounting';
 import { matchesLearnedGreenDebitRule } from '../lib/greenDebitRules';
 import { sortAccountsForScannerReceive } from '../lib/scanners';
+import { compressImageTo150KB } from '../lib/exportUtils';
 
 interface EntryConfirmModalProps {
   pending: PendingScannerConfirm | null;
@@ -58,6 +60,9 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   const [note, setNote] = useState('');
   const [kycName, setKycName] = useState('');
   const [kycPhone, setKycPhone] = useState('');
+  const [custIdRef, setCustIdRef] = useState('');
+  const [custPhoto, setCustPhoto] = useState('');
+  const custPhotoInputRef = useRef<HTMLInputElement>(null);
   const submitLockRef = useRef(false);
 
   const sortedAccounts = useMemo(() => sortAccountsForScannerReceive(accounts), [accounts]);
@@ -95,8 +100,10 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
     setIncludeCommInCashGalla(pending.includeCommissionInCashGalla ?? true);
     setIncludeCommInVyapar(pending.includeCommissionInVyapar ?? true);
     setNote(pending.note || '');
-    setKycName(pending.kycCustomer?.name || '');
-    setKycPhone(pending.kycCustomer?.phone || '');
+    setKycName(pending.customerRegisterMeta?.customerName || pending.kycCustomer?.name || '');
+    setKycPhone(pending.customerRegisterMeta?.customerPhone || pending.kycCustomer?.phone || '');
+    setCustIdRef(pending.customerRegisterMeta?.idOrRef || '');
+    setCustPhoto(pending.customerRegisterMeta?.customerPhotoDataUrl || pending.kycCustomer?.photoDataUrl || '');
   }, [pending]);
 
   const linkedAcc = accounts.find((a) => a.id === linkedAccountId);
@@ -153,7 +160,9 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
           : isMoneyTransfer
           ? 'money_transfer'
           : undefined;
-      const hasInlineKyc = Boolean(kycName.trim() || kycPhone.trim());
+      const hasInlineKyc = Boolean(
+        kycName.trim() || kycPhone.trim() || custIdRef.trim() || custPhoto
+      );
 
       await onConfirm({
         ...pending,
@@ -169,16 +178,26 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
         includeCommissionInVyapar: parsedFee > 0 ? includeCommInVyapar : false,
         vyaparAccountId: vyaparAcc?.id,
         note: note.trim(),
+        customerRegisterMeta: hasInlineKyc
+          ? {
+              ...(pending.customerRegisterMeta || {}),
+              customerName: kycName.trim() || undefined,
+              customerPhone: kycPhone.trim() || undefined,
+              idOrRef: custIdRef.trim() || undefined,
+              customerPhotoDataUrl: custPhoto || undefined,
+              serviceType: pending.customerRegisterMeta?.serviceType || 'UPI',
+            }
+          : pending.customerRegisterMeta,
         kycCustomer: hasInlineKyc
           ? {
               ...(pending.kycCustomer || {}),
-              name: kycName.trim() || 'Walk-In Customer',
+              name: kycName.trim() || `Customer (${kycPhone.trim() || custIdRef.trim()})`,
               phone: kycPhone.trim(),
               aadhaarLast4: pending.kycCustomer?.aadhaarLast4 || '',
               pan: pending.kycCustomer?.pan || '',
               serviceType: isIncoming ? 'Scanner / UPI Receipt' : 'UPI Transfer / Pay',
               amount: parsedAmount,
-              photoDataUrl: pending.kycCustomer?.photoDataUrl || '',
+              photoDataUrl: custPhoto || pending.kycCustomer?.photoDataUrl || '',
               note: note.trim(),
               staff,
               accountId: linkedAccountId,
@@ -491,6 +510,28 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                 </span>
               </div>
 
+              {(kycName.trim() || kycPhone.trim() || custIdRef.trim() || custPhoto) && (
+                <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-indigo-50/40">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {custPhoto && (
+                      <img
+                        src={custPhoto}
+                        alt="Customer"
+                        className="h-9 w-9 rounded-lg border border-slate-200 object-cover shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-indigo-900">
+                        📒 Customer Register Entry
+                      </div>
+                      <div className="text-xs font-semibold text-slate-800 truncate">
+                        {[kycName.trim(), kycPhone.trim(), custIdRef.trim()].filter(Boolean).join(' · ')}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="px-4 py-2.5 space-y-1">
                 <span className="font-medium text-slate-500 block">Note / Narration / UTR</span>
                 <p className="font-mono text-xs text-slate-800 bg-slate-50 rounded-lg p-2 border border-slate-200 break-words">
@@ -704,16 +745,57 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                   type="text"
                   value={kycName}
                   onChange={(e) => setKycName(e.target.value)}
-                  placeholder="Optional Customer Name (No Double Entry)"
+                  placeholder="Optional Customer Name (Register)"
                   className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs"
                 />
                 <input
                   type="tel"
                   value={kycPhone}
                   onChange={(e) => setKycPhone(e.target.value)}
-                  placeholder="Optional Customer Mobile (KYC Link)"
+                  placeholder="Optional Customer Mobile"
                   className="h-9 rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs"
                 />
+                <input
+                  type="text"
+                  value={custIdRef}
+                  onChange={(e) => setCustIdRef(e.target.value)}
+                  placeholder="Optional ID / Aadhaar / UTR Ref"
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs"
+                />
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={custPhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        setCustPhoto(await compressImageTo150KB(file));
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => custPhotoInputRef.current?.click()}
+                    className="inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {custPhoto ? 'Change Customer Photo' : 'Customer Photo'}
+                  </button>
+                  {custPhoto && (
+                    <img
+                      src={custPhoto}
+                      alt="Customer"
+                      className="h-9 w-9 rounded border border-slate-300 object-cover shrink-0"
+                    />
+                  )}
+                </div>
               </div>
 
               <div>

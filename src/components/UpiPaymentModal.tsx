@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, Camera, X } from 'lucide-react';
 import type { ItrClass, PendingScannerConfirm, ShopAccount } from '../types/hisab';
 import {
   findVyaparAccount,
@@ -8,6 +8,7 @@ import {
   getDisplayBalance,
   getSpecialKhataKind,
 } from '../lib/accounting';
+import { compressImageTo150KB } from '../lib/exportUtils';
 
 interface UpiPaymentModalProps {
   open: boolean;
@@ -51,7 +52,13 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
   const [manualExternal, setManualExternal] = useState(false);
   const [itrClass, setItrClass] = useState<ItrClass>('party_other');
   const [note, setNote] = useState('');
+  const [custOpen, setCustOpen] = useState(false);
+  const [custName, setCustName] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [custIdRef, setCustIdRef] = useState('');
+  const [custPhoto, setCustPhoto] = useState('');
   const [errMsg, setErrMsg] = useState('');
+  const custPhotoRef = useRef<HTMLInputElement>(null);
 
   const effectiveFrom = fromAccId || defaultFromId;
 
@@ -75,6 +82,7 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
     }
     setErrMsg('');
     const isCashTarget = Boolean(cashGallaAcc && toKhataId === cashGallaAcc.id);
+    const hasCust = Boolean(custName.trim() || custPhone.trim() || custIdRef.trim() || custPhoto);
     onClose();
     onTriggerConfirm({
       id: `upi_pay_${Date.now()}`,
@@ -91,10 +99,38 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
       vyaparAccountId: vyaparAcc?.id,
       note: note.trim() || 'UPI Payment Outgoing',
       timestamp: new Date().toISOString(),
+      customerRegisterMeta: hasCust
+        ? {
+            customerName: custName.trim() || undefined,
+            customerPhone: custPhone.trim() || undefined,
+            idOrRef: custIdRef.trim() || undefined,
+            customerPhotoDataUrl: custPhoto || undefined,
+            serviceType: 'UPI',
+          }
+        : undefined,
+      kycCustomer: hasCust
+        ? {
+            name: custName.trim() || `Customer (${custPhone.trim() || custIdRef.trim()})`,
+            phone: custPhone.trim(),
+            aadhaarLast4: '',
+            pan: '',
+            serviceType: 'UPI Payment',
+            amount: amt,
+            photoDataUrl: custPhoto || '',
+            note: note.trim(),
+            staff: 'Suraj',
+            accountId: effectiveFrom,
+          }
+        : undefined,
     });
     setAmount('');
     setCommission('');
     setNote('');
+    setCustOpen(false);
+    setCustName('');
+    setCustPhone('');
+    setCustIdRef('');
+    setCustPhoto('');
     setManualExternal(false);
     setIncludeCommInCashGalla(true);
     setIncludeCommInVyapar(true);
@@ -270,6 +306,81 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
               placeholder="Receiver name, bill purpose, or UPI Ref..."
               className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900"
             />
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2">
+            <button
+              type="button"
+              onClick={() => setCustOpen((v) => !v)}
+              className="flex w-full items-center justify-between text-[11px] font-bold text-slate-700"
+            >
+              <span>
+                📒 {custName || custPhone || custPhoto ? `Customer: ${custName || custPhone || 'Photo ✓'}` : '+ Add Customer Details for Register (Optional)'}
+              </span>
+              <span className="text-blue-700">{custOpen ? 'Hide' : 'Expand'}</span>
+            </button>
+
+            {custOpen && (
+              <div className="space-y-2 pt-1">
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={custName}
+                    onChange={(e) => setCustName(e.target.value)}
+                    placeholder="Customer Name"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                  />
+                  <input
+                    type="tel"
+                    value={custPhone}
+                    onChange={(e) => setCustPhone(e.target.value)}
+                    placeholder="Mobile Number"
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={custIdRef}
+                    onChange={(e) => setCustIdRef(e.target.value)}
+                    placeholder="ID / Aadhaar / UTR Ref"
+                    className="h-9 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
+                  />
+                  <input
+                    ref={custPhotoRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      try {
+                        setCustPhoto(await compressImageTo150KB(file));
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => custPhotoRef.current?.click()}
+                    className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {custPhoto ? 'Change' : 'Photo'}
+                  </button>
+                  {custPhoto && (
+                    <img
+                      src={custPhoto}
+                      alt="Customer"
+                      className="h-9 w-9 rounded border border-slate-300 object-cover"
+                    />
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {errMsg && <p className="text-xs font-semibold text-rose-700">{errMsg}</p>}

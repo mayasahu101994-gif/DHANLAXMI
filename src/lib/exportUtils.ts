@@ -2,7 +2,12 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { toPng } from 'html-to-image';
-import type { ShopAccount, ShopTransaction, WalkInCustomer } from '../types/hisab';
+import type {
+  CustomerRegisterEntry,
+  ShopAccount,
+  ShopTransaction,
+  WalkInCustomer,
+} from '../types/hisab';
 import {
   computeBucketTotals,
   formatINR,
@@ -13,6 +18,7 @@ import {
 } from './accounting';
 import { formatAadhaarDisplay } from './kycVault';
 import { hasDevanagari, transliterateDevanagariToLatin } from './khatabookReconcile';
+import { summarizeCustomerRegisterEntries } from './customerRegisterVault';
 
 function pdfSafeText(val: string | undefined): string {
   const s = (val || '').trim();
@@ -626,3 +632,333 @@ export function exportCaItrAuditPdf(accounts: ShopAccount[], summary: CaItrSumma
 
   doc.save(`Dhanlaxmi_CA_ITR_Audit_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
+
+function formatRegisterDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso || '-';
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function detectJsPdfImageFormat(dataUrl: string): 'JPEG' | 'PNG' | 'WEBP' {
+  const lower = dataUrl.slice(0, 40).toLowerCase();
+  if (lower.includes('image/png')) return 'PNG';
+  if (lower.includes('image/webp')) return 'WEBP';
+  return 'JPEG';
+}
+
+export function buildCustomerRegisterExcelRows(entries: CustomerRegisterEntry[]) {
+  const summary = summarizeCustomerRegisterEntries(entries);
+  const rows: Array<Record<string, string | number>> = entries.map((e, idx) => ({
+    'S.No.': idx + 1,
+    Photo: e.customerPhotoDataUrl ? 'Attached' : 'No Photo',
+    'Date & Time': formatRegisterDateTime(e.createdAt),
+    Service: e.serviceType,
+    'Customer Name': e.customerName || '-',
+    'Mobile Number': e.customerPhone || '-',
+    'ID / Ref / UTR': e.idOrRef || '-',
+    'Amount (₹)': Number(e.amount || 0),
+    'Commission (₹)': Number(e.commission || 0),
+    'Portal / Mode': e.portalOrMode || e.serviceType,
+    Staff: e.staff || 'Suraj',
+    Note: e.note || '',
+  }));
+
+  rows.push({
+    'S.No.': 'TOTAL',
+    Photo: `${summary.photoCount} Photos`,
+    'Date & Time': `${summary.count} Txns`,
+    Service: `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount}`,
+    'Customer Name': 'TOTAL SUMMARY',
+    'Mobile Number': '-',
+    'ID / Ref / UTR': '-',
+    'Amount (₹)': summary.totalAmount,
+    'Commission (₹)': summary.totalCommission,
+    'Portal / Mode': '-',
+    Staff: '-',
+    Note: '',
+  });
+
+  return rows;
+}
+
+export function downloadCustomerRegisterExcel(
+  entries: CustomerRegisterEntry[],
+  periodLabel: string,
+  format: 'xlsx' | 'csv' = 'xlsx'
+) {
+  const sheetRows = buildCustomerRegisterExcelRows(entries);
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(sheetRows);
+  XLSX.utils.book_append_sheet(wb, ws, 'Customer Register');
+  const safePeriod = (periodLabel || 'Register').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+  if (format === 'csv') {
+    XLSX.writeFile(wb, `Dhanlaxmi_Customer_Register_${safePeriod}.csv`, { bookType: 'csv' });
+  } else {
+    XLSX.writeFile(wb, `Dhanlaxmi_Customer_Register_${safePeriod}.xlsx`);
+  }
+}
+
+export function buildCustomerRegisterPdf(
+  entries: CustomerRegisterEntry[],
+  periodLabel: string
+): jsPDF {
+  const summary = summarizeCustomerRegisterEntries(entries);
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, 297, 24, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text('DHANLAXMI SMART HISAB AI — CUSTOMER TRANSACTION REGISTER', 12, 10.5);
+  doc.setFontSize(8.5);
+  doc.text(
+    `${pdfSafeText(periodLabel)}  |  Entries: ${summary.count} (AEPS: ${summary.aepsCount}, UPI: ${summary.upiCount}, DMT: ${summary.dmtCount})  |  Total Amount: ${formatINR(summary.totalAmount)}  |  Total Comm: ${formatINR(summary.totalCommission)}  |  Generated: ${new Date().toLocaleString('en-IN')}`,
+    12,
+    18
+  );
+
+  const bodyRows: string[][] = entries.map((e) => [
+    e.customerPhotoDataUrl ? '' : 'No Photo',
+    formatRegisterDateTime(e.createdAt),
+    e.serviceType,
+    pdfSafeText(e.customerName),
+    e.customerPhone || '-',
+    pdfSafeText(e.idOrRef),
+    formatINR(Number(e.amount || 0)),
+    e.commission > 0 ? formatINR(Number(e.commission || 0)) : '-',
+    pdfSafeText(e.portalOrMode),
+  ]);
+
+  bodyRows.push([
+    '',
+    'TOTAL',
+    `${summary.count} Txns`,
+    `AEPS:${summary.aepsCount} · UPI:${summary.upiCount} · DMT:${summary.dmtCount}`,
+    `${summary.photoCount} Photos`,
+    '-',
+    formatINR(summary.totalAmount),
+    formatINR(summary.totalCommission),
+    '-',
+  ]);
+
+  autoTable(doc, {
+    startY: 28,
+    margin: { left: 10, right: 10, top: 28, bottom: 12 },
+    head: [
+      [
+        'Photo',
+        'Date & Time',
+        'Service',
+        'Customer Name',
+        'Mobile',
+        'ID / Ref / UTR',
+        'Amount (₹)',
+        'Comm (₹)',
+        'Portal / Mode',
+      ],
+    ],
+    body: bodyRows,
+    theme: 'grid',
+    headStyles: {
+      fillColor: [30, 64, 175],
+      textColor: [255, 255, 255],
+      fontSize: 8,
+      cellPadding: 2.2,
+    },
+    styles: {
+      fontSize: 8,
+      cellPadding: 2,
+      valign: 'middle',
+      overflow: 'ellipsize',
+    },
+    columnStyles: {
+      0: { cellWidth: 16, halign: 'center' },
+      1: { cellWidth: 34 },
+      2: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
+      3: { cellWidth: 46, fontStyle: 'bold' },
+      4: { cellWidth: 28 },
+      5: { cellWidth: 42 },
+      6: { cellWidth: 29, halign: 'right', fontStyle: 'bold' },
+      7: { cellWidth: 24, halign: 'right' },
+      8: { cellWidth: 42 },
+    },
+    didParseCell: (hookData) => {
+      if (hookData.section === 'body') {
+        if (hookData.row.index < entries.length) {
+          hookData.cell.styles.minCellHeight = 14;
+        } else {
+          hookData.cell.styles.fillColor = [241, 245, 249];
+          hookData.cell.styles.fontStyle = 'bold';
+          hookData.cell.styles.textColor = [15, 23, 42];
+        }
+      }
+    },
+    didDrawCell: (hookData) => {
+      if (
+        hookData.section === 'body' &&
+        hookData.column.index === 0 &&
+        hookData.row.index < entries.length
+      ) {
+        const item = entries[hookData.row.index];
+        if (item?.customerPhotoDataUrl && item.customerPhotoDataUrl.startsWith('data:image')) {
+          try {
+            const boxSize = Math.min(hookData.cell.width - 3, hookData.cell.height - 2, 11.5);
+            const x = hookData.cell.x + (hookData.cell.width - boxSize) / 2;
+            const y = hookData.cell.y + (hookData.cell.height - boxSize) / 2;
+            doc.addImage(
+              item.customerPhotoDataUrl,
+              detectJsPdfImageFormat(item.customerPhotoDataUrl),
+              x,
+              y,
+              boxSize,
+              boxSize
+            );
+          } catch {
+            // ignore corrupt image
+          }
+        }
+      }
+    },
+  });
+
+  return doc;
+}
+
+export function downloadCustomerRegisterPdf(
+  entries: CustomerRegisterEntry[],
+  periodLabel: string
+) {
+  const doc = buildCustomerRegisterPdf(entries, periodLabel);
+  const safePeriod = (periodLabel || 'Register').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+  doc.save(`Dhanlaxmi_Customer_Register_${safePeriod}.pdf`);
+}
+
+export function printCustomerRegister(
+  entries: CustomerRegisterEntry[],
+  periodLabel: string
+) {
+  const summary = summarizeCustomerRegisterEntries(entries);
+  const rowsHtml = entries
+    .map((e) => {
+      const photoHtml =
+        e.customerPhotoDataUrl && e.customerPhotoDataUrl.startsWith('data:image')
+          ? `<img class="thumb" src="${e.customerPhotoDataUrl}" alt="Customer" />`
+          : `<div class="thumb-empty">No Photo</div>`;
+      return `<tr>
+        <td class="col-photo">${photoHtml}</td>
+        <td>${escapeHtml(formatRegisterDateTime(e.createdAt))}</td>
+        <td class="svc svc-${e.serviceType.toLowerCase()}">${escapeHtml(e.serviceType)}</td>
+        <td class="name">${escapeHtml(e.customerName || '-')}</td>
+        <td class="mono">${escapeHtml(e.customerPhone || '-')}</td>
+        <td class="mono">${escapeHtml(e.idOrRef || '-')}</td>
+        <td class="num">${escapeHtml(formatINR(Number(e.amount || 0)))}</td>
+        <td class="num comm">${e.commission > 0 ? escapeHtml(formatINR(Number(e.commission || 0))) : '-'}</td>
+        <td>${escapeHtml(e.portalOrMode || e.serviceType)}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Customer Register - ${escapeHtml(periodLabel)}</title>
+<style>
+  @page { size: A4 landscape; margin: 10mm; }
+  body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 0; }
+  .header { background: #0f172a; color: #fff; padding: 12px 16px; border-radius: 6px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .header h1 { margin: 0; font-size: 15px; }
+  .header p { margin: 3px 0 0; font-size: 11px; color: #cbd5e1; }
+  .stats { font-size: 11px; text-align: right; line-height: 1.5; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left; white-space: nowrap; vertical-align: middle; }
+  th { background: #1e40af; color: #fff; font-size: 10.5px; }
+  td.col-photo { width: 46px; text-align: center; padding: 3px; }
+  .thumb { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; display: block; margin: 0 auto; }
+  .thumb-empty { width: 38px; height: 38px; border-radius: 4px; border: 1px dashed #cbd5e1; font-size: 8px; color: #94a3b8; display: flex; align-items: center; justify-content: center; margin: 0 auto; }
+  .name { font-weight: 700; }
+  .mono { font-family: ui-monospace, monospace; font-size: 10.5px; }
+  .num { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; }
+  .comm { color: #047857; }
+  .svc { font-weight: 700; text-align: center; }
+  tfoot td { background: #f1f5f9; font-weight: 700; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>DHANLAXMI SMART HISAB AI — DATE-WISE CUSTOMER TRANSACTION REGISTER</h1>
+      <p>${escapeHtml(periodLabel)} · Customer Transactions Only (AEPS / UPI / DMT)</p>
+    </div>
+    <div class="stats">
+      <div><strong>Entries:</strong> ${summary.count} (AEPS: ${summary.aepsCount} · UPI: ${summary.upiCount} · DMT: ${summary.dmtCount})</div>
+      <div><strong>Total Amount:</strong> ${escapeHtml(formatINR(summary.totalAmount))} · <strong>Total Comm:</strong> ${escapeHtml(formatINR(summary.totalCommission))}</div>
+    </div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Photo</th>
+        <th>Date &amp; Time</th>
+        <th>Service</th>
+        <th>Customer Name</th>
+        <th>Mobile</th>
+        <th>ID / Ref / UTR</th>
+        <th style="text-align:right">Amount (₹)</th>
+        <th style="text-align:right">Comm (₹)</th>
+        <th>Portal / Mode</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+    <tfoot>
+      <tr>
+        <td></td>
+        <td>TOTAL</td>
+        <td>${summary.count} Txns</td>
+        <td colspan="3">Photos Attached: ${summary.photoCount}</td>
+        <td class="num">${escapeHtml(formatINR(summary.totalAmount))}</td>
+        <td class="num comm">${escapeHtml(formatINR(summary.totalCommission))}</td>
+        <td>-</td>
+      </tr>
+    </tfoot>
+  </table>
+</body>
+</html>`;
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow?.document;
+  if (!doc) {
+    document.body.removeChild(iframe);
+    downloadCustomerRegisterPdf(entries, periodLabel);
+    return;
+  }
+  doc.open();
+  doc.write(html);
+  doc.close();
+  setTimeout(() => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 1500);
+    }
+  }, 250);
+}
+

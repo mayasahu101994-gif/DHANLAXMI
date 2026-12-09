@@ -17,6 +17,7 @@ import {
   Wallet,
   Copy,
   CheckCircle2,
+  Camera,
 } from 'lucide-react';
 import type {
   ItrClass,
@@ -140,6 +141,13 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   const [receiveNoteById, setReceiveNoteById] = useState<Record<string, string>>({});
   const [receiveCreditToById, setReceiveCreditToById] = useState<Record<string, string>>({});
   const [deductGallaById, setDeductGallaById] = useState<Record<string, boolean>>({});
+  const [receiveCustOpenById, setReceiveCustOpenById] = useState<Record<string, boolean>>({});
+  const [receiveCustNameById, setReceiveCustNameById] = useState<Record<string, string>>({});
+  const [receiveCustPhoneById, setReceiveCustPhoneById] = useState<Record<string, string>>({});
+  const [receiveCustIdRefById, setReceiveCustIdRefById] = useState<Record<string, string>>({});
+  const [receiveCustPhotoById, setReceiveCustPhotoById] = useState<Record<string, string>>({});
+  const [scannerPhotoTargetId, setScannerPhotoTargetId] = useState<string | null>(null);
+  const scannerCustPhotoInputRef = useRef<HTMLInputElement>(null);
   const [displayQrScanner, setDisplayQrScanner] = useState<ShopQrScanner | null>(null);
   const qrFileInputRef = useRef<HTMLInputElement>(null);
   const scannersSectionRef = useRef<HTMLDivElement>(null);
@@ -207,6 +215,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   const [includeCommInVyapar, setIncludeCommInVyapar] = useState(true);
   const [payPurpose, setPayPurpose] = useState<PayPurpose>('party_udhari');
   const [payNote, setPayNote] = useState('');
+  const [payCustIdRef, setPayCustIdRef] = useState('');
+  const [payCustPhoto, setPayCustPhoto] = useState('');
+  const payCustPhotoRef = useRef<HTMLInputElement>(null);
   const [scanningReceiverQr, setScanningReceiverQr] = useState(false);
   const [payError, setPayError] = useState('');
   const [upiNotice, setUpiNotice] = useState<{ text: string; deepLink: string; copied?: boolean } | null>(null);
@@ -366,6 +377,12 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
         ? cashGallaAcc.id
         : undefined;
 
+    const cName = (receiveCustNameById[scanner.id] || '').trim();
+    const cPhone = (receiveCustPhoneById[scanner.id] || '').trim();
+    const cIdRef = (receiveCustIdRefById[scanner.id] || '').trim();
+    const cPhoto = receiveCustPhotoById[scanner.id] || '';
+    const hasCust = Boolean(cName || cPhone || cIdRef || cPhoto);
+
     onTriggerConfirm({
       id: `hub_scan_credit_${Date.now()}`,
       flow: 'scanner_credit',
@@ -386,9 +403,37 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
           scanner.upiId ? ` (${scanner.upiId})` : ''
         }`,
       timestamp: new Date().toISOString(),
+      customerRegisterMeta: hasCust
+        ? {
+            customerName: cName || undefined,
+            customerPhone: cPhone || undefined,
+            idOrRef: cIdRef || undefined,
+            customerPhotoDataUrl: cPhoto || undefined,
+            serviceType: 'UPI',
+          }
+        : undefined,
+      kycCustomer: hasCust
+        ? {
+            name: cName || `Customer (${cPhone || cIdRef})`,
+            phone: cPhone,
+            aadhaarLast4: '',
+            pan: '',
+            serviceType: 'Scanner QR Receipt',
+            amount: amt,
+            photoDataUrl: cPhoto,
+            note: customNote,
+            staff: 'Suraj',
+            accountId: creditToId,
+          }
+        : undefined,
     });
     setReceiveAmtById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveNoteById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveCustNameById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveCustPhoneById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveCustIdRefById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveCustPhotoById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveCustOpenById((prev) => ({ ...prev, [scanner.id]: false }));
   };
 
   const handleScanReceiverQr = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -538,6 +583,15 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       .filter(Boolean)
       .join(' — ');
 
+    const phoneMatch = receiverUpiOrPhone.trim().match(/\b[6-9]\d{9}\b/);
+    const derivedPhone = phoneMatch ? phoneMatch[0] : '';
+    const derivedRef =
+      payCustIdRef.trim() ||
+      (receiverUpiOrPhone.trim() && !phoneMatch ? receiverUpiOrPhone.trim() : '');
+    const hasCust = Boolean(
+      receiverName.trim() || derivedPhone || payCustIdRef.trim() || payCustPhoto
+    );
+
     onTriggerConfirm({
       id: `hub_upi_pay_${Date.now()}`,
       flow: 'upi_debit',
@@ -559,11 +613,36 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       vyaparAccountId: vyaparAcc?.id,
       note: finalNote,
       timestamp: new Date().toISOString(),
+      customerRegisterMeta: hasCust
+        ? {
+            customerName: receiverName.trim() || undefined,
+            customerPhone: derivedPhone || undefined,
+            idOrRef: derivedRef || undefined,
+            customerPhotoDataUrl: payCustPhoto || undefined,
+            serviceType: 'UPI',
+          }
+        : undefined,
+      kycCustomer: hasCust
+        ? {
+            name: receiverName.trim() || `Customer (${derivedPhone || derivedRef})`,
+            phone: derivedPhone,
+            aadhaarLast4: '',
+            pan: '',
+            serviceType: 'UPI Transfer',
+            amount: amt,
+            photoDataUrl: payCustPhoto,
+            note: finalNote,
+            staff: 'Suraj',
+            accountId: effectivePayFrom,
+          }
+        : undefined,
     });
 
     setPayAmount('');
     setPayCommission('');
     setPayNote('');
+    setPayCustIdRef('');
+    setPayCustPhoto('');
     setReceiverManualExternal(false);
   };
 
@@ -1091,6 +1170,67 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                         className="h-9 rounded-lg border border-slate-300 px-3 text-xs"
                       />
                     </div>
+
+                    <div className="flex items-center justify-between text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReceiveCustOpenById((prev) => ({ ...prev, [sc.id]: !prev[sc.id] }))
+                        }
+                        className="font-semibold text-indigo-700 hover:underline"
+                      >
+                        📷 {receiveCustOpenById[sc.id] ? 'Hide Customer Register Fields' : '+ Add Customer Name, Mobile & Photo (Register)'}
+                      </button>
+                      {receiveCustPhotoById[sc.id] && (
+                        <span className="font-semibold text-emerald-700">Photo ✓</span>
+                      )}
+                    </div>
+
+                    {receiveCustOpenById[sc.id] && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                        <input
+                          type="text"
+                          value={receiveCustNameById[sc.id] || ''}
+                          onChange={(e) =>
+                            setReceiveCustNameById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                          }
+                          placeholder="Customer Name"
+                          className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px]"
+                        />
+                        <input
+                          type="tel"
+                          value={receiveCustPhoneById[sc.id] || ''}
+                          onChange={(e) =>
+                            setReceiveCustPhoneById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                          }
+                          placeholder="Mobile No."
+                          className="h-8 rounded-md border border-slate-300 bg-white px-2 font-mono text-[11px]"
+                        />
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            value={receiveCustIdRefById[sc.id] || ''}
+                            onChange={(e) =>
+                              setReceiveCustIdRefById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                            }
+                            placeholder="ID / UTR"
+                            className="h-8 flex-1 min-w-0 rounded-md border border-slate-300 bg-white px-2 font-mono text-[11px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScannerPhotoTargetId(sc.id);
+                              scannerCustPhotoInputRef.current?.click();
+                            }}
+                            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-[10px] font-semibold text-slate-700 shrink-0"
+                          >
+                            <Camera className="h-3 w-3" />
+                            {receiveCustPhotoById[sc.id] ? '✓' : 'Photo'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       disabled={!amtVal || Number(amtVal) <= 0}
@@ -1105,6 +1245,26 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
               );
             })}
           </div>
+          <input
+            ref={scannerCustPhotoInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              const targetId = scannerPhotoTargetId;
+              e.target.value = '';
+              setScannerPhotoTargetId(null);
+              if (!file || !targetId) return;
+              try {
+                const compressed = await compressImageTo150KB(file);
+                setReceiveCustPhotoById((prev) => ({ ...prev, [targetId]: compressed }));
+              } catch {
+                // ignore
+              }
+            }}
+            className="hidden"
+          />
         </div>
       )}
 
@@ -1271,16 +1431,59 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
 
             <div>
               <label className="mb-1 block font-semibold text-slate-700">
-                Receiver Name
+                Receiver / Customer Name
               </label>
               <input
                 type="text"
                 value={receiverName}
                 onChange={(e) => setReceiverName(e.target.value)}
-                placeholder="Party / Supplier / Vendor Name"
+                placeholder="Customer / Party / Vendor Name"
                 className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm"
               />
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+            <span className="font-semibold text-slate-700">📒 Customer Register (Optional):</span>
+            <input
+              type="text"
+              value={payCustIdRef}
+              onChange={(e) => setPayCustIdRef(e.target.value)}
+              placeholder="Customer ID / Aadhaar / UTR Ref"
+              className="h-8 flex-1 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
+            />
+            <input
+              ref={payCustPhotoRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                try {
+                  setPayCustPhoto(await compressImageTo150KB(file));
+                } catch {
+                  // ignore
+                }
+              }}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => payCustPhotoRef.current?.click()}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              {payCustPhoto ? 'Change Photo' : '📷 Customer Photo'}
+            </button>
+            {payCustPhoto && (
+              <img
+                src={payCustPhoto}
+                alt="Customer"
+                className="h-8 w-8 rounded border border-slate-300 object-cover"
+              />
+            )}
           </div>
 
           {/* Step 3: Amount, Commission & Purpose */}

@@ -49,6 +49,8 @@ import type {
   BulkPortalUpdateItem,
   BulkPortalUpdateMeta,
   CloudSyncStateSource,
+  CustomerRegisterDraftMeta,
+  CustomerRegisterEntry,
   DatePeriod,
   EditTransactionDraft,
   EntryMode,
@@ -227,11 +229,26 @@ import {
   BatchBucketPushModal,
   type BatchBucketPushModalRequest,
 } from './components/BatchBucketPushModal';
+import {
+  CUSTOMER_REGISTER_SOURCE_APP,
+  CUSTOMER_REGISTER_VAULT_STATUS,
+  deleteCustomerRegisterEntryFromSupabase,
+  evaluateCustomerRegisterEligibility,
+  loadDeletedCustomerRegisterIds,
+  loadLocalCustomerRegister,
+  markDeletedCustomerRegisterIds,
+  mergeCustomerRegisterEntries,
+  parseCustomerRegisterAlertRow,
+  saveLocalCustomerRegister,
+  upsertCustomerRegisterEntryToSupabase,
+} from './lib/customerRegisterVault';
+import { CustomerRegisterSection } from './components/CustomerRegisterSection';
 
 type WorkspaceTab =
   | 'overview'
   | 'accounts'
   | 'khatabook'
+  | 'customer_register'
   | 'alerts'
   | 'ledger'
   | 'closing'
@@ -273,6 +290,9 @@ export default function App() {
 
   const [walkInCustomers, setWalkInCustomers] = useState<WalkInCustomer[]>(() =>
     loadLocalKycCustomers()
+  );
+  const [customerRegisterEntries, setCustomerRegisterEntries] = useState<CustomerRegisterEntry[]>(() =>
+    loadLocalCustomerRegister()
   );
   const [accountMobiles, setAccountMobiles] = useState<Record<string, string>>(() =>
     loadLocalAccountMobiles()
@@ -405,11 +425,13 @@ export default function App() {
   const workspaceAnchorRef = useRef<HTMLDivElement>(null);
   const migratedLocalKycIdsRef = useRef<Set<string>>(new Set());
   const migratedLocalKhatabookIdsRef = useRef<Set<string>>(new Set());
+  const migratedLocalRegisterIdsRef = useRef<Set<string>>(new Set());
   const deletedAccountIdsRef = useRef<Set<string>>(new Set());
   const knownRemoteAccountIdsRef = useRef<Set<string>>(new Set());
   const pendingLocalAccountIdsRef = useRef<Set<string>>(new Set());
   const deletedTxIdsRef = useRef<Set<number>>(new Set());
   const deletedKhatabookIdsRef = useRef<Set<string>>(new Set());
+  const deletedCustomerRegisterIdsRef = useRef<Set<string>>(loadDeletedCustomerRegisterIds());
   const autoPostedAlertIdsRef = useRef<Set<number>>(new Set());
   const soundEnabledRef = useRef(soundAlertEnabled);
   const voiceEnabledRef = useRef(voiceAlertEnabled);
@@ -685,7 +707,7 @@ export default function App() {
       setSyncSource('syncing');
 
       try {
-        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes, kbModesRes, bhRes] = await Promise.all([
+        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes, kbModesRes, bhRes, regRes] = await Promise.all([
           supabase
             .from('shop_accounts')
             .select('*')
@@ -704,7 +726,7 @@ export default function App() {
             .not(
               'status',
               'in',
-              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${KHATABOOK_MODES_VAULT_STATUS},${SCANNER_VAULT_STATUS},${ACCOUNT_META_VAULT_STATUS},${BALANCE_HISTORY_VAULT_STATUS})`
+              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${KHATABOOK_MODES_VAULT_STATUS},${SCANNER_VAULT_STATUS},${ACCOUNT_META_VAULT_STATUS},${BALANCE_HISTORY_VAULT_STATUS},${CUSTOMER_REGISTER_VAULT_STATUS})`
             )
             .order('created_at', { ascending: false })
             .limit(200),
@@ -750,6 +772,13 @@ export default function App() {
             .eq('status', BALANCE_HISTORY_VAULT_STATUS)
             .order('id', { ascending: false })
             .limit(1),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .eq('status', CUSTOMER_REGISTER_VAULT_STATUS)
+            .order('created_at', { ascending: false })
+            .limit(1000),
         ]);
 
         const errors: string[] = [];
@@ -931,6 +960,45 @@ export default function App() {
           }
         }
 
+        if (!regRes.error && regRes.data) {
+          const remoteRegs = (regRes.data as PendingAlert[])
+            .map(parseCustomerRegisterAlertRow)
+            .filter((x): x is CustomerRegisterEntry => Boolean(x))
+            .filter((x) => !deletedCustomerRegisterIdsRef.current.has(x.id));
+          const localRegs = loadLocalCustomerRegister().filter(
+            (x) => !deletedCustomerRegisterIdsRef.current.has(x.id)
+          );
+          const mergedRegs = mergeCustomerRegisterEntries(
+            remoteRegs,
+            localRegs,
+            deletedCustomerRegisterIdsRef.current
+          );
+          setCustomerRegisterEntries(mergedRegs);
+          saveLocalCustomerRegister(mergedRegs);
+
+          const remoteRegIdSet = new Set(remoteRegs.map((r) => r.id));
+          const toMigrateReg = mergedRegs.filter(
+            (c) =>
+              !remoteRegIdSet.has(c.id) &&
+              !c.supabaseId &&
+              !migratedLocalRegisterIdsRef.current.has(c.id)
+          );
+          if (toMigrateReg.length > 0) {
+            for (const item of toMigrateReg) {
+              migratedLocalRegisterIdsRef.current.add(item.id);
+              upsertCustomerRegisterEntryToSupabase(item)
+                .then((saved) => {
+                  setCustomerRegisterEntries((prev) => {
+                    const next = prev.map((p) => (p.id === saved.id ? saved : p));
+                    saveLocalCustomerRegister(next);
+                    return next;
+                  });
+                })
+                .catch(() => {});
+            }
+          }
+        }
+
         const nowIso = new Date().toISOString();
         setLastSyncedAt(nowIso);
         lastSyncMsRef.current = Date.now();
@@ -976,6 +1044,16 @@ export default function App() {
           setStandaloneKhatabookEntries((prev) => {
             const next = prev.map((e) => (e.id === saved.id ? saved : e));
             saveLocalKhatabookEntries(next);
+            return next;
+          });
+        }
+      }
+      for (const item of customerRegisterEntries) {
+        if (!item.supabaseId) {
+          const saved = await upsertCustomerRegisterEntryToSupabase(item);
+          setCustomerRegisterEntries((prev) => {
+            const next = prev.map((e) => (e.id === saved.id ? saved : e));
+            saveLocalCustomerRegister(next);
             return next;
           });
         }
@@ -1136,6 +1214,21 @@ export default function App() {
               }
               return;
             }
+            if (row.status === CUSTOMER_REGISTER_VAULT_STATUS || row.source_app === CUSTOMER_REGISTER_SOURCE_APP) {
+              const regObj = parseCustomerRegisterAlertRow(row);
+              if (regObj && !deletedCustomerRegisterIdsRef.current.has(regObj.id)) {
+                setCustomerRegisterEntries((prev) => {
+                  const next = mergeCustomerRegisterEntries(
+                    [regObj],
+                    prev,
+                    deletedCustomerRegisterIdsRef.current
+                  );
+                  saveLocalCustomerRegister(next);
+                  return next;
+                });
+              }
+              return;
+            }
           }
 
           if (payload.eventType === 'INSERT') {
@@ -1171,6 +1264,12 @@ export default function App() {
               if (!prev.some((c) => c.supabaseId === row.id)) return prev;
               const next = prev.filter((c) => c.supabaseId !== row.id);
               saveLocalKhatabookEntries(next);
+              return next;
+            });
+            setCustomerRegisterEntries((prev) => {
+              if (!prev.some((c) => c.supabaseId === row.id)) return prev;
+              const next = prev.filter((c) => c.supabaseId !== row.id);
+              saveLocalCustomerRegister(next);
               return next;
             });
           }
@@ -1546,6 +1645,7 @@ export default function App() {
     note: string;
     source: string;
     kycCustomer?: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string };
+    customerRegisterMeta?: CustomerRegisterDraftMeta;
   }): Promise<{ kycRecord?: WalkInCustomer; changes: BalanceChangeRecord[]; txId?: number }> => {
     const amt = Number(payload.amount);
     const fee = Math.max(0, Number(payload.fee || 0));
@@ -1786,9 +1886,116 @@ export default function App() {
         })
         .catch(() => {});
 
+      const portalName =
+        (payload.mode === 'aeps'
+          ? accountsRef.current.find((a) => a.id === payload.toAccountId)?.name
+          : accountsRef.current.find((a) => a.id === payload.fromAccountId)?.name) ||
+        payload.source;
+      const regEval = evaluateCustomerRegisterEligibility({
+        modeOrFlow: payload.mode,
+        itrClass: payload.itrClass,
+        source: payload.source,
+        note: finalNote,
+        amount: amt,
+        commission: fee,
+        portalOrMode: portalName,
+        staff,
+        txId: insertedTxId,
+        accounts: accountsRef.current,
+        kycCustomer: kycRecord,
+        customerRegisterMeta: payload.customerRegisterMeta,
+      });
+      if (regEval.eligible && regEval.entry) {
+        const regEntry = regEval.entry;
+        setCustomerRegisterEntries((prev) => {
+          const next = mergeCustomerRegisterEntries([regEntry], prev, deletedCustomerRegisterIdsRef.current);
+          saveLocalCustomerRegister(next);
+          return next;
+        });
+        upsertCustomerRegisterEntryToSupabase(regEntry)
+          .then((saved) => {
+            setCustomerRegisterEntries((prev) => {
+              const next = mergeCustomerRegisterEntries([saved], prev, deletedCustomerRegisterIdsRef.current);
+              saveLocalCustomerRegister(next);
+              return next;
+            });
+          })
+          .catch(() => {});
+      }
+
       return { kycRecord, changes, txId: insertedTxId };
     }
+
+    if (payload.customerRegisterMeta) {
+      const portalName =
+        (payload.mode === 'aeps'
+          ? accountsRef.current.find((a) => a.id === payload.toAccountId)?.name
+          : accountsRef.current.find((a) => a.id === payload.fromAccountId)?.name) ||
+        payload.source;
+      const regEval = evaluateCustomerRegisterEligibility({
+        modeOrFlow: payload.mode,
+        itrClass: payload.itrClass,
+        source: payload.source,
+        note: finalNote,
+        amount: amt,
+        commission: fee,
+        portalOrMode: portalName,
+        staff,
+        txId: insertedTxId,
+        accounts: accountsRef.current,
+        customerRegisterMeta: payload.customerRegisterMeta,
+      });
+      if (regEval.eligible && regEval.entry) {
+        const regEntry = regEval.entry;
+        setCustomerRegisterEntries((prev) => {
+          const next = mergeCustomerRegisterEntries([regEntry], prev, deletedCustomerRegisterIdsRef.current);
+          saveLocalCustomerRegister(next);
+          return next;
+        });
+        upsertCustomerRegisterEntryToSupabase(regEntry)
+          .then((saved) => {
+            setCustomerRegisterEntries((prev) => {
+              const next = mergeCustomerRegisterEntries([saved], prev, deletedCustomerRegisterIdsRef.current);
+              saveLocalCustomerRegister(next);
+              return next;
+            });
+          })
+          .catch(() => {});
+      }
+    }
+
     return { changes, txId: insertedTxId };
+  };
+
+  const handleSaveCustomerRegisterEntry = async (entry: CustomerRegisterEntry) => {
+    setCustomerRegisterEntries((prev) => {
+      const next = mergeCustomerRegisterEntries([entry], prev, deletedCustomerRegisterIdsRef.current);
+      saveLocalCustomerRegister(next);
+      return next;
+    });
+    try {
+      const saved = await upsertCustomerRegisterEntryToSupabase(entry);
+      setCustomerRegisterEntries((prev) => {
+        const next = mergeCustomerRegisterEntries([saved], prev, deletedCustomerRegisterIdsRef.current);
+        saveLocalCustomerRegister(next);
+        return next;
+      });
+      showToast(`📒 Customer Register updated for "${saved.customerName}"`);
+    } catch {
+      showToast(`📒 Saved "${entry.customerName}" locally (will sync to Cloud)`);
+    }
+  };
+
+  const handleDeleteCustomerRegisterEntry = async (entry: CustomerRegisterEntry) => {
+    deletedCustomerRegisterIdsRef.current.add(entry.id);
+    markDeletedCustomerRegisterIds([entry.id]);
+    setCustomerRegisterEntries((prev) => {
+      const next = prev.filter((e) => e.id !== entry.id);
+      saveLocalCustomerRegister(next);
+      return next;
+    });
+    await deleteCustomerRegisterEntryFromSupabase(entry).catch(() => {});
+    showToast(`🗑️ Removed "${entry.customerName}" from Customer Register`);
   };
 
   const handleSaveKycCustomer = async (customer: WalkInCustomer) => {
@@ -1941,6 +2148,22 @@ export default function App() {
       });
       for (const c of cleared) {
         upsertKycCustomerToSupabase(c).catch(() => {});
+      }
+    }
+
+    // Remove Customer Register rows linked to undone transactions
+    const undoneRegEntries = customerRegisterEntries.filter((e) => e.txId && idSet.has(e.txId));
+    if (undoneRegEntries.length > 0) {
+      const undoneIds = undoneRegEntries.map((e) => e.id);
+      for (const uid of undoneIds) deletedCustomerRegisterIdsRef.current.add(uid);
+      markDeletedCustomerRegisterIds(undoneIds);
+      setCustomerRegisterEntries((prev) => {
+        const next = prev.filter((e) => !(e.txId && idSet.has(e.txId)));
+        saveLocalCustomerRegister(next);
+        return next;
+      });
+      for (const re of undoneRegEntries) {
+        deleteCustomerRegisterEntryFromSupabase(re).catch(() => {});
       }
     }
 
@@ -2914,6 +3137,49 @@ export default function App() {
           })
           .catch(() => {});
       }
+
+      const linkedAccObj = accountsRef.current.find((a) => a.id === finalData.linkedAccountId);
+      const regEval = evaluateCustomerRegisterEligibility({
+        modeOrFlow: finalData.flow,
+        itrClass: finalData.itrClass,
+        purposeType: finalData.purposeType,
+        source: finalSource,
+        note: finalNote,
+        amount: amt,
+        commission: fee,
+        portalOrMode: finalData.scannerName || linkedAccObj?.name || 'UPI',
+        staff,
+        txId: insertedTx.id,
+        createdAt: insertedTx.created_at,
+        accounts: accountsRef.current,
+        kycCustomer: kycRecordToSave || finalData.kycCustomer,
+        customerRegisterMeta: finalData.customerRegisterMeta,
+      });
+      if (regEval.eligible && regEval.entry) {
+        const regEntry = regEval.entry;
+        setCustomerRegisterEntries((prev) => {
+          const next = mergeCustomerRegisterEntries(
+            [regEntry],
+            prev,
+            deletedCustomerRegisterIdsRef.current
+          );
+          saveLocalCustomerRegister(next);
+          return next;
+        });
+        upsertCustomerRegisterEntryToSupabase(regEntry)
+          .then((saved) => {
+            setCustomerRegisterEntries((prev) => {
+              const next = mergeCustomerRegisterEntries(
+                [saved],
+                prev,
+                deletedCustomerRegisterIdsRef.current
+              );
+              saveLocalCustomerRegister(next);
+              return next;
+            });
+          })
+          .catch(() => {});
+      }
     }
 
     overwriteLocalAccountsCache(accountsRef.current, 'cloud');
@@ -3200,7 +3466,10 @@ export default function App() {
       .from('shop_accounts')
       .select('*')
       .eq('shop_id', SHOP_ID);
-    const liveAccounts: ShopAccount[] = (freshAccountsData as ShopAccount[]) || [...accounts];
+    const liveAccounts: ShopAccount[] =
+      freshAccountsData && (freshAccountsData as ShopAccount[]).length > 0
+        ? (freshAccountsData as ShopAccount[])
+        : [...accounts];
 
     recordBalanceCheckpoint('Before Scanner / Ledger Import', 'scanner', liveAccounts, {
       force: true,
@@ -3323,7 +3592,12 @@ export default function App() {
           customAbs !== null
             ? customAbs > 0
               ? (() => {
-                  const baseSigned = batch.statementSignedDr ?? batch.calculatedSignedDr;
+                  const baseSigned =
+                    batch.statementSignedDr !== null &&
+                    batch.statementSignedDr !== undefined &&
+                    (Math.abs(batch.statementSignedDr) > 0 || Math.abs(batch.calculatedSignedDr) === 0)
+                      ? batch.statementSignedDr
+                      : batch.calculatedSignedDr;
                   const isDr = baseSigned >= 0;
                   const rawDelta =
                     batch.perspective === 'bank_statement'
@@ -3393,7 +3667,12 @@ export default function App() {
                 });
 
         const startingRaw = Number(targetAcc.balance || 0);
-        const baseScannedSigned = batch.statementSignedDr ?? batch.calculatedSignedDr;
+        const baseScannedSigned =
+          batch.statementSignedDr !== null &&
+          batch.statementSignedDr !== undefined &&
+          (Math.abs(batch.statementSignedDr) > 0 || Math.abs(batch.calculatedSignedDr) === 0)
+            ? batch.statementSignedDr
+            : batch.calculatedSignedDr;
         const scannedSigned =
           customAbs !== null
             ? baseScannedSigned < 0
@@ -3423,9 +3702,7 @@ export default function App() {
                 to_account_id: targetAcc.id,
                 amount: Math.abs(Math.round(diffRaw)),
                 fee: 0,
-                note: `[${batch.sourceLabel}] Update / Replace Balance: ${outcome.currentDisplay} → ${outcome.resultingDisplay} (Diff ${formatINR(
-                  Math.abs(diffRaw)
-                )})`,
+                note: `[${batch.sourceLabel}] Update Balance: ${outcome.currentDisplay} → ${outcome.resultingDisplay}`,
                 staff,
                 source:
                   diffRaw < 0
@@ -4293,6 +4570,22 @@ export default function App() {
             overwriteLocalTransactionsCache(nextTxs);
             return nextTxs;
           });
+          const undoneRegEntries = customerRegisterEntries.filter(
+            (e) => e.txId && idSet.has(e.txId)
+          );
+          if (undoneRegEntries.length > 0) {
+            const undoneIds = undoneRegEntries.map((e) => e.id);
+            for (const uid of undoneIds) deletedCustomerRegisterIdsRef.current.add(uid);
+            markDeletedCustomerRegisterIds(undoneIds);
+            setCustomerRegisterEntries((prev) => {
+              const next = prev.filter((e) => !(e.txId && idSet.has(e.txId)));
+              saveLocalCustomerRegister(next);
+              return next;
+            });
+            for (const re of undoneRegEntries) {
+              deleteCustomerRegisterEntryFromSupabase(re).catch(() => {});
+            }
+          }
         }
         setUndoStack((prev) => prev.filter((a) => a.id !== action.id));
         setRedoStack((prev) => [action, ...prev].slice(0, 25));
@@ -5537,6 +5830,11 @@ Period: ${dateRange.label} | Staff: ${staff}
     { id: 'accounts', label: 'Accounts', icon: <Wallet className="h-4 w-4" /> },
     { id: 'khatabook', label: 'Khatabook', icon: <BookOpenCheck className="h-4 w-4" /> },
     {
+      id: 'customer_register',
+      label: 'Cust. Register',
+      icon: <Users className="h-4 w-4" />,
+    },
+    {
       id: 'alerts',
       label: pendingAlertsCount > 0 ? `Auto-Alerts (${pendingAlertsCount})` : 'Auto-Alerts',
       icon: <Bell className="h-4 w-4" />,
@@ -5555,6 +5853,13 @@ Period: ${dateRange.label} | Staff: ${staff}
   ];
 
   const shopModuleTiles = [
+    {
+      title: 'Date-Wise Customer Register',
+      badge: `📒 ${customerRegisterEntries.length} Txns`,
+      desc: 'Single-line AEPS / UPI / DMT customer register with 1st column photo, Daily/Weekly/Monthly/Yearly filters & PDF/Excel export',
+      icon: <Users className="h-5 w-5 text-teal-700" />,
+      onClick: () => navigateToTab('customer_register'),
+    },
     {
       title: 'Separate Khatabook Section',
       badge: `📒 ${standaloneKhatabookEntries.length} Entries`,
@@ -5724,6 +6029,19 @@ Period: ${dateRange.label} | Staff: ${staff}
             >
               <BookOpenCheck className="h-3.5 w-3.5" />
               📒 Khatabook ({standaloneKhatabookEntries.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToTab('customer_register')}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                activeTab === 'customer_register'
+                  ? 'border-teal-700 bg-teal-700 text-white'
+                  : 'border-teal-300 bg-teal-50 text-teal-900 hover:bg-teal-100'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              📒 Customer Register ({customerRegisterEntries.length})
             </button>
 
             <button
@@ -6927,6 +7245,17 @@ Period: ${dateRange.label} | Staff: ${staff}
           />
         )}
 
+        {activeTab === 'customer_register' && (
+          <CustomerRegisterSection
+            entries={customerRegisterEntries}
+            walkInCustomers={walkInCustomers}
+            staff={staff}
+            onSaveEntry={handleSaveCustomerRegisterEntry}
+            onDeleteEntry={handleDeleteCustomerRegisterEntry}
+            onOpenQuickEntry={() => navigateToTab('overview')}
+          />
+        )}
+
         {activeTab === 'alerts' && (
           <AlertsPanel
             alerts={alerts}
@@ -7045,7 +7374,7 @@ Period: ${dateRange.label} | Staff: ${staff}
       </main>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-6 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden h-14 no-print">
+      <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-7 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden h-14 no-print">
         {navItems.map((item) => {
           const active = activeTab === item.id;
           return (
@@ -7053,12 +7382,12 @@ Period: ${dateRange.label} | Staff: ${staff}
               key={item.id}
               type="button"
               onClick={() => navigateToTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${
+              className={`flex flex-col items-center justify-center gap-0.5 text-[9.5px] font-semibold px-0.5 ${
                 active ? 'text-blue-700' : 'text-slate-500'
               }`}
             >
               {item.icon}
-              <span className="truncate max-w-[60px]">{item.label}</span>
+              <span className="truncate max-w-[52px]">{item.label}</span>
             </button>
           );
         })}

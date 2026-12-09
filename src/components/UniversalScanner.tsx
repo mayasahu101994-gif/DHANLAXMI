@@ -1196,10 +1196,19 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         setPageAccountHints([...hints]);
       }
 
-      if (stateMeta.closingSigned !== null) {
+      const calcPdfNet = Math.abs(
+        allExtracted.reduce((s, r) => s + Number(r.debit || 0) - Number(r.credit || 0), 0)
+      );
+      if (stateMeta.closingSigned !== null && (Math.abs(stateMeta.closingSigned) > 0 || calcPdfNet === 0)) {
         setDetectedClosingInput(String(Math.abs(stateMeta.closingSigned)));
-      } else if (allExtracted.length > 0 && allExtracted[allExtracted.length - 1].balance !== null) {
+      } else if (
+        allExtracted.length > 0 &&
+        allExtracted[allExtracted.length - 1].balance !== null &&
+        (Math.abs(Number(allExtracted[allExtracted.length - 1].balance)) > 0 || calcPdfNet === 0)
+      ) {
         setDetectedClosingInput(String(Math.abs(Number(allExtracted[allExtracted.length - 1].balance))));
+      } else if (calcPdfNet > 0) {
+        setDetectedClosingInput(String(Math.round(calcPdfNet)));
       }
 
       const stoppedMsg = cancelScanRef.current ? ' (Stopped / Paused early by user)' : '';
@@ -1436,8 +1445,13 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         });
       }
 
-      if (stateMeta.closingSigned !== null) {
+      const calcPhotoNet = Math.abs(
+        existingRows.reduce((s, r) => s + Number(r.debit || 0) - Number(r.credit || 0), 0)
+      );
+      if (stateMeta.closingSigned !== null && (Math.abs(stateMeta.closingSigned) > 0 || calcPhotoNet === 0)) {
         setDetectedClosingInput(String(Math.abs(stateMeta.closingSigned)));
+      } else if (calcPhotoNet > 0) {
+        setDetectedClosingInput(String(Math.round(calcPhotoNet)));
       }
 
       const totalElapsedSec = Math.max(1, Math.round((Date.now() - scanStartedAt) / 1000));
@@ -1607,11 +1621,18 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     const amtChanged =
       Number(existingRow.debit || 0) !== Number(updated.debit || 0) ||
       Number(existingRow.credit || 0) !== Number(updated.credit || 0);
-    const sanitizedUpdated: ParsedScannerRow =
+    const sanitizedUpdated =
       partyChanged || amtChanged ? { ...updated, balance: null } : updated;
-
+    const affectedKeysSet = new Set([oldKey, newKey].filter(Boolean));
     const nextRows = verifyMathRunningBalances(
-      rows.map((x) => (x.id === rowId ? sanitizedUpdated : x))
+      rows.map((x) => {
+        if (x.id === rowId) return sanitizedUpdated;
+        const xKey = normalizePartyKey(x.partyName);
+        if ((partyChanged || amtChanged) && xKey && affectedKeysSet.has(xKey)) {
+          return { ...x, balance: null };
+        }
+        return x;
+      })
     );
 
     if (oldKey !== newKey && newKey) {
@@ -1692,10 +1713,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     }
 
     setRows(nextRows);
-    clearStaleGroupClosingOnRowMutation(oldKey);
-    if (newKey && newKey !== oldKey) {
-      clearStaleGroupClosingOnRowMutation(newKey);
-    }
+    clearStaleGroupClosingOnRowMutation(oldKey, [
+      existingRow.partyName || '',
+      sanitizedUpdated.partyName || '',
+      newKey,
+    ]);
     setReviewRowDrafts((prev) => {
       const next = { ...prev };
       delete next[rowId];
@@ -1833,10 +1855,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       setPageAccountHints([singleMatchedInfo.partyName]);
     }
 
-    setRows(verifyMathRunningBalances(nextRows));
-    for (const k of affectedKeys) {
-      clearStaleGroupClosingOnRowMutation(k);
-    }
+    const finalRows = nextRows.map((r) => {
+      const k = normalizePartyKey(r.partyName);
+      return k && affectedKeys.has(k) ? { ...r, balance: null } : r;
+    });
+    setRows(verifyMathRunningBalances(finalRows));
+    clearStaleGroupClosingOnRowMutation('', Array.from(affectedKeys));
     const pendingCount = Object.keys(reviewRowDrafts).length;
     setReviewRowDrafts({});
 
@@ -1860,7 +1884,20 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   };
 
   const handleDeleteExtractedRow = (rowId: string) => {
-    setRows((prev) => verifyMathRunningBalances(prev.filter((x) => x.id !== rowId)));
+    const targetRow = rows.find((x) => x.id === rowId);
+    const oldKey = targetRow ? normalizePartyKey(targetRow.partyName) : '';
+    setRows((prev) =>
+      verifyMathRunningBalances(
+        prev
+          .filter((x) => x.id !== rowId)
+          .map((x) =>
+            oldKey && normalizePartyKey(x.partyName) === oldKey
+              ? { ...x, balance: null }
+              : x
+          )
+      )
+    );
+    clearStaleGroupClosingOnRowMutation(oldKey, targetRow?.partyName ? [targetRow.partyName] : []);
     setReviewRowDrafts((prev) => {
       const next = { ...prev };
       delete next[rowId];
@@ -1873,26 +1910,55 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     });
   };
 
-  const clearStaleGroupClosingOnRowMutation = (oldGroupKey: string) => {
+  const clearStaleGroupClosingOnRowMutation = (
+    oldGroupKey: string,
+    extraNamesOrKeys: string[] = []
+  ) => {
     setLastReportedClosingSignedDr(null);
     setLastReportedClosingRawSide(null);
+
+    const keysToClear = new Set<string>();
+    const addCandidateKey = (raw?: string) => {
+      if (!raw) return;
+      keysToClear.add(raw);
+      const norm = normalizePartyKey(raw);
+      if (norm) keysToClear.add(norm);
+    };
+    addCandidateKey(oldGroupKey);
+    for (const item of extraNamesOrKeys) {
+      addCandidateKey(item);
+    }
+    keysToClear.add('__shop_target__');
+    keysToClear.add('__single_party__');
+
     setPartySummaryMap((prev) => {
-      if (!prev[oldGroupKey]) return prev;
-      return {
-        ...prev,
-        [oldGroupKey]: {
-          ...prev[oldGroupKey],
-          closingSignedDr: null,
-          closingRawSide: null,
-        },
-      };
+      let changed = false;
+      const next = { ...prev };
+      for (const k of keysToClear) {
+        if (next[k] && (next[k].closingSignedDr !== null || next[k].closingRawSide !== null)) {
+          next[k] = {
+            ...next[k],
+            closingSignedDr: null,
+            closingRawSide: null,
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
     });
     setGroupOverrides((prev) => {
-      const existing = prev[oldGroupKey];
-      if (!existing || existing.statementSignedDr === undefined) return prev;
-      const copy = { ...existing };
-      delete copy.statementSignedDr;
-      return { ...prev, [oldGroupKey]: copy };
+      let changed = false;
+      const next = { ...prev };
+      for (const k of keysToClear) {
+        const existing = next[k];
+        if (existing && existing.statementSignedDr !== undefined) {
+          const copy = { ...existing };
+          delete copy.statementSignedDr;
+          next[k] = copy;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
     });
   };
 
@@ -1917,22 +1983,34 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         (newKey && normalizePartyKey(a.name) === newKey)
     );
 
-    const updatedRows = rows.map((x) =>
-      x.id === rowId
-        ? {
-            ...x,
-            partyName: matchedAcc ? matchedAcc.name : cleanTarget,
-            balance: null,
-          }
-        : x
-    );
+    const sourceRow = rows.find((x) => x.id === rowId);
+    const sourceKey = sourceRow ? normalizePartyKey(sourceRow.partyName) : '';
+    const updatedRows = rows.map((x) => {
+      if (x.id === rowId) {
+        return {
+          ...x,
+          partyName: matchedAcc ? matchedAcc.name : cleanTarget,
+          balance: null,
+        };
+      }
+      const xKey = normalizePartyKey(x.partyName);
+      if (xKey && (xKey === oldGroupKey || xKey === sourceKey || xKey === newKey)) {
+        return { ...x, balance: null };
+      }
+      return x;
+    });
     setRows(verifyMathRunningBalances(updatedRows));
     setInlineCustomSplitDrafts((prev) => {
       const next = { ...prev };
       delete next[rowId];
       return next;
     });
-    clearStaleGroupClosingOnRowMutation(oldGroupKey);
+    clearStaleGroupClosingOnRowMutation(oldGroupKey, [
+      sourceRow?.partyName || '',
+      cleanTarget,
+      matchedAcc?.name || '',
+      newKey,
+    ]);
 
     if (newKey) {
       const allActiveBelongToNew = updatedRows
@@ -2031,45 +2109,79 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     oldGroupKey: string
   ) => {
     const safeAmt = Number.isFinite(newAmount) && newAmount >= 0 ? newAmount : 0;
+    const targetRow = rows.find((x) => x.id === rowId);
+    const targetRowKey = targetRow ? normalizePartyKey(targetRow.partyName) : '';
     setRows((prev) =>
       verifyMathRunningBalances(
         prev.map((x) => {
-          if (x.id !== rowId) return x;
-          const isCreditSide = x.credit > 0 && x.debit <= 0;
-          return {
-            ...x,
-            debit: isCreditSide ? 0 : safeAmt,
-            credit: isCreditSide ? safeAmt : 0,
-            balance: null,
-          };
+          const xKey = normalizePartyKey(x.partyName);
+          if (x.id === rowId) {
+            const isCreditSide = x.credit > 0 && x.debit <= 0;
+            return {
+              ...x,
+              debit: isCreditSide ? 0 : safeAmt,
+              credit: isCreditSide ? safeAmt : 0,
+              balance: null,
+            };
+          }
+          if (
+            oldGroupKey === '__shop_target__' ||
+            oldGroupKey === '__single_party__' ||
+            (xKey && (xKey === oldGroupKey || xKey === targetRowKey))
+          ) {
+            return { ...x, balance: null };
+          }
+          return x;
         })
       )
     );
-    clearStaleGroupClosingOnRowMutation(oldGroupKey);
+    clearStaleGroupClosingOnRowMutation(
+      oldGroupKey,
+      targetRow?.partyName ? [targetRow.partyName] : []
+    );
   };
 
   const handleCardRowToggleSide = (rowId: string, oldGroupKey: string) => {
+    const targetRow = rows.find((x) => x.id === rowId);
+    const targetRowKey = targetRow ? normalizePartyKey(targetRow.partyName) : '';
     setRows((prev) =>
       verifyMathRunningBalances(
         prev.map((x) => {
-          if (x.id !== rowId) return x;
-          const amt = x.debit > 0 ? x.debit : x.credit;
-          const wasCredit = x.credit > 0 && x.debit <= 0;
-          return {
-            ...x,
-            debit: wasCredit ? amt : 0,
-            credit: wasCredit ? 0 : amt,
-            balance: null,
-          };
+          const xKey = normalizePartyKey(x.partyName);
+          if (x.id === rowId) {
+            const amt = x.debit > 0 ? x.debit : x.credit;
+            const wasCredit = x.credit > 0 && x.debit <= 0;
+            return {
+              ...x,
+              debit: wasCredit ? amt : 0,
+              credit: wasCredit ? 0 : amt,
+              balance: null,
+            };
+          }
+          if (
+            oldGroupKey === '__shop_target__' ||
+            oldGroupKey === '__single_party__' ||
+            (xKey && (xKey === oldGroupKey || xKey === targetRowKey))
+          ) {
+            return { ...x, balance: null };
+          }
+          return x;
         })
       )
     );
-    clearStaleGroupClosingOnRowMutation(oldGroupKey);
+    clearStaleGroupClosingOnRowMutation(
+      oldGroupKey,
+      targetRow?.partyName ? [targetRow.partyName] : []
+    );
   };
 
   const handleCardRowDelete = (rowId: string, oldGroupKey: string) => {
+    const targetRow = rows.find((x) => x.id === rowId);
     handleDeleteExtractedRow(rowId);
-    clearStaleGroupClosingOnRowMutation(oldGroupKey);
+    clearStaleGroupClosingOnRowMutation(
+      oldGroupKey,
+      targetRow?.partyName ? [targetRow.partyName] : []
+    );
   };
 
   const handleAddManualRow = (prefill?: {
@@ -2149,7 +2261,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         );
         const balRawStr = String(findVal(['balance', 'closing', 'net']) || '').trim();
         const balSide = parseBalanceSide(balRawStr);
-        const balVal = balRawStr ? parseNumericAmount(balRawStr) : null;
+        const parsedBalVal = balRawStr ? parseNumericAmount(balRawStr) : null;
+        const singleSidedRow = (debitRaw > 0 && creditRaw === 0) || (creditRaw > 0 && debitRaw === 0);
+        const balVal =
+          parsedBalVal !== null && Math.abs(parsedBalVal) < 0.01 && singleSidedRow
+            ? null
+            : parsedBalVal;
 
         if (partyRaw && !hints.includes(partyRaw)) hints.push(partyRaw);
         if (isNoiseSummaryRow(partVal, debitRaw, creditRaw)) return;
@@ -2178,11 +2295,16 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       setPageAccountHints(hints);
       setPageReportTypes(hints.length > 1 ? ['multi_customer'] : ['single_customer']);
       const lastBal = verified[verified.length - 1]?.balance;
-      if (lastBal !== null && lastBal !== undefined) {
+      const calcExcelNet = Math.abs(
+        verified.reduce((s, r) => s + Number(r.debit || 0) - Number(r.credit || 0), 0)
+      );
+      if (lastBal !== null && lastBal !== undefined && (Math.abs(lastBal) > 0 || calcExcelNet === 0)) {
         setLastReportedClosingSignedDr(
           toSignedDr(lastBal, verified[verified.length - 1]?.balanceSide, 'Dr')
         );
         setDetectedClosingInput(String(Math.abs(lastBal)));
+      } else if (calcExcelNet > 0) {
+        setDetectedClosingInput(String(Math.round(calcExcelNet)));
       }
       setFeedback({
         type: 'ok',
@@ -2533,7 +2655,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
           perspective: g.perspective,
           openingSignedDr: g.openingSignedDr,
           calculatedSignedDr: g.calculatedSignedDr,
-          statementSignedDr: g.statementSignedDr,
+          statementSignedDr:
+            g.statementSignedDr !== null &&
+            (Math.abs(g.statementSignedDr) > 0 || Math.abs(g.calculatedSignedDr) === 0)
+              ? g.statementSignedDr
+              : null,
           rows: g.rows,
           sourceLabel:
             detectedMode === 'shop_account'
@@ -2700,23 +2826,25 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
       : null;
 
     const effectiveScannedSigned = isSwitchingAccount
-      ? alignedNewPartyClosing !== null
+      ? alignedNewPartyClosing !== null &&
+        (Math.abs(alignedNewPartyClosing) > 0 || Math.abs(recalculatedSigned) === 0)
         ? alignedNewPartyClosing
         : recalculatedSigned
-      : g.statementSignedDr !== null
+      : g.statementSignedDr !== null &&
+        (Math.abs(g.statementSignedDr) > 0 || Math.abs(g.calculatedSignedDr) === 0)
       ? g.perspective !== targetPerspective && g.statementSignedDr === g.calculatedSignedDr
         ? recalculatedSigned
         : g.statementSignedDr
+      : Math.abs(g.calculatedSignedDr) > 0 && g.perspective === targetPerspective
+      ? g.calculatedSignedDr
       : recalculatedSigned;
 
     const existingAction = opts?.keepExistingAction && !isSwitchingAccount ? g.balanceAction : null;
+    const hasNonZeroScanned = Math.abs(Math.round(effectiveScannedSigned)) > 0;
     const autoBalanceAction: BalanceActionMode =
       existingAction && existingAction !== 'new_account'
         ? existingAction
-        : !isSwitchingAccount &&
-          g.reconcileMode === 'exact_statement' &&
-          lastReportedClosingSignedDr !== null &&
-          g.rows.length > 1
+        : hasNonZeroScanned
         ? 'replace'
         : accBucket === 'bucket3'
         ? effectiveScannedSigned < 0
@@ -2913,6 +3041,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
     setFeedback(null);
     try {
       const resolvedMulti = resolveMultiAccountOverridesForGroup(g);
+      const safeStatementSigned =
+        effectiveStatementSignedDr !== null &&
+        (Math.abs(effectiveStatementSignedDr) > 0 || Math.abs(effectiveCalculatedSignedDr) === 0)
+          ? effectiveStatementSignedDr
+          : null;
+      const effectiveTargetSigned = safeStatementSigned ?? effectiveCalculatedSignedDr;
       const batch: AccountImportBatch = {
         partyName: resolvedMulti.effectivePartyName,
         matchedAccountId: g.matchedAccountId,
@@ -2923,12 +3057,12 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
         category: g.category,
         reconcileMode: g.reconcileMode,
         balanceAction: (g.selectedAccountIds.length > 0
-          ? g.balanceAction || 'add'
+          ? g.balanceAction || (Math.abs(effectiveTargetSigned) > 0 ? 'replace' : 'add')
           : 'new_account') as BalanceActionMode,
         perspective: g.perspective,
         openingSignedDr: g.openingSignedDr,
         calculatedSignedDr: effectiveCalculatedSignedDr,
-        statementSignedDr: effectiveStatementSignedDr,
+        statementSignedDr: safeStatementSigned,
         rows: effectiveRowsForGroup,
         sourceLabel:
           detectedMode === 'shop_account'
@@ -3802,7 +3936,10 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                     g.partyName.trim()
                   ));
               const scannedSigned =
-                g.statementSignedDr !== null ? g.statementSignedDr : g.calculatedSignedDr;
+                g.statementSignedDr !== null &&
+                (Math.abs(g.statementSignedDr) > 0 || Math.abs(g.calculatedSignedDr) === 0)
+                  ? g.statementSignedDr
+                  : g.calculatedSignedDr;
               const scannedAmountAbs = Math.abs(Math.round(scannedSigned));
 
               const addOutcome = matchedAcc
@@ -4842,11 +4979,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                       <div className="mt-0.5 flex items-center gap-1">
                         <input
                           type="number"
-                          value={
-                            g.statementSignedDr !== null
-                              ? Math.abs(Math.round(g.statementSignedDr))
-                              : Math.abs(Math.round(g.calculatedSignedDr))
-                          }
+                          value={Math.abs(Math.round(scannedSigned))}
                           onChange={(e) => {
                             const raw = e.target.value;
                             if (raw === '') {
@@ -5140,7 +5273,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                               ? Math.round(scannedAmountAbs / selectedAccountsForGroup.length)
                               : scannedAmountAbs;
                           const accSigned = scannedSigned < 0 ? -accAbs : accAbs;
-                          const previewAction: BalanceActionMode = g.balanceAction || 'add';
+                          const previewAction: BalanceActionMode =
+                            g.balanceAction || (scannedAmountAbs > 0 ? 'replace' : 'add');
                           const outcome =
                             accAbs > 0
                               ? computeBalanceActionOutcome({
@@ -5243,11 +5377,46 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
 
                         <p className="text-xs font-bold text-slate-900">
                           {isMultiAccountSelected
-                            ? `क्या सभी ${selectedAccountsForGroup.length} selected accounts में assigned amounts को Add (+), Minus (−), या Update / Replace करना है?`
-                            : `क्या ${formatINR(scannedAmountAbs)} Add (+) करना है, Minus (−) करना है, या ${addOutcome.currentDisplay} को ${formatINR(scannedAmountAbs)} से Update / Replace करना है?`}
+                            ? `क्या सभी ${selectedAccountsForGroup.length} selected accounts में assigned amounts को Update / Set, Add (+), या Minus (−) करना है?`
+                            : `क्या ${addOutcome.currentDisplay} को आज की entry ${formatINR(scannedAmountAbs)} से Update / Set करना है, या Add (+) / Minus (−) करना है?`}
                         </p>
 
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGroupOverrides((prev) => ({
+                                ...prev,
+                                [g.groupKey]: {
+                                  ...prev[g.groupKey],
+                                  matchConfirmed: true,
+                                  balanceAction: 'replace',
+                                },
+                              }))
+                            }
+                            className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                              g.balanceAction === 'replace'
+                                ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
+                                : 'border-blue-300 bg-white text-slate-900 hover:bg-blue-50'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 text-xs font-bold">
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              {isMultiAccountSelected
+                                ? `Update / Set (${selectedAccountsForGroup.length} Accounts)`
+                                : `Update Balance to ${formatINR(scannedAmountAbs)}`}
+                            </div>
+                            <div
+                              className={`mt-1 font-mono text-[11px] ${
+                                g.balanceAction === 'replace' ? 'text-blue-100' : 'text-slate-500'
+                              }`}
+                            >
+                              {isMultiAccountSelected
+                                ? `Set each selected account to its assigned ₹`
+                                : `${addOutcome.currentDisplay} → ${replaceOutcome.resultingDisplay}`}
+                            </div>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() =>
@@ -5262,8 +5431,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                             }
                             className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
                               g.balanceAction === 'add'
-                                ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
-                                : 'border-blue-300 bg-white text-slate-900 hover:bg-blue-50'
+                                ? 'border-indigo-700 bg-indigo-700 text-white shadow-xs'
+                                : 'border-indigo-200 bg-white text-slate-900 hover:bg-indigo-50'
                             }`}
                           >
                             <div className="flex items-center gap-1.5 text-xs font-bold">
@@ -5272,11 +5441,11 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                             </div>
                             <div
                               className={`mt-1 font-mono text-[11px] ${
-                                g.balanceAction === 'add' ? 'text-blue-100' : 'text-slate-500'
+                                g.balanceAction === 'add' ? 'text-indigo-100' : 'text-slate-500'
                               }`}
                             >
                               {isMultiAccountSelected
-                                ? `Apply per-account (+) to ${selectedAccountsForGroup.length} accounts`
+                                ? `Add per-account (+) to ${selectedAccountsForGroup.length} accounts`
                                 : `Result: ${addOutcome.resultingDisplay}`}
                             </div>
                           </button>
@@ -5309,43 +5478,8 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                               }`}
                             >
                               {isMultiAccountSelected
-                                ? `Apply per-account (−) to ${selectedAccountsForGroup.length} accounts`
+                                ? `Minus per-account (−) from ${selectedAccountsForGroup.length} accounts`
                                 : `Result: ${minusOutcome.resultingDisplay}`}
-                            </div>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setGroupOverrides((prev) => ({
-                                ...prev,
-                                [g.groupKey]: {
-                                  ...prev[g.groupKey],
-                                  matchConfirmed: true,
-                                  balanceAction: 'replace',
-                                },
-                              }))
-                            }
-                            className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-colors ${
-                              g.balanceAction === 'replace'
-                                ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
-                                : 'border-blue-300 bg-white text-slate-900 hover:bg-blue-50'
-                            }`}
-                          >
-                            <div className="flex items-center gap-1.5 text-xs font-bold">
-                              <RefreshCw className="h-3.5 w-3.5" />
-                              {isMultiAccountSelected
-                                ? `Update / Replace (${selectedAccountsForGroup.length} Accounts)`
-                                : `Update / Replace to ${formatINR(scannedAmountAbs)}`}
-                            </div>
-                            <div
-                              className={`mt-1 font-mono text-[11px] ${
-                                g.balanceAction === 'replace' ? 'text-blue-100' : 'text-slate-500'
-                              }`}
-                            >
-                              {isMultiAccountSelected
-                                ? `Set each selected account to its assigned ₹`
-                                : `Diff: ${formatINR(replaceOutcome.diffDisplayAmount)} → ${replaceOutcome.resultingDisplay}`}
                             </div>
                           </button>
                         </div>
@@ -5353,7 +5487,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                         {isMultiAccountSelected && multiAccountStep2Previews.length > 0 && (
                           <div className="rounded-lg border border-blue-200 bg-white p-2.5 space-y-1">
                             <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                              Selected Accounts Balance Preview ({g.balanceAction ? g.balanceAction.toUpperCase() : 'ADD PREVIEW'}):
+                              Selected Accounts Balance Preview ({g.balanceAction ? g.balanceAction.toUpperCase() : 'UPDATE PREVIEW'}):
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
                               {multiAccountStep2Previews.map((p) => (
@@ -5795,13 +5929,22 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                               const oldKey = normalizePartyKey(r.partyName);
                               const newVal = e.target.value;
                               const newKey = normalizePartyKey(newVal);
-                              const next = [...rows];
-                              next[realIdx] = { ...r, partyName: newVal, balance: null };
+                              const next = rows.map((rowItem, idx2) => {
+                                if (idx2 === realIdx) {
+                                  return { ...rowItem, partyName: newVal, balance: null };
+                                }
+                                const rk = normalizePartyKey(rowItem.partyName);
+                                if (rk && (rk === oldKey || rk === newKey)) {
+                                  return { ...rowItem, balance: null };
+                                }
+                                return rowItem;
+                              });
                               setRows(next);
-                              if (oldKey) clearStaleGroupClosingOnRowMutation(oldKey);
-                              if (newKey && newKey !== oldKey) {
-                                clearStaleGroupClosingOnRowMutation(newKey);
-                              }
+                              clearStaleGroupClosingOnRowMutation(oldKey, [
+                                r.partyName || '',
+                                newVal,
+                                newKey,
+                              ]);
                             }}
                             className={`w-full rounded border px-1.5 py-1 font-medium ${
                               !r.partyName?.trim() || isPlaceholderPartyLabel(r.partyName)
@@ -5841,10 +5984,18 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           value={r.debit}
                           onChange={(e) => {
                             if (realIdx < 0) return;
-                            const next = [...rows];
-                            next[realIdx] = { ...r, debit: Number(e.target.value || 0), balance: null };
+                            const oldKey = normalizePartyKey(r.partyName);
+                            const next = rows.map((rowItem, idx2) => {
+                              if (idx2 === realIdx) {
+                                return { ...rowItem, debit: Number(e.target.value || 0), balance: null };
+                              }
+                              if (oldKey && normalizePartyKey(rowItem.partyName) === oldKey) {
+                                return { ...rowItem, balance: null };
+                              }
+                              return rowItem;
+                            });
                             setRows(verifyMathRunningBalances(next));
-                            clearStaleGroupClosingOnRowMutation(normalizePartyKey(r.partyName));
+                            clearStaleGroupClosingOnRowMutation(oldKey, r.partyName ? [r.partyName] : []);
                           }}
                           className="w-24 rounded border border-slate-200 px-1.5 py-1 text-right text-rose-700 font-semibold"
                         />
@@ -5856,10 +6007,18 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
                           value={r.credit}
                           onChange={(e) => {
                             if (realIdx < 0) return;
-                            const next = [...rows];
-                            next[realIdx] = { ...r, credit: Number(e.target.value || 0), balance: null };
+                            const oldKey = normalizePartyKey(r.partyName);
+                            const next = rows.map((rowItem, idx2) => {
+                              if (idx2 === realIdx) {
+                                return { ...rowItem, credit: Number(e.target.value || 0), balance: null };
+                              }
+                              if (oldKey && normalizePartyKey(rowItem.partyName) === oldKey) {
+                                return { ...rowItem, balance: null };
+                              }
+                              return rowItem;
+                            });
                             setRows(verifyMathRunningBalances(next));
-                            clearStaleGroupClosingOnRowMutation(normalizePartyKey(r.partyName));
+                            clearStaleGroupClosingOnRowMutation(oldKey, r.partyName ? [r.partyName] : []);
                           }}
                           className="w-24 rounded border border-slate-200 px-1.5 py-1 text-right text-emerald-700 font-semibold"
                         />
