@@ -151,6 +151,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   const [receiveCustPhotoById, setReceiveCustPhotoById] = useState<Record<string, string>>({});
   const [receiveDepositorById, setReceiveDepositorById] = useState<Record<string, string>>({});
   const [receiveRequesterById, setReceiveRequesterById] = useState<Record<string, string>>({});
+  const [receiveTransferReceiverById, setReceiveTransferReceiverById] = useState<Record<string, string>>({});
+  const [receiveCashReceiverById, setReceiveCashReceiverById] = useState<Record<string, string>>({});
+  const [receiveCashGiverById, setReceiveCashGiverById] = useState<Record<string, string>>({});
   const [receiveDocPhotoById, setReceiveDocPhotoById] = useState<Record<string, string>>({});
   const [receiveGovDocTypeById, setReceiveGovDocTypeById] = useState<Record<string, GovDocType>>({});
   const [receiveGovDocLabelById, setReceiveGovDocLabelById] = useState<Record<string, string>>({});
@@ -230,6 +233,8 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   const [payDepositor, setPayDepositor] = useState('');
   const [payRequester, setPayRequester] = useState('');
   const [payTransferReceiver, setPayTransferReceiver] = useState('');
+  const [payCashReceiver, setPayCashReceiver] = useState('');
+  const [payCashGiver, setPayCashGiver] = useState('');
   const [payDocPhoto, setPayDocPhoto] = useState('');
   const [payGovDocType, setPayGovDocType] = useState<GovDocType>('aadhaar');
   const [payGovDocLabel, setPayGovDocLabel] = useState('');
@@ -401,17 +406,33 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     const cPhoto = receiveCustPhotoById[scanner.id] || '';
     const cDep = (receiveDepositorById[scanner.id] || '').trim();
     const cReq = (receiveRequesterById[scanner.id] || '').trim();
+    const cTransferRec = (receiveTransferReceiverById[scanner.id] || '').trim();
+    const cCashRec = (receiveCashReceiverById[scanner.id] || '').trim();
+    const cCashGiver = (receiveCashGiverById[scanner.id] || '').trim();
     const cDocPhoto = receiveDocPhotoById[scanner.id] || '';
     const cGovDocType: GovDocType = receiveGovDocTypeById[scanner.id] || 'aadhaar';
     const cGovDocLabel = (receiveGovDocLabelById[scanner.id] || '').trim();
     const cSignature = receiveSignatureById[scanner.id] || '';
     const hasCust = Boolean(
-      cName || cPhone || cIdRef || cPhoto || cDep || cReq || cDocPhoto || cSignature
+      cName ||
+        cPhone ||
+        cIdRef ||
+        cPhoto ||
+        cDep ||
+        cReq ||
+        cTransferRec ||
+        cCashRec ||
+        cCashGiver ||
+        cDocPhoto ||
+        cSignature
     );
     const crossNote = [
       customNote,
-      cDep ? `Karwaya: ${cDep}` : '',
-      cReq ? `Mangwaya: ${cReq}` : '',
+      cDep ? `Kisne Dalwaya: ${cDep}` : '',
+      cTransferRec ? `Kisko Dalwaya/Transfer: ${cTransferRec}` : '',
+      cReq ? `Kisse Mangwaya: ${cReq}` : '',
+      cCashRec ? `Cash Kisne Liya: ${cCashRec}` : '',
+      cCashGiver ? `Cash Kisne Diya: ${cCashGiver}` : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -438,7 +459,7 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       timestamp: new Date().toISOString(),
       customerRegisterMeta: hasCust
         ? {
-            customerName: cName || cDep || cReq || undefined,
+            customerName: cName || cDep || cReq || cCashRec || cCashGiver || cTransferRec || undefined,
             customerPhone: cPhone || undefined,
             idOrRef: cIdRef || undefined,
             customerPhotoDataUrl: cPhoto || undefined,
@@ -449,6 +470,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
             serviceType: 'UPI',
             depositorName: cDep || undefined,
             requesterName: cReq || undefined,
+            transferReceiverName: cTransferRec || undefined,
+            cashReceiverName: cCashRec || undefined,
+            cashGiverName: cCashGiver || undefined,
           }
         : undefined,
       kycCustomer: hasCust
@@ -457,6 +481,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
               cName ||
               cDep ||
               cReq ||
+              cCashRec ||
+              cCashGiver ||
+              cTransferRec ||
               (cPhone || cIdRef ? `Customer (${cPhone || cIdRef})` : 'Walk-in Customer'),
             phone: cPhone,
             aadhaarLast4: '',
@@ -482,6 +509,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     setReceiveCustPhotoById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveDepositorById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveRequesterById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveTransferReceiverById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveCashReceiverById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveCashGiverById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveDocPhotoById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveGovDocTypeById((prev) => ({ ...prev, [scanner.id]: 'aadhaar' }));
     setReceiveGovDocLabelById((prev) => ({ ...prev, [scanner.id]: '' }));
@@ -623,6 +653,8 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     const cleanPayDep = payDepositor.trim();
     const cleanPayReq = payRequester.trim();
     const cleanPayRec = payTransferReceiver.trim();
+    const cleanPayCashRec = payCashReceiver.trim();
+    const cleanPayCashGiver = payCashGiver.trim();
     const finalNote = [
       purposeMeta.label,
       isMoneyTransfer && cashGallaAcc
@@ -632,9 +664,11 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
         : receiverSummary
         ? `To: ${receiverSummary}`
         : '',
-      cleanPayDep ? `Karwaya: ${cleanPayDep}` : '',
-      cleanPayReq ? `Mangwaya: ${cleanPayReq}` : '',
-      cleanPayRec ? `Transfer To: ${cleanPayRec}` : '',
+      cleanPayDep ? `Kisne Dalwaya: ${cleanPayDep}` : '',
+      cleanPayRec ? `Kisko Dalwaya/Transfer: ${cleanPayRec}` : '',
+      cleanPayReq ? `Kisse Mangwaya: ${cleanPayReq}` : '',
+      cleanPayCashRec ? `Cash Kisne Liya: ${cleanPayCashRec}` : '',
+      cleanPayCashGiver ? `Cash Kisne Diya: ${cleanPayCashGiver}` : '',
       comm > 0 ? `Commission: ${formatINR(comm)}` : '',
       commGallaTag,
       commVyaparTag,
@@ -657,7 +691,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
         paySignature ||
         cleanPayDep ||
         cleanPayReq ||
-        cleanPayRec
+        cleanPayRec ||
+        cleanPayCashRec ||
+        cleanPayCashGiver
     );
 
     onTriggerConfirm({
@@ -684,7 +720,13 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       customerRegisterMeta: hasCust
         ? {
             customerName:
-              receiverName.trim() || cleanPayDep || cleanPayReq || cleanPayRec || undefined,
+              receiverName.trim() ||
+              cleanPayDep ||
+              cleanPayReq ||
+              cleanPayCashRec ||
+              cleanPayCashGiver ||
+              cleanPayRec ||
+              undefined,
             customerPhone: derivedPhone || undefined,
             idOrRef: derivedRef || undefined,
             customerPhotoDataUrl: payCustPhoto || undefined,
@@ -696,6 +738,8 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
             depositorName: cleanPayDep || undefined,
             requesterName: cleanPayReq || undefined,
             transferReceiverName: cleanPayRec || receiverName.trim() || undefined,
+            cashReceiverName: cleanPayCashRec || undefined,
+            cashGiverName: cleanPayCashGiver || undefined,
           }
         : undefined,
       kycCustomer: hasCust
@@ -704,6 +748,8 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
               receiverName.trim() ||
               cleanPayDep ||
               cleanPayReq ||
+              cleanPayCashRec ||
+              cleanPayCashGiver ||
               cleanPayRec ||
               (derivedPhone || derivedRef
                 ? `Customer (${derivedPhone || derivedRef})`
@@ -738,6 +784,8 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     setPayDepositor('');
     setPayRequester('');
     setPayTransferReceiver('');
+    setPayCashReceiver('');
+    setPayCashGiver('');
     setReceiverManualExternal(false);
   };
 
@@ -1332,8 +1380,17 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                             onChange={(e) =>
                               setReceiveDepositorById((prev) => ({ ...prev, [sc.id]: e.target.value }))
                             }
-                            placeholder="Jisne Dalwaya / Karwaya (Sender)"
-                            className="h-8 rounded-md border border-indigo-200 bg-white px-2 text-[11px]"
+                            placeholder="Kisne Dalwaya"
+                            className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px]"
+                          />
+                          <input
+                            type="text"
+                            value={receiveTransferReceiverById[sc.id] || ''}
+                            onChange={(e) =>
+                              setReceiveTransferReceiverById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                            }
+                            placeholder="Kisko Dalwaya / Transfer Kiya"
+                            className="h-8 rounded-md border border-blue-200 bg-white px-2 text-[11px]"
                           />
                           <input
                             type="text"
@@ -1341,8 +1398,26 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                             onChange={(e) =>
                               setReceiveRequesterById((prev) => ({ ...prev, [sc.id]: e.target.value }))
                             }
-                            placeholder="Jisne Mangwaya / Cash Liya (Requester)"
-                            className="h-8 rounded-md border border-indigo-200 bg-white px-2 text-[11px]"
+                            placeholder="Kisse Mangwaya"
+                            className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px]"
+                          />
+                          <input
+                            type="text"
+                            value={receiveCashReceiverById[sc.id] || ''}
+                            onChange={(e) =>
+                              setReceiveCashReceiverById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                            }
+                            placeholder="Cash Kisne Liya"
+                            className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px]"
+                          />
+                          <input
+                            type="text"
+                            value={receiveCashGiverById[sc.id] || ''}
+                            onChange={(e) =>
+                              setReceiveCashGiverById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                            }
+                            placeholder="Cash Kisne Diya"
+                            className="h-8 sm:col-span-2 rounded-md border border-slate-300 bg-white px-2 text-[11px]"
                           />
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -1650,28 +1725,67 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                 />
               )}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input
-                type="text"
-                value={payDepositor}
-                onChange={(e) => setPayDepositor(e.target.value)}
-                placeholder="Jisne Cash Diya / Karwaya (Depositor)"
-                className="h-8 rounded-lg border border-indigo-200 bg-white px-2.5 text-xs"
-              />
-              <input
-                type="text"
-                value={payRequester}
-                onChange={(e) => setPayRequester(e.target.value)}
-                placeholder="Jisne Mangwaya / Cash Liya (Requester)"
-                className="h-8 rounded-lg border border-indigo-200 bg-white px-2.5 text-xs"
-              />
-              <input
-                type="text"
-                value={payTransferReceiver}
-                onChange={(e) => setPayTransferReceiver(e.target.value)}
-                placeholder="Kisko Transfer Kiya (Beneficiary)"
-                className="h-8 rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+              <div>
+                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                  Kisne Dalwaya
+                </label>
+                <input
+                  type="text"
+                  value={payDepositor}
+                  onChange={(e) => setPayDepositor(e.target.value)}
+                  placeholder="Depositor / Sender"
+                  className="h-8 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-0.5 block text-[10px] font-semibold text-blue-800">
+                  Kisko Dalwaya / Transfer Kiya
+                </label>
+                <input
+                  type="text"
+                  value={payTransferReceiver}
+                  onChange={(e) => setPayTransferReceiver(e.target.value)}
+                  placeholder="Beneficiary / Receiver"
+                  className="h-8 w-full rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                  Kisse Mangwaya
+                </label>
+                <input
+                  type="text"
+                  value={payRequester}
+                  onChange={(e) => setPayRequester(e.target.value)}
+                  placeholder="Who requested"
+                  className="h-8 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                  Cash Kisne Liya
+                </label>
+                <input
+                  type="text"
+                  value={payCashReceiver}
+                  onChange={(e) => setPayCashReceiver(e.target.value)}
+                  placeholder="Who took cash"
+                  className="h-8 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                  Cash Kisne Diya
+                </label>
+                <input
+                  type="text"
+                  value={payCashGiver}
+                  onChange={(e) => setPayCashGiver(e.target.value)}
+                  placeholder="Who gave cash"
+                  className="h-8 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                />
+              </div>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <button

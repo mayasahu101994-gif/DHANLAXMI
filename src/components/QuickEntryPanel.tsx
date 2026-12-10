@@ -169,7 +169,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [depositorName, setDepositorName] = useState('');
   const [requesterName, setRequesterName] = useState('');
   const [transferReceiverName, setTransferReceiverName] = useState('');
-  const [crossPersonOpen, setCrossPersonOpen] = useState(false);
+  const [cashReceiverName, setCashReceiverName] = useState('');
+  const [cashGiverName, setCashGiverName] = useState('');
 
   // Optional Customer KYC Drawer + Quick Lookup
   const [kycOpen, setKycOpen] = useState(false);
@@ -189,7 +190,6 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [custGovDocType, setCustGovDocType] = useState<GovDocType>('aadhaar');
   const [custGovDocLabel, setCustGovDocLabel] = useState('');
   const [custSignature, setCustSignature] = useState('');
-  const [proofDrawerOpen, setProofDrawerOpen] = useState(false);
   const [lastSavedKyc, setLastSavedKyc] = useState<WalkInCustomer | null>(null);
 
   const [kycLookupOpen, setKycLookupOpen] = useState(false);
@@ -227,6 +227,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [upiQuickDepositor, setUpiQuickDepositor] = useState('');
   const [upiQuickRequester, setUpiQuickRequester] = useState('');
   const [upiQuickTransferReceiver, setUpiQuickTransferReceiver] = useState('');
+  const [upiQuickCashReceiver, setUpiQuickCashReceiver] = useState('');
+  const [upiQuickCashGiver, setUpiQuickCashGiver] = useState('');
 
   const receiptInputRef = useRef<HTMLInputElement>(null);
   const kycPhotoRef = useRef<HTMLInputElement>(null);
@@ -616,6 +618,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     setDepositorName('');
     setRequesterName('');
     setTransferReceiverName('');
+    setCashReceiverName('');
+    setCashGiverName('');
     setLoadedKycId(undefined);
     setLoadedKycSupabaseId(undefined);
     setCustName('');
@@ -631,7 +635,6 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     setCustGovDocType('aadhaar');
     setCustGovDocLabel('');
     setCustSignature('');
-    setProofDrawerOpen(false);
   };
 
   const executePostEntry = async (
@@ -678,6 +681,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       const cleanDepositor = depositorName.trim();
       const cleanRequester = requesterName.trim();
       const cleanTransferReceiver = transferReceiverName.trim();
+      const cleanCashReceiver = cashReceiverName.trim();
+      const cleanCashGiver = cashGiverName.trim();
       const cleanCardInfo = cardInfoText.trim();
 
       const hasRegisterMeta = Boolean(
@@ -695,6 +700,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           cleanDepositor ||
           cleanRequester ||
           cleanTransferReceiver ||
+          cleanCashReceiver ||
+          cleanCashGiver ||
           loadedKycId
       );
 
@@ -704,6 +711,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         quickParsed.name ||
         cleanDepositor ||
         cleanRequester ||
+        cleanCashReceiver ||
+        cleanCashGiver ||
         cleanTransferReceiver ||
         undefined;
       const regPhone = custPhone.trim() || quickParsed.phone || undefined;
@@ -777,6 +786,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 depositorName: cleanDepositor || undefined,
                 requesterName: cleanRequester || undefined,
                 transferReceiverName: showTransferReceiver ? cleanTransferReceiver || undefined : undefined,
+                cashReceiverName: cleanCashReceiver || undefined,
+                cashGiverName: cleanCashGiver || undefined,
                 payoutType: isCardEntry
                   ? cardPayoutType
                   : resolvedMode === 'aeps'
@@ -831,6 +842,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           customerQuickInfo.trim() ||
           cleanDepositor ||
           cleanRequester ||
+          cleanCashReceiver ||
+          cleanCashGiver ||
           (resolvedMode === 'debit' || resolvedMode === 'credit'
             ? fromAccObj?.name
             : toAccObj?.name) ||
@@ -949,9 +962,11 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
     const roleNoteParts = [
       cardInfoText.trim() ? `Card: ${cardInfoText.trim()}` : '',
-      depositorName.trim() ? `Karwaya/Cash Diya: ${depositorName.trim()}` : '',
-      requesterName.trim() ? `Mangwaya/Cash Liya: ${requesterName.trim()}` : '',
-      transferReceiverName.trim() ? `Transfer To: ${transferReceiverName.trim()}` : '',
+      depositorName.trim() ? `Kisne Dalwaya: ${depositorName.trim()}` : '',
+      transferReceiverName.trim() ? `Kisko Dalwaya/Transfer: ${transferReceiverName.trim()}` : '',
+      requesterName.trim() ? `Kisse Mangwaya: ${requesterName.trim()}` : '',
+      cashReceiverName.trim() ? `Cash Kisne Liya: ${cashReceiverName.trim()}` : '',
+      cashGiverName.trim() ? `Cash Kisne Diya: ${cashGiverName.trim()}` : '',
       mode === 'credit_card' || mode === 'debit_card'
         ? cardPayoutType === 'cash_diya'
           ? 'Payout: Cash Diya'
@@ -973,7 +988,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         loadedKycId ||
         depositorName.trim() ||
         requesterName.trim() ||
-        transferReceiverName.trim()
+        transferReceiverName.trim() ||
+        cashReceiverName.trim() ||
+        cashGiverName.trim()
     );
     const cleanFullAadhaar = custAadhaarFull.replace(/\D/g, '').slice(0, 12);
 
@@ -1786,30 +1803,67 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <input
-                type="text"
-                value={upiQuickDepositor}
-                onChange={(e) => setUpiQuickDepositor(e.target.value)}
-                placeholder="Jisne Cash Diya / Karwaya (Depositor)"
-                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-              />
-              <input
-                type="text"
-                value={upiQuickRequester}
-                onChange={(e) => setUpiQuickRequester(e.target.value)}
-                placeholder="Jisne Mangwaya / Cash Liya (Requester)"
-                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-              />
-              {upiQuickMode === 'upi_debit' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
+              <div>
+                <label className="mb-1 block text-[10px] font-semibold text-slate-600">
+                  Kisne Dalwaya
+                </label>
+                <input
+                  type="text"
+                  value={upiQuickDepositor}
+                  onChange={(e) => setUpiQuickDepositor(e.target.value)}
+                  placeholder="Depositor / Sender"
+                  className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] font-semibold text-blue-800">
+                  Kisko Dalwaya / Transfer Kiya
+                </label>
                 <input
                   type="text"
                   value={upiQuickTransferReceiver}
                   onChange={(e) => setUpiQuickTransferReceiver(e.target.value)}
-                  placeholder="Kisko Transfer Kiya (Beneficiary)"
-                  className="h-9 rounded-lg border border-blue-200 bg-blue-50/30 px-2.5 text-xs"
+                  placeholder="Beneficiary / Receiver"
+                  className="h-9 w-full rounded-lg border border-blue-200 bg-blue-50/30 px-2.5 text-xs"
                 />
-              )}
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] font-semibold text-slate-600">
+                  Kisse Mangwaya
+                </label>
+                <input
+                  type="text"
+                  value={upiQuickRequester}
+                  onChange={(e) => setUpiQuickRequester(e.target.value)}
+                  placeholder="Requester"
+                  className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] font-semibold text-slate-600">
+                  Cash Kisne Liya
+                </label>
+                <input
+                  type="text"
+                  value={upiQuickCashReceiver}
+                  onChange={(e) => setUpiQuickCashReceiver(e.target.value)}
+                  placeholder="Who took cash"
+                  className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] font-semibold text-slate-600">
+                  Cash Kisne Diya
+                </label>
+                <input
+                  type="text"
+                  value={upiQuickCashGiver}
+                  onChange={(e) => setUpiQuickCashGiver(e.target.value)}
+                  placeholder="Who gave cash"
+                  className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                />
+              </div>
             </div>
 
             {(upiQuickProofOpen || upiQuickSignature || upiQuickDocPhoto) && (
@@ -1851,7 +1905,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     upiQuickGovDocLabel.trim() ||
                     upiQuickDepositor.trim() ||
                     upiQuickRequester.trim() ||
-                    upiQuickTransferReceiver.trim()
+                    upiQuickTransferReceiver.trim() ||
+                    upiQuickCashReceiver.trim() ||
+                    upiQuickCashGiver.trim()
                 );
                 const regMeta: CustomerRegisterDraftMeta | undefined = hasRegCust
                   ? {
@@ -1859,6 +1915,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                         upiQuickCustName.trim() ||
                         upiQuickDepositor.trim() ||
                         upiQuickRequester.trim() ||
+                        upiQuickCashReceiver.trim() ||
+                        upiQuickCashGiver.trim() ||
                         upiQuickTransferReceiver.trim() ||
                         undefined,
                       customerPhone: upiQuickCustPhone.trim() || undefined,
@@ -1874,20 +1932,21 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                       serviceType: 'UPI' as const,
                       depositorName: upiQuickDepositor.trim() || undefined,
                       requesterName: upiQuickRequester.trim() || undefined,
-                      transferReceiverName:
-                        upiQuickMode === 'upi_debit'
-                          ? upiQuickTransferReceiver.trim() || undefined
-                          : undefined,
+                      transferReceiverName: upiQuickTransferReceiver.trim() || undefined,
+                      cashReceiverName: upiQuickCashReceiver.trim() || undefined,
+                      cashGiverName: upiQuickCashGiver.trim() || undefined,
                     }
                   : undefined;
 
                 const upiCrossNote = [
                   upiQuickNote.trim(),
-                  upiQuickDepositor.trim() ? `Karwaya: ${upiQuickDepositor.trim()}` : '',
-                  upiQuickRequester.trim() ? `Mangwaya: ${upiQuickRequester.trim()}` : '',
-                  upiQuickMode === 'upi_debit' && upiQuickTransferReceiver.trim()
-                    ? `Transfer To: ${upiQuickTransferReceiver.trim()}`
+                  upiQuickDepositor.trim() ? `Kisne Dalwaya: ${upiQuickDepositor.trim()}` : '',
+                  upiQuickTransferReceiver.trim()
+                    ? `Kisko Dalwaya/Transfer: ${upiQuickTransferReceiver.trim()}`
                     : '',
+                  upiQuickRequester.trim() ? `Kisse Mangwaya: ${upiQuickRequester.trim()}` : '',
+                  upiQuickCashReceiver.trim() ? `Cash Kisne Liya: ${upiQuickCashReceiver.trim()}` : '',
+                  upiQuickCashGiver.trim() ? `Cash Kisne Diya: ${upiQuickCashGiver.trim()}` : '',
                 ]
                   .filter(Boolean)
                   .join(' · ');
@@ -1919,6 +1978,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                             upiQuickCustName.trim() ||
                             upiQuickDepositor.trim() ||
                             upiQuickRequester.trim() ||
+                            upiQuickCashReceiver.trim() ||
+                            upiQuickCashGiver.trim() ||
+                            upiQuickTransferReceiver.trim() ||
                             `Customer (${upiQuickCustPhone.trim() || upiQuickCustIdRef.trim()})`,
                           phone: upiQuickCustPhone.trim(),
                           aadhaarLast4: '',
@@ -1967,6 +2029,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                             upiQuickCustName.trim() ||
                             upiQuickDepositor.trim() ||
                             upiQuickRequester.trim() ||
+                            upiQuickCashReceiver.trim() ||
+                            upiQuickCashGiver.trim() ||
                             upiQuickTransferReceiver.trim() ||
                             `Customer (${upiQuickCustPhone.trim() || upiQuickCustIdRef.trim()})`,
                           phone: upiQuickCustPhone.trim(),
@@ -2004,6 +2068,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 setUpiQuickDepositor('');
                 setUpiQuickRequester('');
                 setUpiQuickTransferReceiver('');
+                setUpiQuickCashReceiver('');
+                setUpiQuickCashGiver('');
                 setUpiQuickManualExternal(false);
                 setUpiQuickIncludeCashComm(true);
                 setUpiQuickIncludeVyaparComm(true);
@@ -2137,13 +2203,22 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   <label className="block text-xs font-medium text-slate-600">
                     Customer Name / Mobile (Register)
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setKycLookupOpen(true)}
-                    className="text-[11px] font-semibold text-indigo-700 hover:underline"
-                  >
-                    🔍 Lookup Saved KYC
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setKycOpen(true)}
+                      className="text-[11px] font-semibold text-blue-700 hover:underline"
+                    >
+                      + Roles / KYC
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setKycLookupOpen(true)}
+                      className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                    >
+                      🔍 Lookup Saved KYC
+                    </button>
+                  </div>
                 </div>
                 <input
                   type="text"
@@ -2297,13 +2372,22 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   <label className="block text-xs font-medium text-slate-600">
                     Customer Name / Mobile (Register)
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setKycLookupOpen(true)}
-                    className="text-[11px] font-semibold text-indigo-700 hover:underline"
-                  >
-                    🔍 Lookup Saved KYC
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setKycOpen(true)}
+                      className="text-[11px] font-semibold text-blue-700 hover:underline"
+                    >
+                      + Roles / KYC
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setKycLookupOpen(true)}
+                      className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                    >
+                      🔍 Lookup Saved KYC
+                    </button>
+                  </div>
                 </div>
                 <input
                   type="text"
@@ -2555,13 +2639,22 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   <label className="block text-xs font-medium text-slate-600">
                     Customer Name / Mobile (Register)
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setKycLookupOpen(true)}
-                    className="text-[11px] font-semibold text-indigo-700 hover:underline"
-                  >
-                    🔍 Lookup KYC
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setKycOpen(true)}
+                      className="text-[11px] font-semibold text-blue-700 hover:underline"
+                    >
+                      + Roles / KYC
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setKycLookupOpen(true)}
+                      className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                    >
+                      🔍 Lookup KYC
+                    </button>
+                  </div>
                 </div>
                 <input
                   type="text"
@@ -2599,117 +2692,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           </div>
         )}
 
-        {(mode === 'aeps' || mode === 'dmt' || mode === 'credit_card' || mode === 'debit_card') && (
-          <div className="space-y-3">
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCrossPersonOpen((v) => !v)}
-                  className="flex items-center gap-1.5 text-xs font-bold text-indigo-950"
-                >
-                  <span>
-                    👥 Cross-Person Entry (Kisne Karwaya / Mangwaya
-                    {mode === 'dmt' || (isCardMode && cardPayoutType === 'account_transfer')
-                      ? ' / Kisko Transfer Kiya'
-                      : ''}
-                    )
-                  </span>
-                  <span className="text-[11px] font-semibold text-indigo-700">
-                    {crossPersonOpen ? 'Hide' : 'Optional'}
-                  </span>
-                </button>
-                <div className="flex flex-wrap items-center gap-2">
-                  {(depositorName.trim() || requesterName.trim() || transferReceiverName.trim()) && (
-                    <span className="text-[11px] font-semibold text-emerald-700">
-                      ✓ Roles Recorded for Customer Register
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setProofDrawerOpen((v) => !v)}
-                    className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
-                      custSignature || custDocPhoto
-                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                        : 'border-indigo-300 bg-white text-indigo-900 hover:bg-indigo-100'
-                    }`}
-                  >
-                    ✍️ {proofDrawerOpen ? 'Hide Signature & Gov Doc' : custSignature || custDocPhoto ? 'Signature / Gov Doc ✓' : '+ Add Digital Signature & Gov Doc'}
-                  </button>
-                </div>
-              </div>
-
-              {(crossPersonOpen ||
-                depositorName ||
-                requesterName ||
-                transferReceiverName ||
-                isCardMode ||
-                mode === 'dmt') && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                      Jisne Cash Diya / Karwaya (Depositor / Sender)
-                    </label>
-                    <input
-                      type="text"
-                      value={depositorName}
-                      onChange={(e) => setDepositorName(e.target.value)}
-                      placeholder="e.g. Ramesh (Jo aaya / karwaya)"
-                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                      Jisne Mangwaya / Cash Liya (Requester / Receiver)
-                    </label>
-                    <input
-                      type="text"
-                      value={requesterName}
-                      onChange={(e) => setRequesterName(e.target.value)}
-                      placeholder="e.g. Suresh (Jisne mangwaya / cash liya)"
-                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-                    />
-                  </div>
-                  {(mode === 'dmt' ||
-                    (isCardMode && cardPayoutType === 'account_transfer') ||
-                    crossPersonOpen) && (
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-blue-800">
-                        Kisko Transfer Kiya (Beneficiary / A/c Holder)
-                      </label>
-                      <input
-                        type="text"
-                        value={transferReceiverName}
-                        onChange={(e) => setTransferReceiverName(e.target.value)}
-                        placeholder="e.g. Mahesh (Jiske account me gaya)"
-                        className="h-9 w-full rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {(proofDrawerOpen || custSignature || custDocPhoto) && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-indigo-200/70">
-                  <DigitalSignaturePad
-                    value={custSignature}
-                    onChange={setCustSignature}
-                    compact
-                  />
-                  <GovDocPicker
-                    docType={custGovDocType}
-                    onDocTypeChange={setCustGovDocType}
-                    docLabel={custGovDocLabel}
-                    onDocLabelChange={setCustGovDocLabel}
-                    docPhotoDataUrl={custDocPhoto}
-                    onDocPhotoChange={setCustDocPhoto}
-                    compact
-                  />
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+        {/* Unified Cross-Person Roles, Signature & Gov Doc are integrated inside the Customer KYC section below */}
 
         {mode === 'debit' && (
           <div className="space-y-3">
@@ -3134,7 +3117,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           );
         })()}
 
-        {/* Collapsible KYC Row */}
+        {/* Unified Customer KYC + Cross-Person Roles + Photo + Signature + Gov Doc */}
         <div>
           <button
             type="button"
@@ -3143,9 +3126,34 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           >
             <span className="flex items-center gap-2 truncate">
               <UserCheck className="h-4 w-4 text-blue-700 shrink-0" />
-              {loadedKycId && custName
-                ? `✓ KYC Loaded: ${custName}${custPhone ? ` (${custPhone})` : ''}`
-                : '📷 Add Customer Photo & KYC (Optional — Or Lookup Saved Customer)'}
+              {(() => {
+                const roleFilledCount = [
+                  depositorName,
+                  transferReceiverName,
+                  requesterName,
+                  cashReceiverName,
+                  cashGiverName,
+                ].filter((v) => v.trim().length > 0).length;
+                const proofCount =
+                  (custPhoto ? 1 : 0) + (custSignature ? 1 : 0) + (custDocPhoto ? 1 : 0);
+                if (loadedKycId && custName) {
+                  return `✓ Customer KYC: ${custName}${custPhone ? ` (${custPhone})` : ''}${
+                    roleFilledCount > 0 ? ` · ${roleFilledCount} Roles` : ''
+                  }${proofCount > 0 ? ` · ${proofCount} Proofs` : ''}`;
+                }
+                if (roleFilledCount > 0 || proofCount > 0 || custName.trim()) {
+                  return `✓ Customer KYC & Cross-Person Details (${[
+                    custName.trim() || '',
+                    roleFilledCount > 0 ? `${roleFilledCount} Cross-Person Roles` : '',
+                    custPhoto ? 'Photo' : '',
+                    custSignature ? 'Sign' : '',
+                    custDocPhoto ? 'Gov Doc' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')})`;
+                }
+                return '📷 Customer KYC, Cross-Person Roles (Dalwaya / Mangwaya / Cash), Photo, Signature & Gov Doc';
+              })()}
             </span>
             <span className="inline-flex items-center gap-1 text-slate-500 shrink-0">
               {kycOpen ? 'Collapse' : 'Expand'}
@@ -3154,10 +3162,10 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           </button>
 
           {kycOpen && (
-            <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-slate-700">
-                  Customer KYC (Synced to Supabase Vault · Auto-compressed &lt;150KB + A4 Proof Slip)
+                  Customer KYC &amp; Cross-Person Details (Synced to Supabase · Register + A4 KYC Slip)
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -3184,6 +3192,86 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     <Upload className="h-3.5 w-3.5" />
                     {custPhoto ? 'Change Photo' : 'Capture / Upload Photo (<150KB)'}
                   </button>
+                </div>
+              </div>
+
+              {/* All 5 Cross-Person Roles Directly Inside Customer KYC */}
+              <div className="rounded-xl border border-indigo-200 bg-white p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-indigo-950">
+                    👥 Cross-Person Roles (Optional — All 5 Roles Logged to Customer Register)
+                  </span>
+                  {(depositorName.trim() ||
+                    transferReceiverName.trim() ||
+                    requesterName.trim() ||
+                    cashReceiverName.trim() ||
+                    cashGiverName.trim()) && (
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      ✓ Recorded for Register
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Kisne Dalwaya
+                    </label>
+                    <input
+                      type="text"
+                      value={depositorName}
+                      onChange={(e) => setDepositorName(e.target.value)}
+                      placeholder="Depositor / Sender"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-blue-800">
+                      Kisko Dalwaya / Transfer Kiya
+                    </label>
+                    <input
+                      type="text"
+                      value={transferReceiverName}
+                      onChange={(e) => setTransferReceiverName(e.target.value)}
+                      placeholder="Beneficiary / A/c"
+                      className="h-9 w-full rounded-lg border border-blue-200 bg-blue-50/20 px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Kisse Mangwaya
+                    </label>
+                    <input
+                      type="text"
+                      value={requesterName}
+                      onChange={(e) => setRequesterName(e.target.value)}
+                      placeholder="Who requested"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Cash Kisne Liya
+                    </label>
+                    <input
+                      type="text"
+                      value={cashReceiverName}
+                      onChange={(e) => setCashReceiverName(e.target.value)}
+                      placeholder="Who took cash"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Cash Kisne Diya
+                    </label>
+                    <input
+                      type="text"
+                      value={cashGiverName}
+                      onChange={(e) => setCashGiverName(e.target.value)}
+                      placeholder="Who gave cash"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
                 </div>
               </div>
 

@@ -119,6 +119,8 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
   const [formDepositor, setFormDepositor] = useState('');
   const [formRequester, setFormRequester] = useState('');
   const [formTransferReceiver, setFormTransferReceiver] = useState('');
+  const [formCashReceiver, setFormCashReceiver] = useState('');
+  const [formCashGiver, setFormCashGiver] = useState('');
   const [formPayoutType, setFormPayoutType] = useState<'' | CardPayoutType>('');
   const [formCardInfo, setFormCardInfo] = useState('');
   const [formNote, setFormNote] = useState('');
@@ -187,6 +189,8 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
     setFormDepositor('');
     setFormRequester('');
     setFormTransferReceiver('');
+    setFormCashReceiver('');
+    setFormCashGiver('');
     setFormPayoutType('');
     setFormCardInfo('');
     setFormNote('');
@@ -218,6 +222,8 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
     setFormDepositor(entry.depositorName || '');
     setFormRequester(entry.requesterName || '');
     setFormTransferReceiver(entry.transferReceiverName || '');
+    setFormCashReceiver(entry.cashReceiverName || '');
+    setFormCashGiver(entry.cashGiverName || '');
     setFormPayoutType(entry.payoutType || '');
     setFormCardInfo(entry.cardInfo || '');
     setFormNote(entry.note || '');
@@ -280,7 +286,9 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
       !formSignature &&
       !formDepositor.trim() &&
       !formRequester.trim() &&
-      !formTransferReceiver.trim()
+      !formTransferReceiver.trim() &&
+      !formCashReceiver.trim() &&
+      !formCashGiver.trim()
     ) {
       setFormError(
         'Please enter Customer Name, Mobile, ID/UTR, Photo, Signature, Gov Doc, or Cross-Person role.'
@@ -301,8 +309,10 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         customerName:
           formName.trim() ||
           formDepositor.trim() ||
-          formRequester.trim() ||
           formTransferReceiver.trim() ||
+          formRequester.trim() ||
+          formCashReceiver.trim() ||
+          formCashGiver.trim() ||
           (formPhone.trim()
             ? `Customer (${formPhone.trim()})`
             : formIdRef.trim()
@@ -321,6 +331,8 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         depositorName: formDepositor.trim() || undefined,
         requesterName: formRequester.trim() || undefined,
         transferReceiverName: formTransferReceiver.trim() || undefined,
+        cashReceiverName: formCashReceiver.trim() || undefined,
+        cashGiverName: formCashGiver.trim() || undefined,
         payoutType: formPayoutType || undefined,
         cardInfo: formCardInfo.trim() || undefined,
         note: formNote.trim() || undefined,
@@ -611,7 +623,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         </div>
       </div>
 
-      {/* Single-Line Horizontal Register Table */}
+      {/* Unified Details Register Table */}
       <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
         {filteredEntries.length === 0 ? (
           <div className="py-12 px-4 text-center space-y-2">
@@ -627,214 +639,258 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-900 text-white whitespace-nowrap">
-                  <th className="px-3 py-2.5 font-bold text-center w-16">Photo</th>
-                  <th className="px-3 py-2.5 font-bold text-center w-24">Signature</th>
-                  <th className="px-3 py-2.5 font-bold text-center w-28">Gov Doc</th>
-                  <th className="px-3 py-2.5 font-bold">Date &amp; Time</th>
-                  <th className="px-3 py-2.5 font-bold text-center">Service</th>
-                  <th className="px-3 py-2.5 font-bold">Customer Name</th>
-                  <th className="px-3 py-2.5 font-bold">Roles (Karwaya / Mangwaya / Transfer To)</th>
-                  <th className="px-3 py-2.5 font-bold">Mobile Number</th>
-                  <th className="px-3 py-2.5 font-bold">ID / Ref / UTR</th>
-                  <th className="px-3 py-2.5 font-bold text-right">Amount (₹)</th>
-                  <th className="px-3 py-2.5 font-bold text-right">Comm (₹)</th>
-                  <th className="px-3 py-2.5 font-bold">Portal / Mode</th>
-                  <th className="px-3 py-2.5 font-bold text-center">Actions</th>
+                  <th className="px-3 py-2.5 font-bold w-36">Date &amp; Time</th>
+                  <th className="px-3 py-2.5 font-bold">
+                    Customer, Cross-Person Roles, Service &amp; KYC Details
+                  </th>
+                  <th className="px-3 py-2.5 font-bold text-right w-28">Amount (₹)</th>
+                  <th className="px-3 py-2.5 font-bold text-right w-24">Comm (₹)</th>
+                  <th className="px-3 py-2.5 font-bold text-center w-24">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-200">
                 {filteredEntries.map((entry) => {
                   const dt = new Date(entry.createdAt);
-                  const dateTimeLabel = Number.isNaN(dt.getTime())
+                  const dateLabel = Number.isNaN(dt.getTime())
                     ? entry.createdAt
-                    : dt.toLocaleString('en-IN', {
+                    : dt.toLocaleDateString('en-IN', {
                         day: '2-digit',
                         month: 'short',
                         year: '2-digit',
+                      });
+                  const timeLabel = Number.isNaN(dt.getTime())
+                    ? ''
+                    : dt.toLocaleTimeString('en-IN', {
                         hour: '2-digit',
                         minute: '2-digit',
                         hour12: true,
                       });
-                  const hasRoles = Boolean(
-                    entry.depositorName || entry.requesterName || entry.transferReceiverName
-                  );
+
+                  const serviceDisplay =
+                    entry.serviceType === 'AEPS'
+                      ? 'AEPS · Cash Withdrawal'
+                      : entry.serviceType === 'DMT'
+                      ? 'Money Transfer (DMT)'
+                      : SERVICE_LABEL[entry.serviceType];
+
+                  const payoutDetail =
+                    entry.payoutType === 'cash_diya'
+                      ? 'Cash Diya'
+                      : entry.payoutType === 'account_transfer'
+                      ? entry.transferRecipientScope === 'other_person'
+                        ? 'A/c Transfer (Other Person)'
+                        : 'A/c Transfer'
+                      : '';
+
+                  const portalMetaParts = [
+                    entry.portalOrMode &&
+                    entry.portalOrMode.toLowerCase() !== SERVICE_LABEL[entry.serviceType].toLowerCase()
+                      ? entry.portalOrMode
+                      : '',
+                    payoutDetail,
+                    entry.cardInfo &&
+                    !(entry.portalOrMode || '').toLowerCase().includes(entry.cardInfo.toLowerCase())
+                      ? entry.cardInfo
+                      : '',
+                  ].filter(Boolean);
+
+                  const roleItems = [
+                    entry.depositorName
+                      ? { label: 'Kisne Dalwaya', value: entry.depositorName, tone: 'text-indigo-900' }
+                      : null,
+                    entry.transferReceiverName
+                      ? {
+                          label: 'Kisko Dalwaya / Transfer Kiya',
+                          value: entry.transferReceiverName,
+                          tone: 'text-blue-900',
+                        }
+                      : null,
+                    entry.requesterName
+                      ? { label: 'Kisse Mangwaya', value: entry.requesterName, tone: 'text-amber-900' }
+                      : null,
+                    entry.cashReceiverName
+                      ? { label: 'Cash Kisne Liya', value: entry.cashReceiverName, tone: 'text-emerald-900' }
+                      : null,
+                    entry.cashGiverName
+                      ? { label: 'Cash Kisne Diya', value: entry.cashGiverName, tone: 'text-slate-800' }
+                      : null,
+                  ].filter((r): r is { label: string; value: string; tone: string } => r !== null);
+
                   return (
                     <tr
                       key={entry.id}
-                      className="hover:bg-blue-50/30 transition-colors whitespace-nowrap"
+                      className="hover:bg-blue-50/25 transition-colors align-top"
                     >
-                      {/* 1st Column: Customer Photo Thumbnail + Instant Upload */}
-                      <td className="px-3 py-2 text-center">
-                        {entry.customerPhotoDataUrl ? (
-                          <button
-                            type="button"
-                            onClick={() => setLightboxState({ entry, focus: 'photo' })}
-                            className="inline-block rounded-lg border border-slate-200 p-0.5 hover:border-blue-500"
-                            title="Click to View Full Photo"
-                          >
-                            <img
-                              src={entry.customerPhotoDataUrl}
-                              alt={entry.customerName}
-                              className="h-10 w-10 rounded-md object-cover"
-                            />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPhotoUploadTargetId(entry.id);
-                              rowPhotoInputRef.current?.click();
-                            }}
-                            className="inline-flex h-10 w-11 flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
-                            title="Upload / Capture Customer Photo"
-                          >
-                            <Camera className="h-3.5 w-3.5" />
-                            <span>Photo</span>
-                          </button>
+                      {/* 1. Date & Time */}
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <div className="font-mono text-[11px] font-bold text-slate-800">
+                          {dateLabel}
+                        </div>
+                        {timeLabel && (
+                          <div className="font-mono text-[11px] text-slate-500">{timeLabel}</div>
                         )}
+                        <div className="mt-1 text-[10px] font-semibold text-slate-400">
+                          Staff: {entry.staff || 'Suraj'}
+                        </div>
                       </td>
 
-                      {/* 2nd Column: Digital Signature Thumbnail */}
-                      <td className="px-3 py-2 text-center">
-                        {entry.signatureDataUrl ? (
-                          <button
-                            type="button"
-                            onClick={() => setLightboxState({ entry, focus: 'signature' })}
-                            className="inline-block rounded-lg border border-slate-200 bg-white p-0.5 hover:border-blue-500"
-                            title="Click to View Digital Signature"
-                          >
-                            <img
-                              src={entry.signatureDataUrl}
-                              alt={`${entry.customerName} signature`}
-                              className="h-10 w-20 rounded object-contain bg-white"
-                            />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(entry)}
-                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
-                            title="Add Digital Signature"
-                          >
-                            <PenTool className="h-3 w-3" />
-                            <span>Sign</span>
-                          </button>
-                        )}
-                      </td>
-
-                      {/* 3rd Column: Gov Document (Aadhaar / PAN / Other) */}
-                      <td className="px-3 py-2 text-center">
-                        {entry.docPhotoDataUrl ? (
-                          <button
-                            type="button"
-                            onClick={() => setLightboxState({ entry, focus: 'doc' })}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2 py-1 hover:border-blue-500"
-                            title="Click to View Gov Document"
-                          >
-                            <img
-                              src={entry.docPhotoDataUrl}
-                              alt="Gov Doc"
-                              className="h-7 w-9 rounded object-cover border border-slate-200 bg-white"
-                            />
-                            <span className="text-[10px] font-bold text-blue-900">
-                              {formatGovDocTypeLabel(entry.govDocType, entry.govDocLabel)}
-                            </span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(entry)}
-                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
-                            title="Upload Aadhaar / PAN / Gov Document"
-                          >
-                            <FileBadge className="h-3 w-3" />
-                            <span>Doc</span>
-                          </button>
-                        )}
-                      </td>
-
-                      <td className="px-3 py-2 font-mono text-[11px] text-slate-700">
-                        {dateTimeLabel}
-                      </td>
-
-                      <td className="px-3 py-2 text-center">
-                        <span
-                          className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-bold ${
-                            SERVICE_BADGE[entry.serviceType]
-                          }`}
-                        >
-                          {SERVICE_LABEL[entry.serviceType]}
-                        </span>
-                      </td>
-
-                      <td className="px-3 py-2 font-bold text-slate-900">
-                        {entry.customerName || '-'}
-                      </td>
-
-                      <td className="px-3 py-2">
-                        {hasRoles ? (
-                          <div className="flex flex-wrap items-center gap-1 max-w-[300px] whitespace-normal">
-                            {entry.depositorName && (
-                              <span className="inline-block rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-900">
-                                Karwaya: {entry.depositorName}
-                              </span>
-                            )}
-                            {entry.requesterName && (
-                              <span className="inline-block rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
-                                Mangwaya: {entry.requesterName}
-                              </span>
-                            )}
-                            {entry.transferReceiverName && (
-                              <span className="inline-block rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900">
-                                Transfer To: {entry.transferReceiverName}
-                              </span>
+                      {/* 2. ONE Unified Details Column: Photo + Customer Info + Service + All 5 Roles + Gov Doc + Digital Signature */}
+                      <td className="px-3 py-3 min-w-[360px]">
+                        <div className="flex items-start gap-3">
+                          {/* Left: Customer Photo Thumbnail or 1-tap Camera */}
+                          <div className="shrink-0">
+                            {entry.customerPhotoDataUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => setLightboxState({ entry, focus: 'photo' })}
+                                className="block rounded-xl border border-slate-200 p-0.5 hover:border-blue-500 bg-white"
+                                title="View Customer Photo"
+                              >
+                                <img
+                                  src={entry.customerPhotoDataUrl}
+                                  alt={entry.customerName}
+                                  className="h-12 w-12 rounded-lg object-cover"
+                                />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPhotoUploadTargetId(entry.id);
+                                  rowPhotoInputRef.current?.click();
+                                }}
+                                className="flex h-12 w-12 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                                title="Capture / Upload Customer Photo"
+                              >
+                                <Camera className="h-3.5 w-3.5" />
+                                <span>Photo</span>
+                              </button>
                             )}
                           </div>
-                        ) : (
-                          <span className="text-slate-400">-</span>
-                        )}
+
+                          {/* Right: Complete Unified Stack */}
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            {/* Row A: Customer Name, Mobile, Service & Portal/Payout */}
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                              <span className="text-[13px] font-extrabold text-slate-900">
+                                {entry.customerName || 'Walk-in Customer'}
+                              </span>
+                              {entry.customerPhone && (
+                                <span className="font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
+                                  📞 {entry.customerPhone}
+                                </span>
+                              )}
+                              <span
+                                className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                                  SERVICE_BADGE[entry.serviceType]
+                                }`}
+                              >
+                                {serviceDisplay}
+                              </span>
+                              {portalMetaParts.length > 0 && (
+                                <span className="text-[11px] font-semibold text-slate-600">
+                                  {portalMetaParts.join(' · ')}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Row B: All Cross-Person Roles */}
+                            {roleItems.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-700 bg-slate-50/90 border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                                {roleItems.map((r) => (
+                                  <span key={r.label} className={r.tone}>
+                                    <span className="font-semibold text-slate-500">{r.label}:</span>{' '}
+                                    <strong className="font-bold">{r.value}</strong>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Row C: ID / UTR + Gov Doc + Digital Signature */}
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              {entry.idOrRef && entry.idOrRef !== '-' && (
+                                <span className="font-mono text-[11px] text-slate-600">
+                                  <span className="font-semibold text-slate-400">ID/UTR:</span>{' '}
+                                  {entry.idOrRef}
+                                </span>
+                              )}
+
+                              {entry.docPhotoDataUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setLightboxState({ entry, focus: 'doc' })}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2 py-0.5 hover:border-blue-500"
+                                  title="View Gov Document"
+                                >
+                                  <img
+                                    src={entry.docPhotoDataUrl}
+                                    alt="Gov Doc"
+                                    className="h-6 w-8 rounded object-cover border border-slate-200 bg-white"
+                                  />
+                                  <span className="text-[10px] font-bold text-blue-900">
+                                    {formatGovDocTypeLabel(entry.govDocType, entry.govDocLabel)}
+                                  </span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(entry)}
+                                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                                  title="Add Aadhaar / PAN / Gov Document"
+                                >
+                                  <FileBadge className="h-3 w-3" />
+                                  <span>+ Gov Doc</span>
+                                </button>
+                              )}
+
+                              {entry.signatureDataUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setLightboxState({ entry, focus: 'signature' })}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 hover:border-blue-500"
+                                  title="View Digital Signature"
+                                >
+                                  <img
+                                    src={entry.signatureDataUrl}
+                                    alt={`${entry.customerName} signature`}
+                                    className="h-6 w-16 rounded object-contain bg-white"
+                                  />
+                                  <span className="text-[10px] font-semibold text-slate-500">Sign</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(entry)}
+                                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                                  title="Add Digital Signature"
+                                >
+                                  <PenTool className="h-3 w-3" />
+                                  <span>+ Sign</span>
+                                </button>
+                              )}
+
+                              {entry.note && (
+                                <span className="text-[11px] text-slate-500 truncate max-w-[260px]">
+                                  Note: {entry.note}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
                       </td>
 
-                      <td className="px-3 py-2 font-mono text-slate-700">
-                        {entry.customerPhone || '-'}
-                      </td>
-
-                      <td className="px-3 py-2 font-mono text-[11px] text-slate-600">
-                        {entry.idOrRef || '-'}
-                      </td>
-
-                      <td className="px-3 py-2 text-right font-mono font-extrabold text-slate-900 tabular-nums">
+                      {/* 3. Amount */}
+                      <td className="px-3 py-3 text-right font-mono text-sm font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
                         {formatINR(Number(entry.amount || 0))}
                       </td>
 
-                      <td className="px-3 py-2 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                      {/* 4. Commission */}
+                      <td className="px-3 py-3 text-right font-mono text-xs font-bold text-emerald-700 tabular-nums whitespace-nowrap">
                         {entry.commission > 0 ? `+${formatINR(Number(entry.commission || 0))}` : '-'}
                       </td>
 
-                      <td className="px-3 py-2 font-semibold text-slate-700">
-                        <div>{entry.portalOrMode || SERVICE_LABEL[entry.serviceType]}</div>
-                        {(entry.payoutType || entry.cardInfo) && (
-                          <div className="text-[10px] font-medium text-slate-500">
-                            {[
-                              entry.payoutType === 'cash_diya'
-                                ? 'Cash Diya'
-                                : entry.payoutType === 'account_transfer'
-                                ? entry.transferRecipientScope === 'other_person'
-                                  ? 'A/c Transfer (Other Person)'
-                                  : 'A/c Transfer'
-                                : '',
-                              entry.cardInfo &&
-                              !(entry.portalOrMode || '').toLowerCase().includes(entry.cardInfo.toLowerCase())
-                                ? entry.cardInfo
-                                : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-3 py-2">
+                      {/* 5. Actions */}
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
@@ -871,21 +927,11 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-slate-300 bg-slate-100 font-bold text-slate-900 whitespace-nowrap">
-                  <td className="px-3 py-2.5 text-center font-mono text-[11px]">
-                    {summary.photoCount}📷
-                  </td>
-                  <td className="px-3 py-2.5 text-center font-mono text-[11px]">
-                    {summary.signatureCount}✍️
-                  </td>
-                  <td className="px-3 py-2.5 text-center font-mono text-[11px]">
-                    {summary.docCount}🪪
-                  </td>
                   <td className="px-3 py-2.5">TOTAL ({summary.count})</td>
-                  <td className="px-3 py-2.5 text-center font-mono text-[11px]">
-                    {summary.aepsCount}/{summary.upiCount}/{summary.dmtCount}/{summary.creditCardCount}/{summary.debitCardCount}
-                  </td>
-                  <td colSpan={4} className="px-3 py-2.5 text-xs text-slate-600">
-                    {periodLabel}
+                  <td className="px-3 py-2.5 text-xs text-slate-700 whitespace-normal">
+                    {periodLabel} · Photos: {summary.photoCount} · Signs: {summary.signatureCount} · Gov Docs:{' '}
+                    {summary.docCount} · AEPS: {summary.aepsCount} · UPI: {summary.upiCount} · DMT:{' '}
+                    {summary.dmtCount} · CC: {summary.creditCardCount} · DC: {summary.debitCardCount}
                   </td>
                   <td className="px-3 py-2.5 text-right font-mono font-extrabold text-blue-900 tabular-nums">
                     {formatINR(summary.totalAmount)}
@@ -893,9 +939,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                   <td className="px-3 py-2.5 text-right font-mono font-extrabold text-emerald-800 tabular-nums">
                     {formatINR(summary.totalCommission)}
                   </td>
-                  <td colSpan={2} className="px-3 py-2.5 text-xs text-slate-500">
-                    -
-                  </td>
+                  <td className="px-3 py-2.5 text-center text-xs text-slate-500">-</td>
                 </tr>
               </tfoot>
             </table>
@@ -903,7 +947,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         )}
       </div>
 
-      {/* Photo / Signature / Gov Doc Lightbox */}
+      {/* Photo / Signature / Gov Doc & Complete Details Lightbox */}
       {lightboxState && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-4"
@@ -913,20 +957,59 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
             className="w-full max-w-lg rounded-2xl bg-white p-4 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <div>
+            <div className="flex items-start justify-between border-b border-slate-100 pb-2.5 gap-2">
+              <div className="space-y-1">
                 <h4 className="text-sm font-bold text-slate-900">
                   {lightboxState.entry.customerName}
                 </h4>
-                <p className="text-xs text-slate-500 font-mono">
-                  {lightboxState.entry.serviceType} · {formatINR(lightboxState.entry.amount)} ·{' '}
-                  {lightboxState.entry.customerPhone || lightboxState.entry.idOrRef}
+                <p className="text-xs text-slate-600 font-mono">
+                  {SERVICE_LABEL[lightboxState.entry.serviceType]}
+                  {lightboxState.entry.portalOrMode ? ` (${lightboxState.entry.portalOrMode})` : ''} ·{' '}
+                  {formatINR(lightboxState.entry.amount)}
+                  {lightboxState.entry.customerPhone ? ` · ${lightboxState.entry.customerPhone}` : ''}
+                  {lightboxState.entry.idOrRef && lightboxState.entry.idOrRef !== '-'
+                    ? ` · ${lightboxState.entry.idOrRef}`
+                    : ''}
                 </p>
+                {(lightboxState.entry.depositorName ||
+                  lightboxState.entry.transferReceiverName ||
+                  lightboxState.entry.requesterName ||
+                  lightboxState.entry.cashReceiverName ||
+                  lightboxState.entry.cashGiverName) && (
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-700 pt-0.5">
+                    {lightboxState.entry.depositorName && (
+                      <span>
+                        <strong>Kisne Dalwaya:</strong> {lightboxState.entry.depositorName}
+                      </span>
+                    )}
+                    {lightboxState.entry.transferReceiverName && (
+                      <span>
+                        <strong>Kisko Dalwaya / Transfer:</strong>{' '}
+                        {lightboxState.entry.transferReceiverName}
+                      </span>
+                    )}
+                    {lightboxState.entry.requesterName && (
+                      <span>
+                        <strong>Kisse Mangwaya:</strong> {lightboxState.entry.requesterName}
+                      </span>
+                    )}
+                    {lightboxState.entry.cashReceiverName && (
+                      <span>
+                        <strong>Cash Kisne Liya:</strong> {lightboxState.entry.cashReceiverName}
+                      </span>
+                    )}
+                    {lightboxState.entry.cashGiverName && (
+                      <span>
+                        <strong>Cash Kisne Diya:</strong> {lightboxState.entry.cashGiverName}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
               <button
                 type="button"
                 onClick={() => setLightboxState(null)}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1247,15 +1330,15 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                 </div>
               </div>
 
-              {/* Cross-Person Roles & Card Payout */}
-              <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+              {/* Consolidated Customer KYC & All 5 Cross-Person Roles */}
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2.5">
                 <div className="text-[11px] font-bold text-indigo-950">
-                  Cross-Person Roles &amp; Payout Mode (Optional)
+                  Customer KYC · Cross-Person Roles &amp; Payout Mode (Optional)
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                      Jisne Cash Diya / Karwaya
+                      Kisne Dalwaya
                     </label>
                     <input
                       type="text"
@@ -1266,27 +1349,51 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                      Jisne Mangwaya / Cash Liya
-                    </label>
-                    <input
-                      type="text"
-                      value={formRequester}
-                      onChange={(e) => setFormRequester(e.target.value)}
-                      placeholder="Requester / Cash Receiver"
-                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-                    />
-                  </div>
-                  <div>
                     <label className="mb-1 block text-[11px] font-semibold text-blue-800">
-                      Kisko Transfer Kiya
+                      Kisko Dalwaya / Transfer Kiya
                     </label>
                     <input
                       type="text"
                       value={formTransferReceiver}
                       onChange={(e) => setFormTransferReceiver(e.target.value)}
-                      placeholder="Beneficiary"
+                      placeholder="Beneficiary / A/c"
                       className="h-9 w-full rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Kisse Mangwaya
+                    </label>
+                    <input
+                      type="text"
+                      value={formRequester}
+                      onChange={(e) => setFormRequester(e.target.value)}
+                      placeholder="Who requested"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Cash Kisne Liya
+                    </label>
+                    <input
+                      type="text"
+                      value={formCashReceiver}
+                      onChange={(e) => setFormCashReceiver(e.target.value)}
+                      placeholder="Who took cash"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Cash Kisne Diya
+                    </label>
+                    <input
+                      type="text"
+                      value={formCashGiver}
+                      onChange={(e) => setFormCashGiver(e.target.value)}
+                      placeholder="Who gave cash"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
                     />
                   </div>
                 </div>

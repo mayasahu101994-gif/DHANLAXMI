@@ -154,6 +154,8 @@ export function evaluateCustomerRegisterEligibility(
   const cleanDepositor = (meta?.depositorName || '').trim();
   const cleanRequester = (meta?.requesterName || '').trim();
   const cleanTransferReceiver = (meta?.transferReceiverName || '').trim();
+  const cleanCashReceiver = (meta?.cashReceiverName || '').trim();
+  const cleanCashGiver = (meta?.cashGiverName || '').trim();
 
   const meaningfulDepositor =
     Boolean(cleanDepositor) && !isInternalOrPlaceholderName(cleanDepositor, internalAccountNames);
@@ -162,6 +164,12 @@ export function evaluateCustomerRegisterEligibility(
   const meaningfulTransferReceiver =
     Boolean(cleanTransferReceiver) &&
     !isInternalOrPlaceholderName(cleanTransferReceiver, internalAccountNames);
+  const meaningfulCashReceiver =
+    Boolean(cleanCashReceiver) &&
+    !isInternalOrPlaceholderName(cleanCashReceiver, internalAccountNames);
+  const meaningfulCashGiver =
+    Boolean(cleanCashGiver) &&
+    !isInternalOrPlaceholderName(cleanCashGiver, internalAccountNames);
 
   const rawName = (
     meta?.customerName ||
@@ -169,6 +177,8 @@ export function evaluateCustomerRegisterEligibility(
     quickParsed.name ||
     (meaningfulDepositor ? cleanDepositor : '') ||
     (meaningfulRequester ? cleanRequester : '') ||
+    (meaningfulCashReceiver ? cleanCashReceiver : '') ||
+    (meaningfulCashGiver ? cleanCashGiver : '') ||
     (meaningfulTransferReceiver ? cleanTransferReceiver : '') ||
     ''
   ).trim();
@@ -203,7 +213,11 @@ export function evaluateCustomerRegisterEligibility(
   const meaningfulSignature = signature.startsWith('data:image');
   const meaningfulId = Boolean(idOrRef);
   const meaningfulCrossPerson =
-    meaningfulDepositor || meaningfulRequester || meaningfulTransferReceiver;
+    meaningfulDepositor ||
+    meaningfulRequester ||
+    meaningfulTransferReceiver ||
+    meaningfulCashReceiver ||
+    meaningfulCashGiver;
   const hasExplicitCustomerDetails =
     meaningfulName ||
     meaningfulPhone ||
@@ -289,6 +303,8 @@ export function evaluateCustomerRegisterEligibility(
     depositorName: cleanDepositor || undefined,
     requesterName: cleanRequester || undefined,
     transferReceiverName: cleanTransferReceiver || undefined,
+    cashReceiverName: cleanCashReceiver || undefined,
+    cashGiverName: cleanCashGiver || undefined,
     payoutType: meta?.payoutType,
     transferRecipientScope: meta?.transferRecipientScope,
     cardInfo: (meta?.cardInfo || '').trim() || undefined,
@@ -418,6 +434,8 @@ export function filterCustomerRegisterEntries(
         entry.depositorName || '',
         entry.requesterName || '',
         entry.transferReceiverName || '',
+        entry.cashReceiverName || '',
+        entry.cashGiverName || '',
         entry.cardInfo || '',
         entry.payoutType || '',
         entry.govDocType ? formatGovDocTypeLabel(entry.govDocType, entry.govDocLabel) : '',
@@ -586,6 +604,8 @@ export function parseCustomerRegisterAlertRow(row: PendingAlert): CustomerRegist
       depositorName: parsed.depositorName ? String(parsed.depositorName) : undefined,
       requesterName: parsed.requesterName ? String(parsed.requesterName) : undefined,
       transferReceiverName: parsed.transferReceiverName ? String(parsed.transferReceiverName) : undefined,
+      cashReceiverName: parsed.cashReceiverName ? String(parsed.cashReceiverName) : undefined,
+      cashGiverName: parsed.cashGiverName ? String(parsed.cashGiverName) : undefined,
       payoutType:
         parsed.payoutType === 'cash_diya' || parsed.payoutType === 'account_transfer'
           ? parsed.payoutType

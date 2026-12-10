@@ -739,9 +739,11 @@ function detectJsPdfImageFormat(dataUrl: string): 'JPEG' | 'PNG' | 'WEBP' {
 function formatRegisterRolesText(e: CustomerRegisterEntry): string {
   return (
     [
-      e.depositorName ? `Karwaya: ${e.depositorName}` : '',
-      e.requesterName ? `Mangwaya: ${e.requesterName}` : '',
-      e.transferReceiverName ? `Transfer To: ${e.transferReceiverName}` : '',
+      e.depositorName ? `Kisne Dalwaya: ${e.depositorName}` : '',
+      e.transferReceiverName ? `Kisko Dalwaya/Transfer: ${e.transferReceiverName}` : '',
+      e.requesterName ? `Kisse Mangwaya: ${e.requesterName}` : '',
+      e.cashReceiverName ? `Cash Kisne Liya: ${e.cashReceiverName}` : '',
+      e.cashGiverName ? `Cash Kisne Diya: ${e.cashGiverName}` : '',
     ]
       .filter(Boolean)
       .join(' | ') || '-'
@@ -763,64 +765,93 @@ function formatRegisterPayoutAndCardText(e: CustomerRegisterEntry): string {
 }
 
 function formatRegisterServiceLabel(svc: CustomerRegisterEntry['serviceType']): string {
+  if (svc === 'AEPS') return 'AEPS (Cash Withdrawal)';
+  if (svc === 'DMT') return 'Money Transfer (DMT)';
   if (svc === 'CREDIT_CARD') return 'Credit Card';
   if (svc === 'DEBIT_CARD') return 'Debit Card';
   return svc;
 }
 
+function formatRegisterServiceDetails(e: CustomerRegisterEntry): string {
+  const svcLabel = formatRegisterServiceLabel(e.serviceType);
+  const payoutCard = formatRegisterPayoutAndCardText(e);
+  const portal =
+    e.portalOrMode &&
+    e.portalOrMode.toLowerCase() !== e.serviceType.toLowerCase() &&
+    e.portalOrMode.toLowerCase() !== svcLabel.toLowerCase()
+      ? e.portalOrMode
+      : '';
+  return [svcLabel, portal, payoutCard].filter(Boolean).join(' · ');
+}
+
 export function buildCustomerRegisterExcelRows(entries: CustomerRegisterEntry[]) {
   const summary = summarizeCustomerRegisterEntries(entries);
   const rows: Array<Record<string, string | number>> = entries.map((e, idx) => {
-    const payoutCard = formatRegisterPayoutAndCardText(e);
+    const serviceDetails = formatRegisterServiceDetails(e);
     const govDocDisplay =
       e.docPhotoDataUrl || e.govDocType
         ? formatGovDocTypeLabel(e.govDocType, e.govDocLabel)
         : '-';
+    const rolesText = formatRegisterRolesText(e);
+    const unifiedSummary = [
+      `${e.customerName || '-'}${e.customerPhone ? ` (${e.customerPhone})` : ''}`,
+      serviceDetails,
+      rolesText !== '-' ? rolesText : '',
+      e.idOrRef && e.idOrRef !== '-' ? `ID/UTR: ${e.idOrRef}` : '',
+      `Photo: ${e.customerPhotoDataUrl ? 'Yes' : 'No'} | Sign: ${e.signatureDataUrl ? 'Yes' : 'No'} | Doc: ${e.docPhotoDataUrl ? govDocDisplay : 'No'}`,
+    ]
+      .filter(Boolean)
+      .join(' || ');
+
     return {
       'S.No.': idx + 1,
+      'Date & Time': formatRegisterDateTime(e.createdAt),
+      Service: formatRegisterServiceLabel(e.serviceType),
+      'Customer Name': e.customerName || '-',
+      'Mobile Number': e.customerPhone || '-',
+      'ID / Ref / UTR': e.idOrRef || '-',
+      'Kisne Dalwaya': e.depositorName || '-',
+      'Kisko Dalwaya / Transfer Kiya': e.transferReceiverName || '-',
+      'Kisse Mangwaya': e.requesterName || '-',
+      'Cash Kisne Liya': e.cashReceiverName || '-',
+      'Cash Kisne Diya': e.cashGiverName || '-',
+      'Portal / Mode': serviceDetails,
+      'Card Info': e.cardInfo || '-',
       Photo: e.customerPhotoDataUrl ? 'Attached' : 'No Photo',
       Signature: e.signatureDataUrl ? 'Signed' : 'No Signature',
       'Gov Doc Type': govDocDisplay,
       'Gov Doc Status': e.docPhotoDataUrl ? 'Attached' : 'Not Attached',
-      'Date & Time': formatRegisterDateTime(e.createdAt),
-      Service: formatRegisterServiceLabel(e.serviceType),
-      'Customer Name': e.customerName || '-',
-      'Karwaya (Depositor)': e.depositorName || '-',
-      'Mangwaya (Requester)': e.requesterName || '-',
-      'Transfer To (Beneficiary)': e.transferReceiverName || '-',
-      'Mobile Number': e.customerPhone || '-',
-      'ID / Ref / UTR': e.idOrRef || '-',
       'Amount (₹)': Number(e.amount || 0),
       'Commission (₹)': Number(e.commission || 0),
-      'Portal / Mode': [e.portalOrMode || formatRegisterServiceLabel(e.serviceType), payoutCard]
-        .filter(Boolean)
-        .join(' · '),
-      'Card Info': e.cardInfo || '-',
       Staff: e.staff || 'Suraj',
       Note: e.note || '',
+      'Unified Summary': unifiedSummary,
     };
   });
 
   rows.push({
     'S.No.': 'TOTAL',
+    'Date & Time': `${summary.count} Txns`,
+    Service: `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount} CC:${summary.creditCardCount} DC:${summary.debitCardCount}`,
+    'Customer Name': 'TOTAL SUMMARY',
+    'Mobile Number': '-',
+    'ID / Ref / UTR': '-',
+    'Kisne Dalwaya': '-',
+    'Kisko Dalwaya / Transfer Kiya': '-',
+    'Kisse Mangwaya': '-',
+    'Cash Kisne Liya': '-',
+    'Cash Kisne Diya': '-',
+    'Portal / Mode': '-',
+    'Card Info': '-',
     Photo: `${summary.photoCount} Photos`,
     Signature: `${summary.signatureCount} Signed`,
     'Gov Doc Type': `${summary.docCount} Docs`,
     'Gov Doc Status': '-',
-    'Date & Time': `${summary.count} Txns`,
-    Service: `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount} CC:${summary.creditCardCount} DC:${summary.debitCardCount}`,
-    'Customer Name': 'TOTAL SUMMARY',
-    'Karwaya (Depositor)': '-',
-    'Mangwaya (Requester)': '-',
-    'Transfer To (Beneficiary)': '-',
-    'Mobile Number': '-',
-    'ID / Ref / UTR': '-',
     'Amount (₹)': summary.totalAmount,
     'Commission (₹)': summary.totalCommission,
-    'Portal / Mode': '-',
-    'Card Info': '-',
     Staff: '-',
     Note: '',
+    'Unified Summary': `Photos:${summary.photoCount} | Signs:${summary.signatureCount} | Docs:${summary.docCount}`,
   });
 
   return rows;
@@ -863,40 +894,40 @@ export function buildCustomerRegisterPdf(
   );
 
   const bodyRows: string[][] = entries.map((e) => {
-    const payoutCard = formatRegisterPayoutAndCardText(e);
+    const serviceText = formatRegisterServiceDetails(e);
+    const rolesText = formatRegisterRolesText(e);
+    const govDocLabel = e.docPhotoDataUrl
+      ? formatGovDocTypeLabel(e.govDocType, e.govDocLabel)
+      : 'None';
+    const line1 = [
+      pdfSafeText(e.customerName || 'Walk-in Customer'),
+      e.customerPhone ? `Mob: ${e.customerPhone}` : '',
+      `[${pdfSafeText(serviceText)}]`,
+      e.idOrRef && e.idOrRef !== '-' ? `ID/UTR: ${pdfSafeText(e.idOrRef)}` : '',
+    ]
+      .filter(Boolean)
+      .join('  |  ');
+    const line2 = rolesText !== '-' ? `Roles: ${pdfSafeText(rolesText)}` : '';
+    const line3 = [
+      `KYC: Photo(${e.customerPhotoDataUrl ? 'Yes' : 'No'}) · GovDoc(${pdfSafeText(govDocLabel)}) · Sign(${e.signatureDataUrl ? 'Yes' : 'No'})`,
+      e.note ? `Note: ${pdfSafeText(e.note)}` : '',
+    ]
+      .filter(Boolean)
+      .join('  |  ');
+
     return [
-      e.customerPhotoDataUrl ? '' : 'No Photo',
-      e.signatureDataUrl ? '' : '-',
-      e.docPhotoDataUrl ? '' : '-',
-      formatRegisterDateTime(e.createdAt),
-      formatRegisterServiceLabel(e.serviceType),
-      pdfSafeText(e.customerName),
-      pdfSafeText(formatRegisterRolesText(e)),
-      e.customerPhone || '-',
-      pdfSafeText(e.idOrRef),
+      `${formatRegisterDateTime(e.createdAt)}\nStaff: ${pdfSafeText(e.staff || 'Suraj')}`,
+      [line1, line2, line3].filter(Boolean).join('\n'),
       formatINR(Number(e.amount || 0)),
       e.commission > 0 ? formatINR(Number(e.commission || 0)) : '-',
-      pdfSafeText(
-        [e.portalOrMode || formatRegisterServiceLabel(e.serviceType), payoutCard]
-          .filter(Boolean)
-          .join(' · ')
-      ),
     ];
   });
 
   bodyRows.push([
-    `${summary.photoCount}`,
-    `${summary.signatureCount}`,
-    `${summary.docCount}`,
-    'TOTAL',
-    `${summary.count} Txns`,
-    `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount}`,
-    `Photos:${summary.photoCount} Signs:${summary.signatureCount} Docs:${summary.docCount}`,
-    '-',
-    '-',
+    `TOTAL (${summary.count})`,
+    `${pdfSafeText(periodLabel)}  |  Photos: ${summary.photoCount}  |  Signs: ${summary.signatureCount}  |  Gov Docs: ${summary.docCount}  |  AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount} CC:${summary.creditCardCount} DC:${summary.debitCardCount}`,
     formatINR(summary.totalAmount),
     formatINR(summary.totalCommission),
-    '-',
   ]);
 
   autoTable(doc, {
@@ -904,18 +935,10 @@ export function buildCustomerRegisterPdf(
     margin: { left: 10, right: 10, top: 28, bottom: 12 },
     head: [
       [
-        'Photo',
-        'Signature',
-        'Gov Doc',
         'Date & Time',
-        'Service',
-        'Customer Name',
-        'Roles (Karwaya / Mangwaya / Transfer To)',
-        'Mobile',
-        'ID / Ref / UTR',
+        'Customer, Cross-Person Roles, Service & KYC Details',
         'Amount (₹)',
         'Comm (₹)',
-        'Portal / Mode',
       ],
     ],
     body: bodyRows,
@@ -923,33 +946,28 @@ export function buildCustomerRegisterPdf(
     headStyles: {
       fillColor: [30, 64, 175],
       textColor: [255, 255, 255],
-      fontSize: 7.2,
-      cellPadding: 1.8,
+      fontSize: 7.8,
+      cellPadding: 2.2,
     },
     styles: {
-      fontSize: 7.2,
-      cellPadding: 1.6,
+      fontSize: 7.4,
+      cellPadding: 2.2,
       valign: 'middle',
-      overflow: 'ellipsize',
+      overflow: 'linebreak',
     },
     columnStyles: {
-      0: { cellWidth: 13, halign: 'center' },
-      1: { cellWidth: 20, halign: 'center' },
-      2: { cellWidth: 22, halign: 'center' },
-      3: { cellWidth: 25 },
-      4: { cellWidth: 15, halign: 'center', fontStyle: 'bold' },
-      5: { cellWidth: 28, fontStyle: 'bold' },
-      6: { cellWidth: 40, overflow: 'linebreak' },
-      7: { cellWidth: 21 },
-      8: { cellWidth: 24 },
-      9: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
-      10: { cellWidth: 16, halign: 'right' },
-      11: { cellWidth: 31 },
+      0: { cellWidth: 28 },
+      1: { cellWidth: 201 },
+      2: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+      3: { cellWidth: 22, halign: 'right' },
     },
     didParseCell: (hookData) => {
       if (hookData.section === 'body') {
         if (hookData.row.index < entries.length) {
-          hookData.cell.styles.minCellHeight = 14;
+          if (hookData.column.index === 1) {
+            hookData.cell.styles.minCellHeight = 16;
+            hookData.cell.styles.cellPadding = { top: 2.5, bottom: 2.5, left: 15, right: 37 };
+          }
         } else {
           hookData.cell.styles.fillColor = [241, 245, 249];
           hookData.cell.styles.fontStyle = 'bold';
@@ -958,18 +976,21 @@ export function buildCustomerRegisterPdf(
       }
     },
     didDrawCell: (hookData) => {
-      if (hookData.section !== 'body' || hookData.row.index >= entries.length) return;
+      if (
+        hookData.section !== 'body' ||
+        hookData.row.index >= entries.length ||
+        hookData.column.index !== 1
+      ) {
+        return;
+      }
       const item = entries[hookData.row.index];
       if (!item) return;
 
-      if (
-        hookData.column.index === 0 &&
-        item.customerPhotoDataUrl &&
-        item.customerPhotoDataUrl.startsWith('data:image')
-      ) {
+      // Left inside Col 1: Customer Photo (11x11mm)
+      if (item.customerPhotoDataUrl && item.customerPhotoDataUrl.startsWith('data:image')) {
         try {
-          const boxSize = Math.min(hookData.cell.width - 2.5, hookData.cell.height - 2, 10.5);
-          const x = hookData.cell.x + (hookData.cell.width - boxSize) / 2;
+          const boxSize = Math.min(11, hookData.cell.height - 3);
+          const x = hookData.cell.x + 2;
           const y = hookData.cell.y + (hookData.cell.height - boxSize) / 2;
           doc.addImage(
             item.customerPhotoDataUrl,
@@ -982,15 +1003,33 @@ export function buildCustomerRegisterPdf(
         } catch {
           // ignore corrupt image
         }
-      } else if (
-        hookData.column.index === 1 &&
-        item.signatureDataUrl &&
-        item.signatureDataUrl.startsWith('data:image')
-      ) {
+      }
+
+      // Right inside Col 1: Gov Doc thumbnail + Digital Signature preview
+      if (item.docPhotoDataUrl && item.docPhotoDataUrl.startsWith('data:image')) {
         try {
-          const w = Math.min(hookData.cell.width - 2.5, 17);
-          const h = Math.min(hookData.cell.height - 3, 8.5);
-          const x = hookData.cell.x + (hookData.cell.width - w) / 2;
+          const thumbW = 10;
+          const thumbH = Math.min(8.5, hookData.cell.height - 4);
+          const x = hookData.cell.x + hookData.cell.width - 34;
+          const y = hookData.cell.y + (hookData.cell.height - thumbH) / 2;
+          doc.addImage(
+            item.docPhotoDataUrl,
+            detectJsPdfImageFormat(item.docPhotoDataUrl),
+            x,
+            y,
+            thumbW,
+            thumbH
+          );
+        } catch {
+          // ignore corrupt doc image
+        }
+      }
+
+      if (item.signatureDataUrl && item.signatureDataUrl.startsWith('data:image')) {
+        try {
+          const w = 18;
+          const h = Math.min(9, hookData.cell.height - 4);
+          const x = hookData.cell.x + hookData.cell.width - 21;
           const y = hookData.cell.y + (hookData.cell.height - h) / 2;
           doc.addImage(
             item.signatureDataUrl,
@@ -1002,33 +1041,6 @@ export function buildCustomerRegisterPdf(
           );
         } catch {
           // ignore corrupt signature image
-        }
-      } else if (
-        hookData.column.index === 2 &&
-        item.docPhotoDataUrl &&
-        item.docPhotoDataUrl.startsWith('data:image')
-      ) {
-        try {
-          const thumbW = 9;
-          const thumbH = Math.min(hookData.cell.height - 3, 8);
-          const x = hookData.cell.x + 1.5;
-          const y = hookData.cell.y + (hookData.cell.height - thumbH) / 2;
-          doc.addImage(
-            item.docPhotoDataUrl,
-            detectJsPdfImageFormat(item.docPhotoDataUrl),
-            x,
-            y,
-            thumbW,
-            thumbH
-          );
-          const labelText = pdfSafeText(
-            formatGovDocTypeLabel(item.govDocType, item.govDocLabel)
-          ).slice(0, 9);
-          doc.setFontSize(6.2);
-          doc.setTextColor(30, 64, 175);
-          doc.text(labelText, x + thumbW + 1, hookData.cell.y + hookData.cell.height / 2 + 1);
-        } catch {
-          // ignore corrupt doc image
         }
       }
     },
@@ -1057,35 +1069,57 @@ export function printCustomerRegister(
         e.customerPhotoDataUrl && e.customerPhotoDataUrl.startsWith('data:image')
           ? `<img class="thumb" src="${e.customerPhotoDataUrl}" alt="Customer" />`
           : `<div class="thumb-empty">No Photo</div>`;
+
       const signHtml =
         e.signatureDataUrl && e.signatureDataUrl.startsWith('data:image')
-          ? `<img class="sign-thumb" src="${e.signatureDataUrl}" alt="Signature" />`
-          : `<span class="muted">-</span>`;
+          ? `<span class="proof-pill"><img class="sign-thumb" src="${e.signatureDataUrl}" alt="Signature" /><span>Sign</span></span>`
+          : '';
+
       const docLabel = escapeHtml(formatGovDocTypeLabel(e.govDocType, e.govDocLabel));
       const docHtml =
         e.docPhotoDataUrl && e.docPhotoDataUrl.startsWith('data:image')
-          ? `<div class="doc-cell"><img class="doc-thumb" src="${e.docPhotoDataUrl}" alt="${docLabel}" /><span>${docLabel}</span></div>`
-          : `<span class="muted">-</span>`;
-      const payoutCard = formatRegisterPayoutAndCardText(e);
-      const portalDisplay = [
-        e.portalOrMode || formatRegisterServiceLabel(e.serviceType),
-        payoutCard,
-      ]
-        .filter(Boolean)
-        .join(' · ');
+          ? `<span class="proof-pill doc-pill"><img class="doc-thumb" src="${e.docPhotoDataUrl}" alt="${docLabel}" /><span>${docLabel}</span></span>`
+          : '';
+
+      const serviceDetails = escapeHtml(formatRegisterServiceDetails(e));
+      const rolesParts = [
+        e.depositorName ? `<span><b>Kisne Dalwaya:</b> ${escapeHtml(e.depositorName)}</span>` : '',
+        e.transferReceiverName
+          ? `<span><b>Kisko Dalwaya/Transfer:</b> ${escapeHtml(e.transferReceiverName)}</span>`
+          : '',
+        e.requesterName ? `<span><b>Kisse Mangwaya:</b> ${escapeHtml(e.requesterName)}</span>` : '',
+        e.cashReceiverName
+          ? `<span><b>Cash Kisne Liya:</b> ${escapeHtml(e.cashReceiverName)}</span>`
+          : '',
+        e.cashGiverName ? `<span><b>Cash Kisne Diya:</b> ${escapeHtml(e.cashGiverName)}</span>` : '',
+      ].filter(Boolean);
+
       return `<tr>
-        <td class="col-photo">${photoHtml}</td>
-        <td class="col-sign">${signHtml}</td>
-        <td class="col-doc">${docHtml}</td>
-        <td>${escapeHtml(formatRegisterDateTime(e.createdAt))}</td>
-        <td class="svc svc-${e.serviceType.toLowerCase()}">${escapeHtml(formatRegisterServiceLabel(e.serviceType))}</td>
-        <td class="name">${escapeHtml(e.customerName || '-')}</td>
-        <td class="roles">${escapeHtml(formatRegisterRolesText(e))}</td>
-        <td class="mono">${escapeHtml(e.customerPhone || '-')}</td>
-        <td class="mono">${escapeHtml(e.idOrRef || '-')}</td>
+        <td class="col-dt">
+          <div>${escapeHtml(formatRegisterDateTime(e.createdAt))}</div>
+          <div class="staff-meta">Staff: ${escapeHtml(e.staff || 'Suraj')}</div>
+        </td>
+        <td class="col-unified">
+          <div class="u-wrap">
+            <div class="u-photo">${photoHtml}</div>
+            <div class="u-body">
+              <div class="u-top">
+                <span class="name">${escapeHtml(e.customerName || 'Walk-in Customer')}</span>
+                ${e.customerPhone ? `<span class="mono">📞 ${escapeHtml(e.customerPhone)}</span>` : ''}
+                <span class="svc-badge">${serviceDetails}</span>
+              </div>
+              ${rolesParts.length > 0 ? `<div class="u-roles">${rolesParts.join('')}</div>` : ''}
+              <div class="u-proofs">
+                ${e.idOrRef && e.idOrRef !== '-' ? `<span class="mono"><b>ID/UTR:</b> ${escapeHtml(e.idOrRef)}</span>` : ''}
+                ${docHtml}
+                ${signHtml}
+                ${e.note ? `<span class="muted">Note: ${escapeHtml(e.note)}</span>` : ''}
+              </div>
+            </div>
+          </div>
+        </td>
         <td class="num">${escapeHtml(formatINR(Number(e.amount || 0)))}</td>
         <td class="num comm">${e.commission > 0 ? escapeHtml(formatINR(Number(e.commission || 0))) : '-'}</td>
-        <td>${escapeHtml(portalDisplay)}</td>
       </tr>`;
     })
     .join('');
@@ -1103,23 +1137,28 @@ export function printCustomerRegister(
   .header p { margin: 3px 0 0; font-size: 11px; color: #cbd5e1; }
   .stats { font-size: 11px; text-align: right; line-height: 1.5; }
   table { width: 100%; border-collapse: collapse; font-size: 10px; }
-  th, td { border: 1px solid #cbd5e1; padding: 4px 5px; text-align: left; white-space: nowrap; vertical-align: middle; }
-  th { background: #1e40af; color: #fff; font-size: 9.5px; }
-  td.col-photo { width: 42px; text-align: center; padding: 3px; }
-  td.col-sign { width: 72px; text-align: center; padding: 3px; background: #fff; }
-  td.col-doc { width: 76px; text-align: center; padding: 3px; }
-  td.roles { white-space: normal; max-width: 185px; font-size: 9.5px; color: #1e293b; }
-  .thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; display: block; margin: 0 auto; }
-  .thumb-empty { width: 34px; height: 34px; border-radius: 4px; border: 1px dashed #cbd5e1; font-size: 7.5px; color: #94a3b8; display: flex; align-items: center; justify-content: center; margin: 0 auto; }
-  .sign-thumb { max-width: 68px; max-height: 30px; object-fit: contain; display: block; margin: 0 auto; background: #fff; }
-  .doc-cell { display: inline-flex; align-items: center; gap: 4px; font-size: 9px; font-weight: 700; color: #1e40af; }
-  .doc-thumb { width: 28px; height: 24px; object-fit: cover; border-radius: 3px; border: 1px solid #cbd5e1; }
-  .muted { color: #94a3b8; font-size: 9px; }
-  .name { font-weight: 700; }
+  th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; vertical-align: top; }
+  th { background: #1e40af; color: #fff; font-size: 10px; white-space: nowrap; }
+  td.col-dt { width: 108px; white-space: nowrap; font-family: ui-monospace, monospace; font-size: 9.5px; }
+  .staff-meta { color: #64748b; font-size: 8.5px; margin-top: 2px; }
+  .u-wrap { display: flex; align-items: flex-start; gap: 8px; }
+  .u-photo { flex-shrink: 0; }
+  .u-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .u-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .svc-badge { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; border-radius: 4px; padding: 1px 5px; font-size: 9px; font-weight: 700; }
+  .u-roles { display: flex; flex-wrap: wrap; gap: 4px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; padding: 2px 6px; font-size: 9.5px; color: #1e293b; }
+  .u-proofs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .proof-pill { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #cbd5e1; border-radius: 4px; padding: 1px 5px; background: #fff; font-size: 8.5px; font-weight: 700; color: #334155; }
+  .doc-pill { border-color: #bfdbfe; background: #eff6ff; color: #1e40af; }
+  .thumb { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; display: block; }
+  .thumb-empty { width: 38px; height: 38px; border-radius: 4px; border: 1px dashed #cbd5e1; font-size: 7.5px; color: #94a3b8; display: flex; align-items: center; justify-content: center; text-align: center; }
+  .sign-thumb { max-width: 56px; max-height: 20px; object-fit: contain; display: block; background: #fff; }
+  .doc-thumb { width: 24px; height: 20px; object-fit: cover; border-radius: 2px; border: 1px solid #cbd5e1; }
+  .muted { color: #64748b; font-size: 9px; }
+  .name { font-weight: 700; font-size: 11px; }
   .mono { font-family: ui-monospace, monospace; font-size: 9.5px; }
-  .num { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; }
+  .num { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; white-space: nowrap; }
   .comm { color: #047857; }
-  .svc { font-weight: 700; text-align: center; }
   tfoot td { background: #f1f5f9; font-weight: 700; }
 </style>
 </head>
@@ -1137,32 +1176,19 @@ export function printCustomerRegister(
   <table>
     <thead>
       <tr>
-        <th>Photo</th>
-        <th>Signature</th>
-        <th>Gov Doc</th>
         <th>Date &amp; Time</th>
-        <th>Service</th>
-        <th>Customer Name</th>
-        <th>Roles (Karwaya / Mangwaya / Transfer To)</th>
-        <th>Mobile</th>
-        <th>ID / Ref / UTR</th>
+        <th>Customer, Cross-Person Roles, Service &amp; KYC Details</th>
         <th style="text-align:right">Amount (₹)</th>
         <th style="text-align:right">Comm (₹)</th>
-        <th>Portal / Mode</th>
       </tr>
     </thead>
     <tbody>${rowsHtml}</tbody>
     <tfoot>
       <tr>
-        <td style="text-align:center">${summary.photoCount}</td>
-        <td style="text-align:center">${summary.signatureCount}</td>
-        <td style="text-align:center">${summary.docCount}</td>
-        <td>TOTAL</td>
-        <td>${summary.count} Txns</td>
-        <td colspan="4">Photos: ${summary.photoCount} · Signs: ${summary.signatureCount} · Gov Docs: ${summary.docCount}</td>
+        <td>TOTAL (${summary.count})</td>
+        <td>${escapeHtml(periodLabel)} · Photos: ${summary.photoCount} · Signs: ${summary.signatureCount} · Gov Docs: ${summary.docCount} · AEPS:${summary.aepsCount} · UPI:${summary.upiCount} · DMT:${summary.dmtCount} · CC:${summary.creditCardCount} · DC:${summary.debitCardCount}</td>
         <td class="num">${escapeHtml(formatINR(summary.totalAmount))}</td>
         <td class="num comm">${escapeHtml(formatINR(summary.totalCommission))}</td>
-        <td>-</td>
       </tr>
     </tfoot>
   </table>

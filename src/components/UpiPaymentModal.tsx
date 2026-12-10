@@ -66,6 +66,8 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
   const [depositorName, setDepositorName] = useState('');
   const [requesterName, setRequesterName] = useState('');
   const [transferReceiverName, setTransferReceiverName] = useState('');
+  const [cashReceiverName, setCashReceiverName] = useState('');
+  const [cashGiverName, setCashGiverName] = useState('');
   const [errMsg, setErrMsg] = useState('');
   const custPhotoRef = useRef<HTMLInputElement>(null);
 
@@ -94,6 +96,8 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
     const cleanDep = depositorName.trim();
     const cleanReq = requesterName.trim();
     const cleanRec = transferReceiverName.trim();
+    const cleanCashRec = cashReceiverName.trim();
+    const cleanCashGiver = cashGiverName.trim();
     const hasCust = Boolean(
       custName.trim() ||
         custPhone.trim() ||
@@ -104,13 +108,17 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
         custGovDocLabel.trim() ||
         cleanDep ||
         cleanReq ||
-        cleanRec
+        cleanRec ||
+        cleanCashRec ||
+        cleanCashGiver
     );
     const crossParts = [
       note.trim(),
-      cleanDep ? `Karwaya: ${cleanDep}` : '',
-      cleanReq ? `Mangwaya: ${cleanReq}` : '',
-      cleanRec ? `Transfer To: ${cleanRec}` : '',
+      cleanDep ? `Kisne Dalwaya: ${cleanDep}` : '',
+      cleanRec ? `Kisko Dalwaya/Transfer: ${cleanRec}` : '',
+      cleanReq ? `Kisse Mangwaya: ${cleanReq}` : '',
+      cleanCashRec ? `Cash Kisne Liya: ${cleanCashRec}` : '',
+      cleanCashGiver ? `Cash Kisne Diya: ${cleanCashGiver}` : '',
     ].filter(Boolean);
     const combinedNote = crossParts.join(' · ') || 'UPI Payment Outgoing';
 
@@ -132,7 +140,14 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
       timestamp: new Date().toISOString(),
       customerRegisterMeta: hasCust
         ? {
-            customerName: custName.trim() || cleanDep || cleanReq || cleanRec || undefined,
+            customerName:
+              custName.trim() ||
+              cleanDep ||
+              cleanReq ||
+              cleanCashRec ||
+              cleanCashGiver ||
+              cleanRec ||
+              undefined,
             customerPhone: custPhone.trim() || undefined,
             idOrRef: custIdRef.trim() || undefined,
             customerPhotoDataUrl: custPhoto || undefined,
@@ -144,6 +159,8 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
             depositorName: cleanDep || undefined,
             requesterName: cleanReq || undefined,
             transferReceiverName: cleanRec || undefined,
+            cashReceiverName: cleanCashRec || undefined,
+            cashGiverName: cleanCashGiver || undefined,
           }
         : undefined,
       kycCustomer: hasCust
@@ -152,6 +169,8 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
               custName.trim() ||
               cleanDep ||
               cleanReq ||
+              cleanCashRec ||
+              cleanCashGiver ||
               cleanRec ||
               `Customer (${custPhone.trim() || custIdRef.trim()})`,
             phone: custPhone.trim(),
@@ -185,6 +204,8 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
     setDepositorName('');
     setRequesterName('');
     setTransferReceiverName('');
+    setCashReceiverName('');
+    setCashGiverName('');
     setManualExternal(false);
     setIncludeCommInCashGalla(true);
     setIncludeCommInVyapar(true);
@@ -377,9 +398,11 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
                 custSignature ||
                 depositorName ||
                 requesterName ||
-                transferReceiverName
-                  ? `Customer: ${custName || depositorName || requesterName || transferReceiverName || custPhone || 'Proof ✓'}`
-                  : '+ Add Customer Photo, Signature & Gov Doc (Optional)'}
+                transferReceiverName ||
+                cashReceiverName ||
+                cashGiverName
+                  ? `Customer KYC: ${custName || depositorName || requesterName || cashReceiverName || cashGiverName || transferReceiverName || custPhone || 'Proof ✓'}`
+                  : '+ Customer KYC, Cross-Person Roles, Photo, Sign & Gov Doc (Optional)'}
               </span>
               <span className="text-blue-700">{custOpen ? 'Hide' : 'Expand'}</span>
             </button>
@@ -402,28 +425,67 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
                     className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={depositorName}
-                    onChange={(e) => setDepositorName(e.target.value)}
-                    placeholder="Jisne Karwaya / Cash Diya"
-                    className="h-9 rounded-lg border border-indigo-200 bg-white px-2.5 text-xs"
-                  />
-                  <input
-                    type="text"
-                    value={requesterName}
-                    onChange={(e) => setRequesterName(e.target.value)}
-                    placeholder="Jisne Mangwaya / Cash Liya"
-                    className="h-9 rounded-lg border border-indigo-200 bg-white px-2.5 text-xs"
-                  />
-                  <input
-                    type="text"
-                    value={transferReceiverName}
-                    onChange={(e) => setTransferReceiverName(e.target.value)}
-                    placeholder="Kisko Transfer Kiya"
-                    className="h-9 rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                      Kisne Dalwaya
+                    </label>
+                    <input
+                      type="text"
+                      value={depositorName}
+                      onChange={(e) => setDepositorName(e.target.value)}
+                      placeholder="Depositor / Sender"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-0.5 block text-[10px] font-semibold text-blue-800">
+                      Kisko Dalwaya / Transfer Kiya
+                    </label>
+                    <input
+                      type="text"
+                      value={transferReceiverName}
+                      onChange={(e) => setTransferReceiverName(e.target.value)}
+                      placeholder="Beneficiary / Receiver"
+                      className="h-9 w-full rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                      Kisse Mangwaya
+                    </label>
+                    <input
+                      type="text"
+                      value={requesterName}
+                      onChange={(e) => setRequesterName(e.target.value)}
+                      placeholder="Who requested"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                      Cash Kisne Liya
+                    </label>
+                    <input
+                      type="text"
+                      value={cashReceiverName}
+                      onChange={(e) => setCashReceiverName(e.target.value)}
+                      placeholder="Who took cash"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-0.5 block text-[10px] font-semibold text-slate-600">
+                      Cash Kisne Diya
+                    </label>
+                    <input
+                      type="text"
+                      value={cashGiverName}
+                      onChange={(e) => setCashGiverName(e.target.value)}
+                      placeholder="Who gave cash"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <input

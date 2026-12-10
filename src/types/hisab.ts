@@ -205,6 +205,8 @@ export interface CustomerRegisterDraftMeta {
   depositorName?: string;
   requesterName?: string;
   transferReceiverName?: string;
+  cashReceiverName?: string;
+  cashGiverName?: string;
   payoutType?: CardPayoutType;
   transferRecipientScope?: TransferRecipientScope;
   cardInfo?: string;
@@ -230,6 +232,8 @@ export interface CustomerRegisterEntry {
   depositorName?: string;
   requesterName?: string;
   transferReceiverName?: string;
+  cashReceiverName?: string;
+  cashGiverName?: string;
   payoutType?: CardPayoutType;
   transferRecipientScope?: TransferRecipientScope;
   cardInfo?: string;
