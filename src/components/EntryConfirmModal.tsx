@@ -84,7 +84,10 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   const custPhotoInputRef = useRef<HTMLInputElement>(null);
   const submitLockRef = useRef(false);
 
-  const sortedAccounts = useMemo(() => sortAccountsForScannerReceive(accounts), [accounts]);
+  const sortedAccounts = useMemo(
+    () => sortAccountsForScannerReceive(accounts.filter((a) => getSpecialKhataKind(a) === null)),
+    [accounts]
+  );
 
   const cashGallaAcc = useMemo(
     () =>

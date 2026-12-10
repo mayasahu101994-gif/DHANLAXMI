@@ -239,6 +239,7 @@ import {
   markDeletedCustomerRegisterIds,
   mergeCustomerRegisterEntries,
   parseCustomerRegisterAlertRow,
+  sanitizeCustomerRegisterNote,
   saveLocalCustomerRegister,
   upsertCustomerRegisterEntryToSupabase,
 } from './lib/customerRegisterVault';
@@ -1667,6 +1668,24 @@ export default function App() {
     let createdVyaparId: string | null = null;
     let commVyaparAccId: string | null = null;
 
+    if (
+      payload.mode === 'aeps' ||
+      payload.mode === 'dmt' ||
+      payload.mode === 'credit_card' ||
+      payload.mode === 'debit_card'
+    ) {
+      const fromAccGuard = accountsRef.current.find((a) => a.id === payload.fromAccountId);
+      const toAccGuard = accountsRef.current.find((a) => a.id === payload.toAccountId);
+      if (
+        (fromAccGuard && getSpecialKhataKind(fromAccGuard) === 'vyapar') ||
+        (toAccGuard && getSpecialKhataKind(toAccGuard) === 'vyapar')
+      ) {
+        throw new Error(
+          'Vyapar Khata केवल Commission के लिए है — Principal राशि Portal/Bank/Cash में चुनें।'
+        );
+      }
+    }
+
     if (payload.mode === 'aeps') {
       const fromIsCash = Boolean(cashAcc && payload.fromAccountId === cashAcc.id);
       if (fromIsCash && addCommToCash) {
@@ -3030,6 +3049,19 @@ export default function App() {
     const hasCounterparty =
       Boolean(finalData.counterpartyAccountId) &&
       finalData.counterpartyAccountId !== finalData.linkedAccountId;
+    const linkedAccForGuard = accountsRef.current.find((a) => a.id === finalData.linkedAccountId);
+    const counterpartyForGuard = hasCounterparty
+      ? accountsRef.current.find((a) => a.id === finalData.counterpartyAccountId)
+      : undefined;
+    if (
+      (linkedAccForGuard && getSpecialKhataKind(linkedAccForGuard) === 'vyapar') ||
+      (counterpartyForGuard && getSpecialKhataKind(counterpartyForGuard) === 'vyapar')
+    ) {
+      throw new Error(
+        'Vyapar Khata केवल Commission के लिए है — Principal राशि UPI/Bank/Portal/Cash में चुनें।'
+      );
+    }
+
     const cashAcc = findCashGallaAccount(accountsRef.current);
     const addCommToCash = fee > 0 && finalData.includeCommissionInCashGalla !== false;
     const addCommToVyapar = fee > 0 && finalData.includeCommissionInVyapar !== false;
@@ -3203,6 +3235,7 @@ export default function App() {
     }
 
     const insertedTx = txData as ShopTransaction | undefined;
+    let loggedRegisterEntry: CustomerRegisterEntry | null = null;
     if (insertedTx) {
       setTransactions((prev) => {
         const nextTxs = prev.some((t) => t.id === insertedTx.id)
@@ -3251,6 +3284,7 @@ export default function App() {
       });
       if (regEval.eligible && regEval.entry) {
         const regEntry = regEval.entry;
+        loggedRegisterEntry = regEntry;
         setCustomerRegisterEntries((prev) => {
           const next = mergeCustomerRegisterEntries(
             [regEntry],
@@ -3322,6 +3356,36 @@ export default function App() {
       });
     }
     setPendingConfirmQueue((prev) => prev.slice(1));
+
+    const counterpartyIsCashGalla = Boolean(
+      cashAcc && finalData.counterpartyAccountId === cashAcc.id
+    );
+    if (
+      (kycRecordToSave || loggedRegisterEntry) &&
+      (!hasCounterparty || counterpartyIsCashGalla)
+    ) {
+      const custPartyName =
+        kycRecordToSave?.name ||
+        loggedRegisterEntry?.customerName ||
+        finalData.customerRegisterMeta?.customerName ||
+        'Walk-in Customer';
+      setPostSectionRequest({
+        id: `upi_cust_sec_${Date.now()}`,
+        origin: 'manual',
+        promptVariant: 'customer_account',
+        title: `Customer Transaction: ${custPartyName} · ${formatINR(amt)}`,
+        direction: finalData.flow === 'scanner_credit' ? 'incoming' : 'outgoing',
+        directionLabel: finalSource || actionTitle,
+        partyName: custPartyName,
+        amount: amt,
+        fee,
+        date: new Date().toISOString().slice(0, 10),
+        note: sanitizeCustomerRegisterNote(finalNote) || actionTitle,
+        staff,
+        suggestedSection: 'skip',
+        primaryChanges: changes,
+      });
+    }
   };
 
   useEffect(() => {

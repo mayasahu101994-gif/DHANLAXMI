@@ -424,6 +424,8 @@ export interface PostEntrySectionRequest {
   staff: StaffMember;
   suggestedSection?: PostEntrySectionChoice;
   suggestedVyaparKind?: 'vyapar' | 'kharcha';
+  /** When 'customer_account', renders a focused 2-option prompt: Create/Link Account (Assets/Udhari/Loan) vs Skip (Account Mat Banao), never Vyapar */
+  promptVariant?: 'section' | 'customer_account';
   /** Present for Voice AI when the primary entry itself awaits "क्या यह सही है?" confirmation before committing */
   pendingPrimaryEntry?: PostEntryPendingPrimary;
   /** Accounts already updated by the primary entry so we show accurate Before->After & avoid blind double-posting */

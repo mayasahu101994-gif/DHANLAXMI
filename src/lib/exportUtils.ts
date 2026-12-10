@@ -18,16 +18,31 @@ import {
 } from './accounting';
 import { formatAadhaarDisplay, formatGovDocTypeLabel } from './kycVault';
 import { hasDevanagari, transliterateDevanagariToLatin } from './khatabookReconcile';
-import { summarizeCustomerRegisterEntries } from './customerRegisterVault';
+import {
+  sanitizeCustomerRegisterNote,
+  summarizeCustomerRegisterEntries,
+} from './customerRegisterVault';
 
 function pdfSafeText(val: string | undefined): string {
-  const s = (val || '').trim();
+  let s = (val || '').trim();
   if (!s) return '-';
+  s = s
+    .replace(/₹/g, 'Rs. ')
+    .replace(/→/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/[–—]/g, '-')
+    .replace(/·/g, '|');
   if (hasDevanagari(s)) {
     const latin = transliterateDevanagariToLatin(s).replace(/\s+/g, ' ').trim();
     return latin ? `${latin}` : s;
   }
   return s;
+}
+
+function pdfINR(value: number): string {
+  const num = Math.round(Number(value || 0));
+  const formatted = Math.abs(num).toLocaleString('en-IN');
+  return num < 0 ? `-Rs. ${formatted}` : `Rs. ${formatted}`;
 }
 
 export async function compressImageTo150KB(file: File): Promise<string> {
@@ -822,9 +837,8 @@ export function buildCustomerRegisterExcelRows(entries: CustomerRegisterEntry[])
       'Gov Doc Type': govDocDisplay,
       'Gov Doc Status': e.docPhotoDataUrl ? 'Attached' : 'Not Attached',
       'Amount (₹)': Number(e.amount || 0),
-      'Commission (₹)': Number(e.commission || 0),
       Staff: e.staff || 'Suraj',
-      Note: e.note || '',
+      Note: sanitizeCustomerRegisterNote(e.note),
       'Unified Summary': unifiedSummary,
     };
   });
@@ -848,7 +862,6 @@ export function buildCustomerRegisterExcelRows(entries: CustomerRegisterEntry[])
     'Gov Doc Type': `${summary.docCount} Docs`,
     'Gov Doc Status': '-',
     'Amount (₹)': summary.totalAmount,
-    'Commission (₹)': summary.totalCommission,
     Staff: '-',
     Note: '',
     'Unified Summary': `Photos:${summary.photoCount} | Signs:${summary.signatureCount} | Docs:${summary.docCount}`,
@@ -885,10 +898,10 @@ export function buildCustomerRegisterPdf(
   doc.rect(0, 0, 297, 24, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(14);
-  doc.text('DHANLAXMI SMART HISAB AI — CUSTOMER TRANSACTION REGISTER', 12, 10.5);
+  doc.text('DHANLAXMI SMART HISAB AI - CUSTOMER TRANSACTION REGISTER', 12, 10.5);
   doc.setFontSize(8.2);
   doc.text(
-    `${pdfSafeText(periodLabel)}  |  Entries: ${summary.count} (AEPS: ${summary.aepsCount}, UPI: ${summary.upiCount}, DMT: ${summary.dmtCount}, CC: ${summary.creditCardCount}, DC: ${summary.debitCardCount})  |  Total: ${formatINR(summary.totalAmount)}  |  Comm: ${formatINR(summary.totalCommission)}`,
+    `${pdfSafeText(periodLabel)}  |  Entries: ${summary.count} (AEPS: ${summary.aepsCount}, UPI: ${summary.upiCount}, DMT: ${summary.dmtCount}, CC: ${summary.creditCardCount}, DC: ${summary.debitCardCount})  |  Total Amount: ${pdfINR(summary.totalAmount)}`,
     12,
     18
   );
@@ -899,6 +912,7 @@ export function buildCustomerRegisterPdf(
     const govDocLabel = e.docPhotoDataUrl
       ? formatGovDocTypeLabel(e.govDocType, e.govDocLabel)
       : 'None';
+    const cleanNote = sanitizeCustomerRegisterNote(e.note);
     const line1 = [
       pdfSafeText(e.customerName || 'Walk-in Customer'),
       e.customerPhone ? `Mob: ${e.customerPhone}` : '',
@@ -909,8 +923,8 @@ export function buildCustomerRegisterPdf(
       .join('  |  ');
     const line2 = rolesText !== '-' ? `Roles: ${pdfSafeText(rolesText)}` : '';
     const line3 = [
-      `KYC: Photo(${e.customerPhotoDataUrl ? 'Yes' : 'No'}) · GovDoc(${pdfSafeText(govDocLabel)}) · Sign(${e.signatureDataUrl ? 'Yes' : 'No'})`,
-      e.note ? `Note: ${pdfSafeText(e.note)}` : '',
+      `KYC: Photo(${e.customerPhotoDataUrl ? 'Yes' : 'No'}) | GovDoc(${pdfSafeText(govDocLabel)}) | Sign(${e.signatureDataUrl ? 'Yes' : 'No'})`,
+      cleanNote ? `Note: ${pdfSafeText(cleanNote)}` : '',
     ]
       .filter(Boolean)
       .join('  |  ');
@@ -918,16 +932,14 @@ export function buildCustomerRegisterPdf(
     return [
       `${formatRegisterDateTime(e.createdAt)}\nStaff: ${pdfSafeText(e.staff || 'Suraj')}`,
       [line1, line2, line3].filter(Boolean).join('\n'),
-      formatINR(Number(e.amount || 0)),
-      e.commission > 0 ? formatINR(Number(e.commission || 0)) : '-',
+      pdfINR(Number(e.amount || 0)),
     ];
   });
 
   bodyRows.push([
     `TOTAL (${summary.count})`,
     `${pdfSafeText(periodLabel)}  |  Photos: ${summary.photoCount}  |  Signs: ${summary.signatureCount}  |  Gov Docs: ${summary.docCount}  |  AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount} CC:${summary.creditCardCount} DC:${summary.debitCardCount}`,
-    formatINR(summary.totalAmount),
-    formatINR(summary.totalCommission),
+    pdfINR(summary.totalAmount),
   ]);
 
   autoTable(doc, {
@@ -937,8 +949,7 @@ export function buildCustomerRegisterPdf(
       [
         'Date & Time',
         'Customer, Cross-Person Roles, Service & KYC Details',
-        'Amount (₹)',
-        'Comm (₹)',
+        'Amount (Rs.)',
       ],
     ],
     body: bodyRows,
@@ -946,20 +957,19 @@ export function buildCustomerRegisterPdf(
     headStyles: {
       fillColor: [30, 64, 175],
       textColor: [255, 255, 255],
-      fontSize: 7.8,
-      cellPadding: 2.2,
+      fontSize: 8.2,
+      cellPadding: 2.4,
     },
     styles: {
-      fontSize: 7.4,
-      cellPadding: 2.2,
+      fontSize: 7.5,
+      cellPadding: 2.3,
       valign: 'middle',
       overflow: 'linebreak',
     },
     columnStyles: {
-      0: { cellWidth: 28 },
-      1: { cellWidth: 201 },
-      2: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
-      3: { cellWidth: 22, halign: 'right' },
+      0: { cellWidth: 32 },
+      1: { cellWidth: 205 },
+      2: { cellWidth: 40, halign: 'right', fontStyle: 'bold', overflow: 'visible' },
     },
     didParseCell: (hookData) => {
       if (hookData.section === 'body') {
@@ -1082,6 +1092,7 @@ export function printCustomerRegister(
           : '';
 
       const serviceDetails = escapeHtml(formatRegisterServiceDetails(e));
+      const cleanNote = sanitizeCustomerRegisterNote(e.note);
       const rolesParts = [
         e.depositorName ? `<span><b>Kisne Dalwaya:</b> ${escapeHtml(e.depositorName)}</span>` : '',
         e.transferReceiverName
@@ -1113,13 +1124,12 @@ export function printCustomerRegister(
                 ${e.idOrRef && e.idOrRef !== '-' ? `<span class="mono"><b>ID/UTR:</b> ${escapeHtml(e.idOrRef)}</span>` : ''}
                 ${docHtml}
                 ${signHtml}
-                ${e.note ? `<span class="muted">Note: ${escapeHtml(e.note)}</span>` : ''}
+                ${cleanNote ? `<span class="muted">Note: ${escapeHtml(cleanNote)}</span>` : ''}
               </div>
             </div>
           </div>
         </td>
         <td class="num">${escapeHtml(formatINR(Number(e.amount || 0)))}</td>
-        <td class="num comm">${e.commission > 0 ? escapeHtml(formatINR(Number(e.commission || 0))) : '-'}</td>
       </tr>`;
     })
     .join('');
@@ -1137,9 +1147,9 @@ export function printCustomerRegister(
   .header p { margin: 3px 0 0; font-size: 11px; color: #cbd5e1; }
   .stats { font-size: 11px; text-align: right; line-height: 1.5; }
   table { width: 100%; border-collapse: collapse; font-size: 10px; }
-  th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; vertical-align: top; }
+  th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left; vertical-align: top; }
   th { background: #1e40af; color: #fff; font-size: 10px; white-space: nowrap; }
-  td.col-dt { width: 108px; white-space: nowrap; font-family: ui-monospace, monospace; font-size: 9.5px; }
+  td.col-dt { width: 112px; white-space: nowrap; font-family: ui-monospace, monospace; font-size: 9.5px; }
   .staff-meta { color: #64748b; font-size: 8.5px; margin-top: 2px; }
   .u-wrap { display: flex; align-items: flex-start; gap: 8px; }
   .u-photo { flex-shrink: 0; }
@@ -1157,8 +1167,7 @@ export function printCustomerRegister(
   .muted { color: #64748b; font-size: 9px; }
   .name { font-weight: 700; font-size: 11px; }
   .mono { font-family: ui-monospace, monospace; font-size: 9.5px; }
-  .num { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; white-space: nowrap; }
-  .comm { color: #047857; }
+  .num, .num-head { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; white-space: nowrap; min-width: 120px; width: 140px; }
   tfoot td { background: #f1f5f9; font-weight: 700; }
 </style>
 </head>
@@ -1170,7 +1179,7 @@ export function printCustomerRegister(
     </div>
     <div class="stats">
       <div><strong>Entries:</strong> ${summary.count} (AEPS: ${summary.aepsCount} · UPI: ${summary.upiCount} · DMT: ${summary.dmtCount} · CC: ${summary.creditCardCount} · DC: ${summary.debitCardCount})</div>
-      <div><strong>Total Amount:</strong> ${escapeHtml(formatINR(summary.totalAmount))} · <strong>Total Comm:</strong> ${escapeHtml(formatINR(summary.totalCommission))}</div>
+      <div><strong>Total Amount:</strong> ${escapeHtml(formatINR(summary.totalAmount))}</div>
     </div>
   </div>
   <table>
@@ -1178,8 +1187,7 @@ export function printCustomerRegister(
       <tr>
         <th>Date &amp; Time</th>
         <th>Customer, Cross-Person Roles, Service &amp; KYC Details</th>
-        <th style="text-align:right">Amount (₹)</th>
-        <th style="text-align:right">Comm (₹)</th>
+        <th class="num-head">Amount (₹)</th>
       </tr>
     </thead>
     <tbody>${rowsHtml}</tbody>
@@ -1188,7 +1196,6 @@ export function printCustomerRegister(
         <td>TOTAL (${summary.count})</td>
         <td>${escapeHtml(periodLabel)} · Photos: ${summary.photoCount} · Signs: ${summary.signatureCount} · Gov Docs: ${summary.docCount} · AEPS:${summary.aepsCount} · UPI:${summary.upiCount} · DMT:${summary.dmtCount} · CC:${summary.creditCardCount} · DC:${summary.debitCardCount}</td>
         <td class="num">${escapeHtml(formatINR(summary.totalAmount))}</td>
-        <td class="num comm">${escapeHtml(formatINR(summary.totalCommission))}</td>
       </tr>
     </tfoot>
   </table>

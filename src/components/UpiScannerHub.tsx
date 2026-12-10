@@ -187,10 +187,15 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     [accounts]
   );
 
-  // List ALL active shop accounts, portals, wallets, and banks as "Credit To" destinations
-  const creditToDestinations = useMemo(
-    () => sortAccountsForScannerReceive(accounts),
+  const nonSpecialAccounts = useMemo(
+    () => accounts.filter((a) => getSpecialKhataKind(a) === null),
     [accounts]
+  );
+
+  // List ALL active shop accounts, portals, wallets, and banks (excluding Vyapar/Kharcha/Mal) as "Credit To" destinations
+  const creditToDestinations = useMemo(
+    () => sortAccountsForScannerReceive(nonSpecialAccounts),
+    [nonSpecialAccounts]
   );
 
   const vyaparAcc = useMemo(() => findVyaparAccount(accounts), [accounts]);
@@ -198,13 +203,12 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   // --- PhonePe / GPay Style UPI Transfer / Pay State ---
   const payAccounts = useMemo(
     () =>
-      accounts.filter((a) => {
+      nonSpecialAccounts.filter((a) => {
         const b = getAccountBucket(a);
         const cat = getBaseCategory(a.category).toLowerCase();
-        const isVyapar = getSpecialKhataKind(a) === 'vyapar';
-        return b === 'bucket1' && (cat === 'bank' || cat === 'portal' || cat === 'cash' || isVyapar);
+        return b === 'bucket1' && (cat === 'bank' || cat === 'portal' || cat === 'cash');
       }),
-    [accounts]
+    [nonSpecialAccounts]
   );
 
   const defaultPayFromId = useMemo(
@@ -1587,13 +1591,12 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
               onChange={(e) => setPayFromAccId(e.target.value)}
               className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800"
             >
-              {accounts.map((a) => {
+              {nonSpecialAccounts.map((a) => {
                 const d = getDisplayBalance(a);
-                const isVyapar = getSpecialKhataKind(a) === 'vyapar';
                 const isGalla = cashGallaAcc?.id === a.id;
                 return (
                   <option key={a.id} value={a.id}>
-                    Pay From: {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : ''}
+                    Pay From: {isGalla ? '💵 ' : ''}
                     {a.name} ({formatINR(d.absAmount)} {d.side})
                   </option>
                 );
@@ -1639,15 +1642,14 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                 }`}
               >
                 <option value="">External Receiver / Expense (No Khata)</option>
-                {accounts
+                {nonSpecialAccounts
                   .filter((a) => a.id !== effectivePayFrom)
                   .map((a) => {
                     const d = getDisplayBalance(a);
-                    const isVyapar = getSpecialKhataKind(a) === 'vyapar';
                     const isGalla = cashGallaAcc?.id === a.id;
                     return (
                       <option key={a.id} value={a.id}>
-                        {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : ''}
+                        {isGalla ? '💵 ' : ''}
                         {a.name} ({formatINR(d.absAmount)} {d.side})
                       </option>
                     );

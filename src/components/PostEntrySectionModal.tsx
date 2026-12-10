@@ -102,6 +102,8 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
     [request?.pendingPrimaryEntry, accounts]
   );
 
+  const isCustomerAccountPrompt = request?.promptVariant === 'customer_account';
+
   // Determine default section whenever a new request opens
   useEffect(() => {
     if (!request) {
@@ -113,7 +115,9 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
     lastInitReqIdRef.current = request.id;
 
     const initialChoice: PostEntrySectionChoice =
-      request.suggestedSection && request.suggestedSection !== 'skip'
+      request.promptVariant === 'customer_account'
+        ? 'skip'
+        : request.suggestedSection && request.suggestedSection !== 'skip'
         ? request.suggestedSection
         : 'skip';
     setSectionChoice(initialChoice);
@@ -130,12 +134,12 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
     const matchesChoice = (acc: ShopAccount): number => {
       const sk = getSpecialKhataKind(acc);
       const b = getAccountBucket(acc);
-      if (sectionChoice === 'vyapar_kharch') {
+      if (sectionChoice === 'vyapar_kharch' && !isCustomerAccountPrompt) {
         if (sk === vyaparKind) return 100;
         if (sk !== null) return 60;
         return 10;
       }
-      if (sk !== null) return 5;
+      if (sk !== null) return -10;
       if (sectionChoice === 'assets' && b === 'bucket1') return 90;
       if (sectionChoice === 'udhari' && b === 'bucket2') return 90;
       if (sectionChoice === 'loan' && b === 'bucket3') return 90;
@@ -143,12 +147,15 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
     };
 
     const partyLower = (request?.partyName || '').trim().toLowerCase();
-    return [...accounts].sort((a, b) => {
+    const baseList = isCustomerAccountPrompt
+      ? accounts.filter((a) => getSpecialKhataKind(a) === null)
+      : accounts;
+    return [...baseList].sort((a, b) => {
       const pA = matchesChoice(a) + (partyLower && a.name.toLowerCase().includes(partyLower) ? 15 : 0);
       const pB = matchesChoice(b) + (partyLower && b.name.toLowerCase().includes(partyLower) ? 15 : 0);
       return pB - pA || a.name.localeCompare(b.name);
     });
-  }, [accounts, sectionChoice, vyaparKind, request?.partyName]);
+  }, [accounts, sectionChoice, vyaparKind, request?.partyName, isCustomerAccountPrompt]);
 
   // Auto-select ONLY exact/matching account; NEVER fall back to pool[0] (e.g. Suraj SBI / Dhanlaxmi)
   useEffect(() => {
@@ -161,7 +168,7 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
     const partyLower = party.toLowerCase();
 
     let pool: ShopAccount[] = [];
-    if (sectionChoice === 'vyapar_kharch') {
+    if (sectionChoice === 'vyapar_kharch' && !isCustomerAccountPrompt) {
       pool = accounts.filter((a) => getSpecialKhataKind(a) === vyaparKind);
     } else if (sectionChoice === 'assets') {
       pool = accounts.filter((a) => getSpecialKhataKind(a) === null && getAccountBucket(a) === 'bucket1');
@@ -179,7 +186,9 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
       !party || /^(new khata|customer|party|khatabook party|imported party)$/i.test(party);
     const picked =
       partyMatch ||
-      (sectionChoice === 'vyapar_kharch' && isGenericEmptyParty ? pool[0] || null : null);
+      (sectionChoice === 'vyapar_kharch' && !isCustomerAccountPrompt && isGenericEmptyParty
+        ? pool[0] || null
+        : null);
 
     if (picked) {
       setTargetAccountId(picked.id);
@@ -202,7 +211,7 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
     setSectionOperation(
       suggestDefaultOperationForSection(sectionChoice, request.direction, picked)
     );
-  }, [sectionChoice, vyaparKind, request, accounts]);
+  }, [sectionChoice, vyaparKind, request, accounts, isCustomerAccountPrompt]);
 
   if (!request) return null;
 
@@ -247,15 +256,17 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
       : '✍️ Manual Quick Entry';
 
   const handleSubmitConfirm = async (discardPendingPrimary = false) => {
+    const safeChoice: PostEntrySectionChoice =
+      isCustomerAccountPrompt && sectionChoice === 'vyapar_kharch' ? 'skip' : sectionChoice;
     await onConfirm({
       request,
-      sectionChoice,
-      vyaparKind: sectionChoice === 'vyapar_kharch' ? vyaparKind : undefined,
+      sectionChoice: safeChoice,
+      vyaparKind: safeChoice === 'vyapar_kharch' ? vyaparKind : undefined,
       targetAccountId,
       createNewAccountName:
         targetAccountId === '__create_new__'
           ? createNewName.trim() ||
-            (sectionChoice === 'vyapar_kharch'
+            (safeChoice === 'vyapar_kharch'
               ? vyaparKind === 'vyapar'
                 ? 'Vyapar Khata'
                 : 'Kharcha Khata'
@@ -325,7 +336,7 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
                 </span>
                 <span className="font-mono text-sm font-extrabold text-slate-900">
                   {formatINR(request.amount)}
-                  {request.fee ? ` (+₹${request.fee} Fee)` : ''}
+                  {request.fee ? ` (+₹${request.fee} Comm)` : ''}
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -354,50 +365,141 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
             </div>
           )}
 
-          {/* Section Selection Question */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs sm:text-sm font-extrabold text-slate-900">
-                क्या इस entry को नीचे दिए Section में भी Update / Add करना है?
-              </p>
-              <span className="text-[11px] font-semibold text-slate-500">
-                Party: {request.partyName}
-              </span>
-            </div>
+          {/* Section / Customer Account Selection Question */}
+          {isCustomerAccountPrompt ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs sm:text-sm font-extrabold text-slate-900">
+                    क्या इस Customer का Ledger Account बनाना या Link करना है?
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Customer Register &amp; Portal/Cash balances already saved (Vyapar receives Commission only).
+                  </p>
+                </div>
+                <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+                  Customer: {request.partyName}
+                </span>
+              </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {SECTION_CARDS.map((card) => {
-                const active = sectionChoice === card.id;
-                return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    onClick={() => setSectionChoice(card.id)}
-                    className={`flex items-start justify-between gap-2 rounded-xl border p-3 text-left transition ${
-                      card.id === 'skip' ? 'sm:col-span-2' : ''
-                    } ${active ? card.activeClass : card.idleClass}`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-extrabold">{card.title}</div>
-                      <div
-                        className={`mt-0.5 text-[11px] ${
-                          active ? 'text-white/90' : 'opacity-80'
-                        }`}
-                      >
-                        {card.subtitle}
-                      </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setSectionChoice('skip')}
+                  className={`flex items-start justify-between gap-2 rounded-xl border p-3.5 text-left transition ${
+                    sectionChoice === 'skip'
+                      ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                      : 'border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold">⚪ Skip (Account Mat Banao)</div>
+                    <div
+                      className={`mt-0.5 text-[11px] ${
+                        sectionChoice === 'skip' ? 'text-white/90' : 'text-slate-600'
+                      }`}
+                    >
+                      Walk-in customer only · Ledger mein extra account nahi banega
                     </div>
-                    {active && <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />}
-                  </button>
-                );
-              })}
+                  </div>
+                  {sectionChoice === 'skip' && <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (sectionChoice === 'skip' || sectionChoice === 'vyapar_kharch') {
+                      setSectionChoice('udhari');
+                    }
+                  }}
+                  className={`flex items-start justify-between gap-2 rounded-xl border p-3.5 text-left transition ${
+                    sectionChoice !== 'skip'
+                      ? 'border-blue-700 bg-blue-700 text-white shadow-sm'
+                      : 'border-blue-300 bg-blue-50/70 text-blue-950 hover:bg-blue-100/70'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold">👤 Create / Link Account</div>
+                    <div
+                      className={`mt-0.5 text-[11px] ${
+                        sectionChoice !== 'skip' ? 'text-white/90' : 'text-blue-800'
+                      }`}
+                    >
+                      Udhari / Assets / Loan mein naya account banao ya existing se jodo
+                    </div>
+                  </div>
+                  {sectionChoice !== 'skip' && <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />}
+                </button>
+              </div>
+
+              {sectionChoice !== 'skip' && (
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'udhari', label: '🔴 Udhari (Red)', active: 'border-rose-700 bg-rose-700 text-white', idle: 'border-rose-200 bg-rose-50 text-rose-900' },
+                      { id: 'assets', label: '🔵 Assets (Blue)', active: 'border-blue-700 bg-blue-700 text-white', idle: 'border-blue-200 bg-blue-50 text-blue-900' },
+                      { id: 'loan', label: '🟢 Loan / Dena', active: 'border-emerald-700 bg-emerald-700 text-white', idle: 'border-emerald-200 bg-emerald-50 text-emerald-900' },
+                    ] as const
+                  ).map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setSectionChoice(b.id)}
+                      className={`rounded-lg border px-2.5 py-2 text-xs font-bold transition ${
+                        sectionChoice === b.id ? b.active : b.idle
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900">
+                  क्या इस entry को नीचे दिए Section में भी Update / Add करना है?
+                </p>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Party: {request.partyName}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {SECTION_CARDS.map((card) => {
+                  const active = sectionChoice === card.id;
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={() => setSectionChoice(card.id)}
+                      className={`flex items-start justify-between gap-2 rounded-xl border p-3 text-left transition ${
+                        card.id === 'skip' ? 'sm:col-span-2' : ''
+                      } ${active ? card.activeClass : card.idleClass}`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold">{card.title}</div>
+                        <div
+                          className={`mt-0.5 text-[11px] ${
+                            active ? 'text-white/90' : 'opacity-80'
+                          }`}
+                        >
+                          {card.subtitle}
+                        </div>
+                      </div>
+                      {active && <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Section Update Configuration + Exact Before/After Preview */}
           {sectionChoice !== 'skip' && (
             <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
-              {sectionChoice === 'vyapar_kharch' && (
+              {sectionChoice === 'vyapar_kharch' && !isCustomerAccountPrompt && (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-700">
@@ -438,7 +540,7 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Target Account in Section
+                    {isCustomerAccountPrompt ? 'Select Existing or Create New Account' : 'Target Account in Section'}
                   </label>
                   <select
                     value={targetAccountId}
@@ -511,7 +613,7 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
 
               {primaryAlreadyTouchedTarget && (
                 <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
-                  ⚠️ Note: &quot;{selectedAcc?.name}&quot; is already updated by the primary entry above. Selecting +Add / −Minus here will apply an additional section adjustment (shown in Before → After below). Choose another section or &quot;No / Skip&quot; if not needed.
+                  ⚠️ Note: &quot;{selectedAcc?.name}&quot; is already updated by the primary entry above. Selecting +Add / −Minus here will apply an additional section adjustment (shown in Before → After below). Choose another section or &quot;Skip&quot; if not needed.
                 </div>
               )}
 
@@ -577,7 +679,9 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700 space-y-1">
               <div className="flex items-center gap-1.5 font-bold text-slate-900">
                 <Eye className="h-4 w-4 text-slate-600" />
-                {request.pendingPrimaryEntry
+                {isCustomerAccountPrompt
+                  ? 'Account Mat Banao — Transaction sirf Customer Register aur Portal/Cash/Commission mein save rahega.'
+                  : request.pendingPrimaryEntry
                   ? 'क्या यह सही है? — Voice Entry confirm karein (0 extra section update):'
                   : 'No extra section update — sirf upar ki entry / preview rakhi jayegi.'}
               </div>
@@ -620,9 +724,13 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
             >
               {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
               {sectionChoice === 'skip'
-                ? request.pendingPrimaryEntry
+                ? isCustomerAccountPrompt
+                  ? '✓ Skip (Account Mat Banao)'
+                  : request.pendingPrimaryEntry
                   ? '✓ Haan, Sahi Hai (Save Voice Entry Only)'
                   : '✓ Skip Extra Section Update'
+                : isCustomerAccountPrompt
+                ? '✓ Save & Link Customer Account'
                 : '✓ Haan, Sahi Hai (Commit to Supabase)'}
             </button>
           </div>

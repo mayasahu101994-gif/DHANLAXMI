@@ -55,7 +55,7 @@ import {
 import { deriveAadhaarLast4, formatAadhaarDisplay, searchKycCustomers } from '../lib/kycVault';
 import { sortAccountsForScannerReceive } from '../lib/scanners';
 import { findMatchingRecentTransactions } from '../lib/txDedup';
-import { parseQuickCustomerText } from '../lib/customerRegisterVault';
+import { parseQuickCustomerText, sanitizeCustomerRegisterNote } from '../lib/customerRegisterVault';
 
 export type KioskPresetId =
   | 'aeps_sbi'
@@ -123,9 +123,17 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   onAttachKycToExistingTx,
   onPostEntry,
 }) => {
-  const defaultCashAcc = useMemo(
-    () => accounts.find((a) => a.name.toLowerCase().includes('cash galla')) || accounts[0] || null,
+  const nonSpecialAccounts = useMemo(
+    () => accounts.filter((a) => getSpecialKhataKind(a) === null),
     [accounts]
+  );
+
+  const defaultCashAcc = useMemo(
+    () =>
+      nonSpecialAccounts.find((a) => a.name.toLowerCase().includes('cash galla')) ||
+      nonSpecialAccounts[0] ||
+      null,
+    [nonSpecialAccounts]
   );
   const defaultCash = defaultCashAcc?.id || '';
   const cashGallaVisual = useMemo(
@@ -135,11 +143,11 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
   const defaultPortal = useMemo(
     () =>
-      accounts.find((a) => a.name.toLowerCase().includes('sbi bank'))?.id ||
-      accounts.find((a) => a.name.toLowerCase().includes('e-mitra'))?.id ||
-      accounts.find((a) => a.id !== defaultCash)?.id ||
+      nonSpecialAccounts.find((a) => a.name.toLowerCase().includes('sbi bank'))?.id ||
+      nonSpecialAccounts.find((a) => a.name.toLowerCase().includes('e-mitra'))?.id ||
+      nonSpecialAccounts.find((a) => a.id !== defaultCash)?.id ||
       defaultCash,
-    [accounts, defaultCash]
+    [nonSpecialAccounts, defaultCash]
   );
 
   const defaultLoanAcc = useMemo(
@@ -236,18 +244,18 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const submitLockRef = useRef(false);
 
   const sortedScannerReceiveAccounts = useMemo(
-    () => sortAccountsForScannerReceive(accounts),
-    [accounts]
+    () => sortAccountsForScannerReceive(nonSpecialAccounts),
+    [nonSpecialAccounts]
   );
 
   const defaultCardPortal = useMemo(
     () =>
-      accounts.find((a) =>
+      nonSpecialAccounts.find((a) =>
         ['pos', 'swipe', 'bharatpe', 'paypoint', 'sbi bank', 'upi bank'].some((kw) =>
           a.name.toLowerCase().includes(kw)
         )
       )?.id || defaultPortal,
-    [accounts, defaultPortal]
+    [nonSpecialAccounts, defaultPortal]
   );
 
   const isCardMode = mode === 'credit_card' || mode === 'debit_card';
@@ -278,7 +286,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     upiQuickCreditToAcc || activeScanner?.linkedAccountId || defaultPortal;
   const effectiveUpiDebitFrom =
     upiQuickFromAcc ||
-    accounts.find((a) => a.name.toLowerCase().includes('upi bank'))?.id ||
+    nonSpecialAccounts.find((a) => a.name.toLowerCase().includes('upi bank'))?.id ||
     defaultPortal;
 
   // Auto-preselect Cash Galla when an outgoing UPI Transfer amount is entered (unless manually set to external)
@@ -297,7 +305,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   }, [upiQuickMode, upiQuickAmt, upiQuickToAcc, upiQuickManualExternal, defaultCashAcc, effectiveUpiDebitFrom]);
 
   const findAccountByKeywords = (keywords: string[]) => {
-    const found = accounts.find((a) =>
+    const found = nonSpecialAccounts.find((a) =>
       keywords.some((kw) => a.name.toLowerCase().includes(kw.toLowerCase()))
     );
     return found?.id || defaultPortal;
@@ -837,63 +845,93 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       if (onRequestPostSectionUpdate) {
         const fromAccObj = accounts.find((a) => a.id === effectiveFrom);
         const toAccObj = accounts.find((a) => a.id === effectiveTo);
-        const partyLabel =
-          custName.trim() ||
-          customerQuickInfo.trim() ||
-          cleanDepositor ||
-          cleanRequester ||
-          cleanCashReceiver ||
-          cleanCashGiver ||
-          (resolvedMode === 'debit' || resolvedMode === 'credit'
-            ? fromAccObj?.name
-            : toAccObj?.name) ||
-          'Shop Entry';
-        const fromBucket = fromAccObj ? getAccountBucket(fromAccObj) : 'bucket1';
-        const dir: 'outgoing' | 'incoming' | 'transfer' =
+        const isCustomerTxnMode =
           resolvedMode === 'aeps' ||
           resolvedMode === 'dmt' ||
-          resolvedMode === 'transfer' ||
           resolvedMode === 'credit_card' ||
-          resolvedMode === 'debit_card'
-            ? 'transfer'
-            : resolvedMode === 'debit'
-            ? itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch' || itrClass === 'loan_emi'
+          resolvedMode === 'debit_card';
+
+        if (isCustomerTxnMode) {
+          // Only prompt to Create/Link Customer Account OR Skip when customer details were entered;
+          // never push AEPS/DMT/Card principal into Vyapar Khata!
+          if (hasRegisterMeta || hasKyc) {
+            const customerPartyLabel = regName || 'Walk-in Customer';
+            const cleanCustomerNote = sanitizeCustomerRegisterNote(combinedNote) || sourceMap[resolvedMode];
+            onRequestPostSectionUpdate({
+              id: `cust_sec_${Date.now()}`,
+              origin: 'manual',
+              promptVariant: 'customer_account',
+              title: `Customer Transaction: ${customerPartyLabel} · ${formatINR(finalAmt)}`,
+              direction: 'transfer',
+              directionLabel: sourceMap[resolvedMode],
+              partyName: customerPartyLabel,
+              amount: finalAmt,
+              fee: parsedFee,
+              date: new Date().toISOString().slice(0, 10),
+              note: cleanCustomerNote,
+              staff,
+              suggestedSection: 'skip',
+              primaryChanges: changes,
+            });
+          }
+        } else {
+          const partyLabel =
+            custName.trim() ||
+            customerQuickInfo.trim() ||
+            cleanDepositor ||
+            cleanRequester ||
+            cleanCashReceiver ||
+            cleanCashGiver ||
+            (resolvedMode === 'debit' || resolvedMode === 'credit'
+              ? fromAccObj?.name
+              : toAccObj?.name) ||
+            'Shop Entry';
+          const fromBucket = fromAccObj ? getAccountBucket(fromAccObj) : 'bucket1';
+          const fromIsSpecial = Boolean(fromAccObj && getSpecialKhataKind(fromAccObj) !== null);
+          const dir: 'outgoing' | 'incoming' | 'transfer' =
+            resolvedMode === 'transfer'
+              ? 'transfer'
+              : resolvedMode === 'debit'
+              ? itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch' || itrClass === 'loan_emi'
+                ? 'outgoing'
+                : 'incoming'
+              : fromBucket === 'bucket1'
               ? 'outgoing'
-              : 'incoming'
-            : fromBucket === 'bucket1'
-            ? 'outgoing'
-            : 'incoming';
+              : 'incoming';
 
-        const suggestedSec =
-          itrClass === 'loan_emi'
-            ? 'loan'
-            : itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch'
-            ? 'vyapar_kharch'
-            : fromBucket === 'bucket2'
-            ? 'udhari'
-            : fromBucket === 'bucket3'
-            ? 'loan'
-            : 'vyapar_kharch';
+          const suggestedSec =
+            resolvedMode === 'transfer' || fromIsSpecial
+              ? 'skip'
+              : itrClass === 'loan_emi'
+              ? 'loan'
+              : itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch'
+              ? 'vyapar_kharch'
+              : fromBucket === 'bucket2'
+              ? 'udhari'
+              : fromBucket === 'bucket3'
+              ? 'loan'
+              : 'skip';
 
-        onRequestPostSectionUpdate({
-          id: `manual_sec_${Date.now()}`,
-          origin: 'manual',
-          title: `Manual Entry: ${partyLabel} · ${formatINR(finalAmt)}`,
-          direction: dir,
-          directionLabel: sourceMap[resolvedMode],
-          partyName: partyLabel,
-          amount: finalAmt,
-          fee: parsedFee,
-          date: new Date().toISOString().slice(0, 10),
-          note: combinedNote || sourceMap[resolvedMode],
-          staff,
-          suggestedSection: suggestedSec,
-          suggestedVyaparKind:
-            itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch' || dir === 'outgoing'
-              ? 'kharcha'
-              : 'vyapar',
-          primaryChanges: changes,
-        });
+          onRequestPostSectionUpdate({
+            id: `manual_sec_${Date.now()}`,
+            origin: 'manual',
+            title: `Manual Entry: ${partyLabel} · ${formatINR(finalAmt)}`,
+            direction: dir,
+            directionLabel: sourceMap[resolvedMode],
+            partyName: partyLabel,
+            amount: finalAmt,
+            fee: parsedFee,
+            date: new Date().toISOString().slice(0, 10),
+            note: combinedNote || sourceMap[resolvedMode],
+            staff,
+            suggestedSection: suggestedSec,
+            suggestedVyaparKind:
+              itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch' || dir === 'outgoing'
+                ? 'kharcha'
+                : undefined,
+            primaryChanges: changes,
+          });
+        }
       }
     } catch (err) {
       setFeedback({
@@ -1478,7 +1516,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   onChange={(e) => setUpiQuickFromAcc(e.target.value)}
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold"
                 >
-                  {accounts.map(renderAccountOption)}
+                  {nonSpecialAccounts.map(renderAccountOption)}
                 </select>
               </div>
             )}
@@ -1576,15 +1614,14 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   <option value="itr:party_other">➖ External Receiver / Party / UPI Paid</option>
                   <option value="itr:dukan_kharch">🏪 Dukan Kharch (ITR Expense)</option>
                   <option value="itr:ghar_kharch">🏠 Ghar Kharch (Drawings)</option>
-                  {accounts
+                  {nonSpecialAccounts
                     .filter((a) => a.id !== effectiveUpiDebitFrom)
                     .map((a) => {
                       const d = getDisplayBalance(a);
-                      const isVyapar = getSpecialKhataKind(a) === 'vyapar';
                       const isGalla = defaultCashAcc?.id === a.id;
                       return (
                         <option key={a.id} value={`acc:${a.id}`}>
-                          {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : 'Khata: '}
+                          {isGalla ? '💵 ' : 'Khata: '}
                           {a.name} ({formatINR(d.absAmount)} {d.side})
                         </option>
                       );
@@ -1713,7 +1750,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     aria-label="Optional Counterparty Khata"
                   >
                     <option value="">General Customer / Sales (+Asset Dr. Only)</option>
-                    {accounts
+                    {nonSpecialAccounts
                       .filter((a) => a.id !== effectiveScannerCreditDest)
                       .map((a) => (
                         <option key={a.id} value={a.id}>
@@ -2117,7 +2154,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     onChange={(e) => setToAcc(e.target.value)}
                     className="h-11 w-full rounded-xl border border-teal-300 bg-white px-3 text-sm font-semibold text-slate-900"
                   >
-                    {accounts.map(renderAccountOption)}
+                    {nonSpecialAccounts.map(renderAccountOption)}
                   </select>
                 </div>
                 <div>
@@ -2145,7 +2182,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                         : 'border-slate-300 bg-slate-50 text-slate-700'
                     }`}
                   >
-                    {accounts.map(renderAccountOption)}
+                    {nonSpecialAccounts.map(renderAccountOption)}
                   </select>
                 </div>
               </div>
@@ -2281,7 +2318,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     onChange={(e) => setFromAcc(e.target.value)}
                     className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900"
                   >
-                    {accounts.map(renderAccountOption)}
+                    {nonSpecialAccounts.map(renderAccountOption)}
                   </select>
                 </div>
                 <div>
@@ -2308,7 +2345,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                         : 'border-slate-300 bg-white text-slate-900'
                     }`}
                   >
-                    {accounts.map(renderAccountOption)}
+                    {nonSpecialAccounts.map(renderAccountOption)}
                   </select>
                 </div>
               </div>
@@ -2481,7 +2518,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     onChange={(e) => setToAcc(e.target.value)}
                     className="h-11 w-full rounded-xl border border-teal-300 bg-white px-3 text-sm font-semibold text-slate-900"
                   >
-                    {accounts.map(renderAccountOption)}
+                    {nonSpecialAccounts.map(renderAccountOption)}
                   </select>
                 </div>
                 <div>
@@ -2508,7 +2545,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                         : 'border-slate-300 bg-white text-slate-800'
                     }`}
                   >
-                    {accounts.map(renderAccountOption)}
+                    {nonSpecialAccounts.map(renderAccountOption)}
                   </select>
                 </div>
               </div>
@@ -2550,7 +2587,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                       onChange={(e) => setFromAcc(e.target.value)}
                       className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900"
                     >
-                      {accounts.map(renderAccountOption)}
+                      {nonSpecialAccounts.map(renderAccountOption)}
                     </select>
                   </div>
                   <div>
@@ -2565,7 +2602,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                       <option value="__external__">
                         🏦 External {transferRecipientScope === 'same_customer' ? "Customer's" : "Other Person's"} Bank / UPI Account (Cr. − Only)
                       </option>
-                      {accounts
+                      {nonSpecialAccounts
                         .filter((a) => a.id !== effectiveFrom)
                         .map(renderAccountOption)}
                     </select>
@@ -2887,7 +2924,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   onChange={(e) => setFromAcc(e.target.value)}
                   className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
                 >
-                  {accounts.map(renderAccountOption)}
+                  {nonSpecialAccounts.map(renderAccountOption)}
                 </select>
               </div>
             <div>
@@ -2918,7 +2955,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     : 'border-slate-300 bg-white text-slate-900'
                 }`}
               >
-                {accounts.map(renderAccountOption)}
+                {nonSpecialAccounts.map(renderAccountOption)}
               </select>
             </div>
             <div>

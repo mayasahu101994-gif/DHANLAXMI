@@ -59,6 +59,40 @@ function isInternalOrPlaceholderName(rawName: string, internalAccountNames: stri
   return false;
 }
 
+/**
+ * Strips raw internal database tags (e.g. [Comm→Vyapar:acc_vyapar_123], [Comm→Cash:acc_...],
+ * [Comm!' ...], [KYC:...], [SingleDir:...], [Scanner Auto Credit], raw acc_* IDs)
+ * so Customer Register UI and exports show clean human-readable notes only.
+ */
+export function sanitizeCustomerRegisterNote(raw?: string | null): string {
+  if (!raw) return '';
+  let text = String(raw);
+  text = text
+    // Commission DB tags (Unicode arrow, ASCII arrow, corrupted PDF glyph !' or generic Comm tag)
+    .replace(/\[Comm(?:→|->|!'|!|:|\s)*[^\]]*\]/gi, '')
+    // KYC & SingleDir & ITR & Flow system tags
+    .replace(/\[KYC:[^\]]*\]/gi, '')
+    .replace(/\[SingleDir:(?:Cr|Dr)\]/gi, '')
+    .replace(/\[Scanner Auto Credit\]/gi, '')
+    .replace(/\[UPI Transfer Out\]/gi, '')
+    .replace(/\[Money Transfer\]/gi, '')
+    .replace(/\[Commission:\s*[^\]]*\]/gi, '')
+    // Inline raw commission snippets or internal database account IDs
+    .replace(/\bCommission:\s*(?:₹|Rs\.?\s*)?[0-9,]+(?:\.[0-9]+)?/gi, '')
+    .replace(/\bacc_(?:vyapar_)?\d+(?:_\d+)?\b/gi, '')
+    .replace(/\bKYC-\d+\b/gi, '');
+
+  // Clean up dangling separators left behind by stripped tags
+  text = text
+    .replace(/\s*[—·|]+\s*(?=[—·|]|$)/g, '')
+    .replace(/^\s*[—·|,-]+\s*/g, '')
+    .replace(/\s*[—·|,-]+\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return text;
+}
+
 export function parseQuickCustomerText(input?: string): { name: string; phone: string } {
   const raw = (input || '').trim();
   if (!raw) return { name: '', phone: '' };
@@ -128,7 +162,22 @@ export function evaluateCustomerRegisterEligibility(
     return { eligible: false, reason: 'Invalid non-positive amount' };
   }
 
-  // 1. Strictly allow ONLY AEPS, UPI (scanner_credit / upi_debit), DMT, CREDIT_CARD, or DEBIT_CARD
+  // 1. Reject standalone commission / internal ledger adjustments immediately
+  const combinedCheckText = `${input.source || ''} ${input.note || ''}`.toLowerCase();
+  if (
+    input.purposeType === 'commission' ||
+    /\b(?:standalone\s*commission|commission\s*only|vyapar\s*comm(?:ission)?\s*only|comm\s*adjustment)\b/i.test(
+      combinedCheckText
+    ) ||
+    /\b(?:vyapar\s*khata|kharcha\s*khata|mal\s*khata)\b/i.test(input.source || '')
+  ) {
+    return {
+      eligible: false,
+      reason: 'Standalone commission / Vyapar Khata entry excluded from Customer Register',
+    };
+  }
+
+  // 2. Strictly allow ONLY AEPS, UPI (scanner_credit / upi_debit), DMT, CREDIT_CARD, or DEBIT_CARD
   //    (plus explicit customer-tagged Khata transfers ONLY when meaningful customer details are provided & not internal noise)
   let serviceType: CustomerRegisterServiceType | null = null;
   if (input.modeOrFlow === 'aeps') serviceType = 'AEPS';
@@ -283,6 +332,8 @@ export function evaluateCustomerRegisterEligibility(
   const resolvedGovDocType =
     govDocType || (meaningfulDocPhoto ? 'other' : undefined);
 
+  const cleanNote = sanitizeCustomerRegisterNote(input.note);
+
   const entry: CustomerRegisterEntry = {
     id: `CREG-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
     createdAt: nowIso,
@@ -297,9 +348,9 @@ export function evaluateCustomerRegisterEligibility(
     signatureDataUrl: meaningfulSignature ? signature : undefined,
     idOrRef: idOrRef || '-',
     amount: Math.abs(amt),
-    commission: Math.max(0, Number(input.commission || 0)),
+    commission: 0,
     portalOrMode: (input.portalOrMode || serviceType).trim(),
-    note: (input.note || '').trim() || undefined,
+    note: cleanNote || undefined,
     depositorName: cleanDepositor || undefined,
     requesterName: cleanRequester || undefined,
     transferReceiverName: cleanTransferReceiver || undefined,
@@ -407,6 +458,19 @@ export function filterCustomerRegisterEntries(
   const qDigits = q.replace(/\D/g, '');
 
   const filtered = entries.filter((entry) => {
+    const cleanEntryName = (entry.customerName || '').trim().toLowerCase();
+    const cleanEntryPortal = (entry.portalOrMode || '').trim().toLowerCase();
+    const cleanEntryNote = (entry.note || '').trim().toLowerCase();
+    if (
+      /^(?:commission(?:\s+only|\s+entry)?|vyapar(?:\s*(?:khata|comm(?:ission)?))?|comm\s*adjustment)$/i.test(
+        cleanEntryName
+      ) ||
+      /(?:^|\b)(?:vyapar\s*comm(?:ission)?|commission\s*(?:only|entry))(?:$|\b)/i.test(cleanEntryPortal) ||
+      /^(?:vyapar\s*)?commission(?:\s*(?:only|entry|:)?\s*(?:₹|rs\.?)?\s*[\d,]*)?$/i.test(cleanEntryNote)
+    ) {
+      return false;
+    }
+
     const dateKey = toLocalDateKey(entry.createdAt);
 
     if (opts.period === 'daily' && dateKey !== opts.dailyDate) return false;
@@ -600,7 +664,7 @@ export function parseCustomerRegisterAlertRow(row: PendingAlert): CustomerRegist
       amount: Math.max(0, Number(parsed.amount ?? row.detected_amount ?? 0)),
       commission: Math.max(0, Number(parsed.commission || 0)),
       portalOrMode: String(parsed.portalOrMode || svc),
-      note: parsed.note ? String(parsed.note) : undefined,
+      note: sanitizeCustomerRegisterNote(parsed.note ? String(parsed.note) : undefined) || undefined,
       depositorName: parsed.depositorName ? String(parsed.depositorName) : undefined,
       requesterName: parsed.requesterName ? String(parsed.requesterName) : undefined,
       transferReceiverName: parsed.transferReceiverName ? String(parsed.transferReceiverName) : undefined,
@@ -636,7 +700,8 @@ export function mergeCustomerRegisterEntries(
 
   for (const item of localList) {
     if (!item?.id || skip.has(item.id)) continue;
-    byId.set(item.id, item);
+    const cleanNote = sanitizeCustomerRegisterNote(item.note);
+    byId.set(item.id, cleanNote !== (item.note || '') ? { ...item, note: cleanNote || undefined } : item);
   }
 
   for (const remote of remoteList) {

@@ -248,16 +248,16 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
               onChange={(e) => setFromAccId(e.target.value)}
               className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-900"
             >
-              {accounts.map((a) => {
-                const d = getDisplayBalance(a);
-                const isVyapar = getSpecialKhataKind(a) === 'vyapar';
-                return (
-                  <option key={a.id} value={a.id}>
-                    {isVyapar ? '🟢 Vyapar (Assets): ' : ''}
-                    {a.name} ({formatINR(d.absAmount)} {d.side})
-                  </option>
-                );
-              })}
+              {accounts
+                .filter((a) => getSpecialKhataKind(a) === null)
+                .map((a) => {
+                  const d = getDisplayBalance(a);
+                  return (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({formatINR(d.absAmount)} {d.side})
+                    </option>
+                  );
+                })}
             </select>
           </div>
 
@@ -335,13 +335,12 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
               <option value="itr:dukan_kharch">🏪 Dukan Kharch (ITR Expense)</option>
               <option value="itr:ghar_kharch">🏠 Ghar Kharch (Drawings)</option>
               {accounts
-                .filter((a) => a.id !== effectiveFrom)
+                .filter((a) => a.id !== effectiveFrom && getSpecialKhataKind(a) === null)
                 .map((a) => {
-                  const isVyapar = getSpecialKhataKind(a) === 'vyapar';
                   const isGalla = cashGallaAcc?.id === a.id;
                   return (
                     <option key={a.id} value={`acc:${a.id}`}>
-                      {isGalla ? '💵 ' : isVyapar ? '🟢 Vyapar (Assets): ' : 'Khata: '}
+                      {isGalla ? '💵 ' : 'Khata: '}
                       {a.name}
                     </option>
                   );

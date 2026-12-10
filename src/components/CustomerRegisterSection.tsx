@@ -29,6 +29,7 @@ import { formatINR } from '../lib/accounting';
 import {
   filterCustomerRegisterEntries,
   getPeriodLabelForRegister,
+  sanitizeCustomerRegisterNote,
   summarizeCustomerRegisterEntries,
   toLocalDateKey,
 } from '../lib/customerRegisterVault';
@@ -114,7 +115,6 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
   const [formPhone, setFormPhone] = useState('');
   const [formIdRef, setFormIdRef] = useState('');
   const [formAmount, setFormAmount] = useState('');
-  const [formCommission, setFormCommission] = useState('0');
   const [formPortal, setFormPortal] = useState('SBI CSP');
   const [formDepositor, setFormDepositor] = useState('');
   const [formRequester, setFormRequester] = useState('');
@@ -184,7 +184,6 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
     setFormPhone('');
     setFormIdRef('');
     setFormAmount('');
-    setFormCommission('0');
     setFormPortal('SBI CSP');
     setFormDepositor('');
     setFormRequester('');
@@ -217,7 +216,6 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
     setFormPhone(entry.customerPhone);
     setFormIdRef(entry.idOrRef === '-' ? '' : entry.idOrRef);
     setFormAmount(String(entry.amount || ''));
-    setFormCommission(String(entry.commission || 0));
     setFormPortal(entry.portalOrMode || entry.serviceType);
     setFormDepositor(entry.depositorName || '');
     setFormRequester(entry.requesterName || '');
@@ -226,7 +224,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
     setFormCashGiver(entry.cashGiverName || '');
     setFormPayoutType(entry.payoutType || '');
     setFormCardInfo(entry.cardInfo || '');
-    setFormNote(entry.note || '');
+    setFormNote(sanitizeCustomerRegisterNote(entry.note));
     setFormPhoto(entry.customerPhotoDataUrl || '');
     setFormDocPhoto(entry.docPhotoDataUrl || '');
     setFormGovDocType(normalizeGovDocType(entry.govDocType) || 'aadhaar');
@@ -272,7 +270,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
   const handleSaveModal = async (e: React.FormEvent) => {
     e.preventDefault();
     const amt = Number(formAmount || 0);
-    const comm = Math.max(0, Number(formCommission || 0));
+    const comm = editingEntry ? Math.max(0, Number(editingEntry.commission || 0)) : 0;
     if (!amt || amt <= 0) {
       setFormError('Please enter a valid positive Amount (₹).');
       return;
@@ -335,7 +333,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         cashGiverName: formCashGiver.trim() || undefined,
         payoutType: formPayoutType || undefined,
         cardInfo: formCardInfo.trim() || undefined,
-        note: formNote.trim() || undefined,
+        note: sanitizeCustomerRegisterNote(formNote) || undefined,
         staff: editingEntry?.staff || staff,
         txId: editingEntry?.txId,
         kycCustomerId: editingEntry?.kycCustomerId,
@@ -584,7 +582,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         </div>
 
         {/* Summary KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
             <div className="text-[11px] font-semibold text-slate-500">{periodLabel}</div>
             <div className="font-mono text-lg font-extrabold text-slate-900 tabular-nums">
@@ -601,14 +599,6 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               {formatINR(summary.totalAmount)}
             </div>
             <div className="text-[11px] text-blue-700">Exact Principal Total</div>
-          </div>
-
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5">
-            <div className="text-[11px] font-semibold text-emerald-800">Total Commission</div>
-            <div className="font-mono text-lg font-extrabold text-emerald-900 tabular-nums">
-              {formatINR(summary.totalCommission)}
-            </div>
-            <div className="text-[11px] text-emerald-700">Fee / Comm Recorded</div>
           </div>
 
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-3.5 py-2.5">
@@ -643,8 +633,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                   <th className="px-3 py-2.5 font-bold">
                     Customer, Cross-Person Roles, Service &amp; KYC Details
                   </th>
-                  <th className="px-3 py-2.5 font-bold text-right w-28">Amount (₹)</th>
-                  <th className="px-3 py-2.5 font-bold text-right w-24">Comm (₹)</th>
+                  <th className="px-3 py-2.5 font-bold text-right min-w-[136px] w-40">Amount (₹)</th>
                   <th className="px-3 py-2.5 font-bold text-center w-24">Actions</th>
                 </tr>
               </thead>
@@ -869,27 +858,25 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                                 </button>
                               )}
 
-                              {entry.note && (
-                                <span className="text-[11px] text-slate-500 truncate max-w-[260px]">
-                                  Note: {entry.note}
-                                </span>
-                              )}
+                              {(() => {
+                                const cleanNote = sanitizeCustomerRegisterNote(entry.note);
+                                return cleanNote ? (
+                                  <span className="text-[11px] text-slate-500 break-words">
+                                    Note: {cleanNote}
+                                  </span>
+                                ) : null;
+                              })()}
                             </div>
                           </div>
                         </div>
                       </td>
 
                       {/* 3. Amount */}
-                      <td className="px-3 py-3 text-right font-mono text-sm font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
+                      <td className="px-3 py-3 text-right font-mono text-sm font-extrabold text-slate-900 tabular-nums whitespace-nowrap min-w-[136px] w-40">
                         {formatINR(Number(entry.amount || 0))}
                       </td>
 
-                      {/* 4. Commission */}
-                      <td className="px-3 py-3 text-right font-mono text-xs font-bold text-emerald-700 tabular-nums whitespace-nowrap">
-                        {entry.commission > 0 ? `+${formatINR(Number(entry.commission || 0))}` : '-'}
-                      </td>
-
-                      {/* 5. Actions */}
+                      {/* 4. Actions */}
                       <td className="px-3 py-3 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
@@ -933,11 +920,8 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                     {summary.docCount} · AEPS: {summary.aepsCount} · UPI: {summary.upiCount} · DMT:{' '}
                     {summary.dmtCount} · CC: {summary.creditCardCount} · DC: {summary.debitCardCount}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono font-extrabold text-blue-900 tabular-nums">
+                  <td className="px-3 py-2.5 text-right font-mono font-extrabold text-blue-900 tabular-nums whitespace-nowrap min-w-[136px] w-40">
                     {formatINR(summary.totalAmount)}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono font-extrabold text-emerald-800 tabular-nums">
-                    {formatINR(summary.totalCommission)}
                   </td>
                   <td className="px-3 py-2.5 text-center text-xs text-slate-500">-</td>
                 </tr>
@@ -1303,7 +1287,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label className="mb-1 block font-semibold text-slate-700">Amount (₹) *</label>
                   <input
                     type="number"
@@ -1313,19 +1297,6 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                     onChange={(e) => setFormAmount(e.target.value)}
                     placeholder="e.g. 2000"
                     className="h-9 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-xs font-bold"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block font-semibold text-emerald-800">Commission (₹)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={formCommission}
-                    onChange={(e) => setFormCommission(e.target.value)}
-                    placeholder="0"
-                    className="h-9 w-full rounded-lg border border-emerald-300 px-2.5 font-mono text-xs font-bold text-emerald-900"
                   />
                 </div>
               </div>
