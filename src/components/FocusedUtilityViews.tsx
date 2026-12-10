@@ -158,7 +158,7 @@ export const FocusedCashGallaView: React.FC<FocusedCashGallaViewProps> = ({
             <button
               type="button"
               onClick={onOpenClosing}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-indigo-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-800"
             >
               <Calculator className="h-3.5 w-3.5" />
               Night Note Tally

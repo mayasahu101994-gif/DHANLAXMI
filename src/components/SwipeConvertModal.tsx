@@ -450,7 +450,7 @@ export const SwipeConvertModal: React.FC<SwipeConvertModalProps> = ({
                           onClick={() => setAlignSignWithTarget(false)}
                           className={`h-10 rounded-xl border px-2 text-[11px] font-bold transition-colors ${
                             !alignSignWithTarget
-                              ? 'border-slate-900 bg-slate-900 text-white'
+                              ? 'border-indigo-700 bg-indigo-700 text-white'
                               : 'border-slate-300 bg-white text-slate-700'
                           }`}
                         >
@@ -612,7 +612,7 @@ export const SwipeConvertModal: React.FC<SwipeConvertModalProps> = ({
                         onClick={() => setSwipeBehavior('double_entry_cr_to_dr')}
                         className={`rounded-xl border px-3 py-2 text-left text-[11px] font-bold transition-colors ${
                           swipeBehavior === 'double_entry_cr_to_dr'
-                            ? 'border-slate-900 bg-slate-900 text-white'
+                            ? 'border-indigo-700 bg-indigo-700 text-white'
                             : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                       >

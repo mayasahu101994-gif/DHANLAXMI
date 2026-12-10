@@ -630,7 +630,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-900 text-white whitespace-nowrap">
+                <tr className="border-b border-blue-200 bg-gradient-to-r from-blue-700 via-indigo-700 to-teal-700 text-white whitespace-nowrap">
                   <th className="px-3 py-2.5 font-bold w-16 text-center">Photo</th>
                   <th className="px-3 py-2.5 font-bold w-32">Date &amp; Time</th>
                   <th className="px-3 py-2.5 font-bold">
@@ -1164,7 +1164,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                     <button
                       type="button"
                       onClick={() => modalPhotoInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
                     >
                       <Upload className="h-3.5 w-3.5" />
                       {formPhoto ? 'Change Photo' : 'Capture / Upload Photo'}

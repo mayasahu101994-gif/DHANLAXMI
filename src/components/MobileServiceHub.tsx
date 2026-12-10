@@ -164,7 +164,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
   }> = [
     {
       key: 'kiosk',
-      title: 'Kiosk & Payments',
+      title: 'KIOSK & CARDS',
       subtitle: 'AEPS · DMT · UPI · Cards',
       accentClass: 'text-teal-800',
       items: [
@@ -173,7 +173,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           label: 'AEPS Withdrawal',
           sub: 'SBI / PayPoint / Spice',
           icon: <Smartphone className="h-4 w-4 text-teal-700 shrink-0" />,
-          tone: 'border-teal-200 bg-teal-50/60 text-teal-950',
+          tone: 'border-teal-200 bg-teal-50/70 text-teal-950',
           onClick: () => runAction(() => onOpenKioskPreset('aeps_sbi')),
         },
         {
@@ -181,7 +181,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           label: 'DMT Transfer',
           sub: 'Money Transfer / e-Mitra',
           icon: <Send className="h-4 w-4 text-blue-700 shrink-0" />,
-          tone: 'border-blue-200 bg-blue-50/60 text-blue-950',
+          tone: 'border-blue-200 bg-blue-50/70 text-blue-950',
           onClick: () => runAction(() => onOpenKioskPreset('dmt_transfer')),
         },
         {
@@ -189,7 +189,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           label: 'Credit Card',
           sub: 'Cash Diya / Transfer',
           icon: <CreditCard className="h-4 w-4 text-amber-700 shrink-0" />,
-          tone: 'border-amber-200 bg-amber-50/60 text-amber-950',
+          tone: 'border-amber-200 bg-amber-50/70 text-amber-950',
           onClick: () => runAction(() => onOpenKioskPreset('credit_card')),
         },
         {
@@ -197,7 +197,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           label: 'Debit Card',
           sub: 'Cash Diya / Transfer',
           icon: <CreditCard className="h-4 w-4 text-cyan-700 shrink-0" />,
-          tone: 'border-cyan-200 bg-cyan-50/60 text-cyan-950',
+          tone: 'border-cyan-200 bg-cyan-50/70 text-cyan-950',
           onClick: () => runAction(() => onOpenKioskPreset('debit_card')),
         },
         {
@@ -205,7 +205,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           label: `UPI & Scanner (${scannersCount})`,
           sub: 'QR Scanners Hub',
           icon: <QrCode className="h-4 w-4 text-emerald-700 shrink-0" />,
-          tone: 'border-emerald-200 bg-emerald-50/60 text-emerald-950',
+          tone: 'border-emerald-200 bg-emerald-50/70 text-emerald-950',
           onClick: () => runAction(() => onOpenUpiHub('scanners')),
         },
         {
@@ -213,14 +213,14 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           label: 'UPI Transfer / Pay',
           sub: 'Quick Auto Debit',
           icon: <Send className="h-4 w-4 text-rose-700 shrink-0" />,
-          tone: 'border-rose-200 bg-rose-50/60 text-rose-950',
+          tone: 'border-rose-200 bg-rose-50/70 text-rose-950',
           onClick: () => runAction(() => onOpenUpiHub('pay')),
         },
       ],
     },
     {
       key: 'accounting',
-      title: 'Accounting & Buckets',
+      title: 'HISAB & BUCKETS',
       subtitle: `${accountsCount} A/c · Ledger · Khatabook`,
       accentClass: 'text-blue-900',
       items: [
@@ -274,7 +274,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
     },
     {
       key: 'customer',
-      title: 'Customer & Register',
+      title: 'CUSTOMER & KYC',
       subtitle: `${customerRegisterCount} Register · ${walkInKycCount} KYC`,
       accentClass: 'text-indigo-900',
       items: [
@@ -283,7 +283,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           label: `Cust. Register (${customerRegisterCount})`,
           sub: 'Date-Wise AEPS/UPI/DMT',
           icon: <Users className="h-4 w-4 text-teal-700 shrink-0" />,
-          tone: 'border-teal-200 bg-teal-50/60 text-teal-950',
+          tone: 'border-teal-200 bg-teal-50/70 text-teal-950',
           onClick: () => runAction(onOpenCustomerRegister),
         },
         {
@@ -291,7 +291,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           label: `KYC Search (${walkInKycCount})`,
           sub: 'Photo, Sign & Gov ID',
           icon: <Search className="h-4 w-4 text-indigo-700 shrink-0" />,
-          tone: 'border-indigo-200 bg-indigo-50/60 text-indigo-950',
+          tone: 'border-indigo-200 bg-indigo-50/70 text-indigo-950',
           onClick: () => runAction(() => onOpenAccounts({ sub: 'kyc' })),
         },
         {
@@ -302,7 +302,7 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           tone:
             pendingAlertsCount > 0
               ? 'border-amber-300 bg-amber-50 text-amber-950'
-              : 'border-slate-200 bg-white text-slate-800',
+              : 'border-amber-200 bg-amber-50/40 text-amber-950',
           onClick: () => runAction(onOpenAlerts),
         },
         {
@@ -310,15 +310,16 @@ const MobileGroupedServiceCards: React.FC<MobileGroupsContentProps> = ({
           label: 'CA & ITR Report',
           sub: 'PDF & Excel Pack',
           icon: <FileSpreadsheet className="h-4 w-4 text-emerald-700 shrink-0" />,
+          tone: 'border-emerald-200 bg-emerald-50/60 text-emerald-950',
           onClick: () => runAction(onOpenReports),
         },
       ],
     },
     {
       key: 'tools',
-      title: 'Import, Sync & History',
+      title: 'IMPORT & SYNC',
       subtitle: 'Scanner · Undo/Redo · Cloud · AI',
-      accentClass: 'text-slate-900',
+      accentClass: 'text-amber-900',
       items: [
         {
           id: 'ai_scanner',
@@ -548,8 +549,8 @@ export const MobileServiceHub: React.FC<MobileHubProps> = (props) => {
             onClick={() => setHubExpanded((v) => !v)}
             className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold ${
               hubExpanded
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-200 bg-slate-50 text-slate-800'
+                ? 'border-blue-600 bg-blue-600 text-white'
+                : 'border-blue-200 bg-blue-50/70 text-blue-900'
             }`}
           >
             <span>{hubExpanded ? 'Hide Groups' : 'All Services'}</span>

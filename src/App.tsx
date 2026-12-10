@@ -6348,15 +6348,15 @@ Period: ${dateRange.label} | Staff: ${staff}
   };
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-slate-50 pb-24 md:pb-8">
+    <div className="min-h-screen overflow-x-hidden bg-gradient-to-br from-sky-50/60 via-white to-indigo-50/40 pb-24 md:pb-8">
       {/* 1. Top Header: Mobile Left-Menu Trigger, Brand, Desktop Nav, PWA Install & Voice AI */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm no-print">
+      <header className="sticky top-0 z-30 border-b border-blue-200 bg-white/95 backdrop-blur-sm no-print">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 sm:gap-4 lg:gap-6 px-3 sm:px-6 py-2.5 sm:py-3">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setLeftMenuMobileOpen(true)}
-              className="inline-flex md:hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              className="inline-flex md:hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
               aria-label="Open Left Navigation Menu"
             >
               <Menu className="h-5 w-5" />
@@ -6364,7 +6364,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             <button
               type="button"
               onClick={() => selectLeftOption('dashboard_overview')}
-              className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-slate-900 truncate min-w-0 text-left"
+              className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-blue-950 truncate min-w-0 text-left"
             >
               Dhanlaxmi Smart Hisab AI
             </button>
@@ -6405,7 +6405,7 @@ Period: ${dateRange.label} | Staff: ${staff}
       </header>
 
       {/* 2. Desktop Workspace Toolbar */}
-      <div className="hidden md:block border-b border-slate-200 bg-white no-print">
+      <div className="hidden md:block border-b border-blue-100 bg-gradient-to-r from-white via-sky-50/40 to-white no-print">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-4 sm:px-6 py-2.5">
           {/* Active Staff Switcher */}
           <div className="flex items-center gap-2">
@@ -7661,27 +7661,39 @@ Period: ${dateRange.label} | Staff: ${staff}
               <div className="md:hidden space-y-2.5">
                 {[
                   {
-                    title: 'Kiosk & Payments',
+                    title: 'KIOSK & CARDS',
+                    headerTone: 'border-teal-100 bg-teal-50/70 text-teal-900',
+                    cardTone: 'border-teal-200',
+                    iconBg: 'bg-teal-50',
                     indices: [10],
                   },
                   {
-                    title: 'Accounting & Buckets',
+                    title: 'HISAB & BUCKETS',
+                    headerTone: 'border-blue-100 bg-blue-50/70 text-blue-900',
+                    cardTone: 'border-blue-200',
+                    iconBg: 'bg-blue-50',
                     indices: [3, 1, 6, 9],
                   },
                   {
-                    title: 'Customer & Register',
+                    title: 'CUSTOMER & KYC',
+                    headerTone: 'border-indigo-100 bg-indigo-50/70 text-indigo-900',
+                    cardTone: 'border-indigo-200',
+                    iconBg: 'bg-indigo-50',
                     indices: [0, 2, 5],
                   },
                   {
-                    title: 'Import, Sync & Reports',
+                    title: 'IMPORT & SYNC',
+                    headerTone: 'border-amber-100 bg-amber-50/70 text-amber-900',
+                    cardTone: 'border-amber-200',
+                    iconBg: 'bg-amber-50',
                     indices: [4, 7, 8],
                   },
                 ].map((group) => (
                   <div
                     key={group.title}
-                    className="rounded-2xl border border-slate-200 bg-white overflow-hidden"
+                    className={`rounded-2xl border ${group.cardTone} bg-white overflow-hidden`}
                   >
-                    <div className="border-b border-slate-100 bg-slate-50/70 px-3.5 py-2 text-xs font-bold text-slate-800">
+                    <div className={`border-b px-3.5 py-2 text-xs font-extrabold tracking-wide ${group.headerTone}`}>
                       {group.title}
                     </div>
                     <div className="divide-y divide-slate-100">
@@ -7693,9 +7705,9 @@ Period: ${dateRange.label} | Staff: ${staff}
                             key={tile.title}
                             type="button"
                             onClick={tile.onClick}
-                            className="flex w-full min-h-[56px] items-center gap-3 px-3.5 py-2.5 text-left active:bg-slate-50"
+                            className="flex w-full min-h-[56px] items-center gap-3 px-3.5 py-2.5 text-left active:bg-sky-50/60"
                           >
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100">
+                            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${group.iconBg}`}>
                               {tile.icon}
                             </div>
                             <div className="min-w-0 flex-1">

@@ -50,7 +50,7 @@ const PUSH_OPTIONS: {
     label: 'Sirf Record / View Only (Main Hisab Me Koi Badlav Nahi)',
     hint: 'Sirf standalone record me rahega — Credit, Debit, Udhari, Assets, Loan par 0 asar.',
     badgeClass: 'border-slate-200 bg-slate-50 text-slate-700',
-    activeClass: 'border-slate-800 bg-slate-900 text-white',
+    activeClass: 'border-indigo-700 bg-indigo-700 text-white',
   },
   {
     id: 'credit',
@@ -458,7 +458,7 @@ export const MainHisabPushModal: React.FC<MainHisabPushModalProps> = ({
                         note: noteInput,
                       })
                     }
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
                   >
                     <Eye className="h-3.5 w-3.5" />
                     Sirf Record Me Rakhein (Main Hisab No Change)

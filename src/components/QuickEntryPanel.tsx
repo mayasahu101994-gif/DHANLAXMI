@@ -1580,7 +1580,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               onClick={() => handleModeSwitch('transfer')}
               className={`min-h-[42px] sm:min-h-[40px] rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors border truncate ${
                 upiQuickMode === 'none' && mode === 'transfer'
-                  ? 'border-slate-900 bg-slate-900 text-white'
+                  ? 'border-indigo-700 bg-indigo-700 text-white'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
             >
@@ -1943,7 +1943,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => downloadKycProofSlipPdf(lastSavedKyc)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
                 >
                   <FileDown className="h-3.5 w-3.5" />
                   Download A4 KYC Proof Slip PDF
@@ -1958,7 +1958,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 type="button"
                 disabled={submitting}
                 onClick={handleSaveStandaloneKyc}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60"
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-60"
               >
                 <UserCheck className="h-4 w-4" />
                 {submitting ? 'Saving...' : 'Save Directly to KYC Vault'}
@@ -4033,7 +4033,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               <button
                 type="button"
                 onClick={() => downloadKycProofSlipPdf(lastSavedKyc)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
               >
                 <FileDown className="h-3.5 w-3.5" />
                 Download A4 KYC Proof Slip PDF

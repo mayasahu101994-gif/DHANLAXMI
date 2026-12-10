@@ -118,7 +118,7 @@ Period: ${periodLabel} | Staff: ${staff}
             <button
               type="button"
               onClick={() => exportCaItrAuditPdf(accounts, summary)}
-              className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white hover:bg-slate-800"
+              className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-indigo-700 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-800"
             >
               <FileText className="h-4 w-4" />
               Download CA &amp; ITR Audit PDF (.pdf)

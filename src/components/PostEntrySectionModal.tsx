@@ -61,7 +61,7 @@ const SECTION_CARDS: Array<{
     title: '🟢🔴 Vyapar Kharch',
     subtitle: 'Vyapar Khata (Green) / Kharcha (Red) · Non-Intrusive',
     idleClass: 'border-emerald-300 bg-gradient-to-r from-emerald-50 to-rose-50 text-slate-900 hover:opacity-95',
-    activeClass: 'border-slate-900 bg-slate-900 text-white shadow-sm',
+    activeClass: 'border-indigo-700 bg-indigo-700 text-white shadow-sm',
   },
   {
     id: 'loan',
@@ -388,7 +388,7 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
                   onClick={() => setSectionChoice('skip')}
                   className={`flex items-start justify-between gap-2 rounded-xl border p-3.5 text-left transition ${
                     sectionChoice === 'skip'
-                      ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                      ? 'border-indigo-700 bg-indigo-700 text-white shadow-sm'
                       : 'border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100'
                   }`}
                 >
@@ -718,7 +718,7 @@ export const PostEntrySectionModal: React.FC<PostEntrySectionModalProps> = ({
                 sectionChoice === 'skip'
                   ? request.pendingPrimaryEntry
                     ? 'bg-emerald-700 hover:bg-emerald-800'
-                    : 'bg-slate-900 hover:bg-slate-800'
+                    : 'bg-blue-700 hover:bg-blue-800'
                   : 'bg-emerald-700 hover:bg-emerald-800'
               }`}
             >

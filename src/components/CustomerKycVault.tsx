@@ -781,7 +781,7 @@ export const CustomerKycVault: React.FC<CustomerKycVaultProps> = ({
                   <button
                     type="button"
                     onClick={() => printKycProofSlip(activeCustomer, activeLinkedAccount)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
                   >
                     <Printer className="h-3.5 w-3.5" />
                     Print A4 KYC Proof Slip

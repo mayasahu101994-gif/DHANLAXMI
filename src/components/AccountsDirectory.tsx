@@ -108,7 +108,7 @@ class AccountsErrorBoundary extends React.Component<
               this.setState({ hasError: false, errorMsg: '' });
               this.props.onReset();
             }}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Reset Filters &amp; Reload
@@ -1488,7 +1488,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
               </div>
               <button
                 type="submit"
-                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
               >
                 <Search className="h-3.5 w-3.5" />
                 Search
@@ -1614,7 +1614,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                   }}
                   className={`min-h-[34px] rounded-xl border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                     bucketFilter === f.id
-                      ? 'border-slate-900 bg-slate-900 text-white'
+                      ? 'border-blue-700 bg-blue-700 text-white'
                       : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                   }`}
                 >
@@ -1836,7 +1836,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                   onClick={() => switchBulkActionMode('flip_sign')}
                   className={`min-h-[42px] rounded-xl border px-2.5 py-1.5 text-xs font-bold transition-colors ${
                     bulkActionMode === 'flip_sign'
-                      ? 'border-slate-900 bg-slate-900 text-white'
+                      ? 'border-indigo-700 bg-indigo-700 text-white'
                       : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
                   }`}
                 >
@@ -1855,7 +1855,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                     onClick={() => setBulkAmountMode('same')}
                     className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
                       bulkAmountMode === 'same'
-                        ? 'border-slate-900 bg-slate-900 text-white'
+                        ? 'border-blue-700 bg-blue-700 text-white'
                         : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                     }`}
                   >
@@ -1869,7 +1869,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                     }}
                     className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
                       bulkAmountMode === 'per_portal'
-                        ? 'border-slate-900 bg-slate-900 text-white'
+                        ? 'border-blue-700 bg-blue-700 text-white'
                         : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                     }`}
                   >
@@ -2209,7 +2209,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
               <button
                 type="submit"
                 disabled={creating || (duplicateCandidates.length > 0 && !confirmDuplicateCreate)}
-                className="h-10 flex-1 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                className="h-10 flex-1 rounded-xl bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
               >
                 {creating ? 'Adding...' : 'Create'}
               </button>
@@ -2286,7 +2286,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                     setBucketFilter('all');
                     setCategoryFilter('All');
                   }}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800"
                 >
                   <X className="h-3.5 w-3.5" />
                   Reset Filters / Clear Search

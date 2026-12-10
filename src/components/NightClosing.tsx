@@ -806,7 +806,7 @@ Date: ${new Date().toLocaleDateString('en-IN')} | Staff: ${staff}
               <button
                 type="button"
                 onClick={() => exportCaItrAuditPdf(accounts, itrSummary)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800"
               >
                 <FileText className="h-4 w-4" />
                 PDF Audit

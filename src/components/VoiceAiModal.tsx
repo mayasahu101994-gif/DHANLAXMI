@@ -491,7 +491,7 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
               type="button"
               onClick={parseTranscriptWithAi}
               disabled={processing || !transcript.trim()}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-700 px-4 py-2 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-50"
             >
               {processing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
               {processing ? 'Understanding Hindi/Hinglish...' : 'Analyze with Gemini AI'}

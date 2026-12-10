@@ -431,7 +431,7 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({
           <button
             type="submit"
             disabled={sendingTest}
-            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
           >
             <Send className="h-3.5 w-3.5" />
             {sendingTest ? 'Sending...' : 'Test Webhook & Duplicate Shield'}
