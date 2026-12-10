@@ -1,4 +1,4 @@
-import type { PendingAlert, ShopAccount, WalkInCustomer } from '../types/hisab';
+import type { GovDocType, PendingAlert, ShopAccount, WalkInCustomer } from '../types/hisab';
 import { SHOP_ID, supabase } from './supabase';
 import {
   findMatchingAccount,
@@ -34,6 +34,19 @@ export function formatAadhaarDisplay(customer: Pick<WalkInCustomer, 'aadhaarNumb
   const last4 = deriveAadhaarLast4(customer.aadhaarNumber, customer.aadhaarLast4);
   if (last4) return `XXXX-XXXX-${last4}`;
   return '-';
+}
+
+export function normalizeGovDocType(val?: string): GovDocType | undefined {
+  if (val === 'aadhaar' || val === 'pan' || val === 'other') return val;
+  return undefined;
+}
+
+export function formatGovDocTypeLabel(govDocType?: GovDocType, govDocLabel?: string): string {
+  const custom = (govDocLabel || '').trim();
+  if (govDocType === 'aadhaar') return custom ? `Aadhaar (${custom})` : 'Aadhaar';
+  if (govDocType === 'pan') return custom ? `PAN (${custom})` : 'PAN';
+  if (govDocType === 'other') return custom || 'Other Gov Doc';
+  return custom || 'Gov Doc';
 }
 
 function normalizeTextForSearch(val: string): string {
@@ -132,6 +145,7 @@ export function searchKycCustomers(
         score += 95;
         if (!matchedFields.includes('Jan Aadhaar / A/c')) matchedFields.push('Jan Aadhaar / A/c');
       }
+      checkText(customer.govDocLabel, 'Gov Document', 50);
       checkText(customer.note, 'Note / Remark', 55);
       checkText(customer.serviceType, 'Service', 40);
       checkText(customer.id, 'KYC ID', 40);
@@ -205,6 +219,9 @@ export function parseKycAlertRow(row: PendingAlert): WalkInCustomer | null {
       amount: Number(parsed.amount || 0),
       photoDataUrl: String(parsed.photoDataUrl || ''),
       docPhotoDataUrl: parsed.docPhotoDataUrl ? String(parsed.docPhotoDataUrl) : undefined,
+      govDocType: normalizeGovDocType(parsed.govDocType),
+      govDocLabel: parsed.govDocLabel ? String(parsed.govDocLabel) : undefined,
+      signatureDataUrl: parsed.signatureDataUrl ? String(parsed.signatureDataUrl) : undefined,
       note: String(parsed.note || ''),
       staff: (parsed.staff as WalkInCustomer['staff']) || 'Suraj',
       accountId: parsed.accountId || row.suggested_from_account || undefined,

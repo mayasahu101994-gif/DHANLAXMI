@@ -3137,13 +3137,20 @@ export default function App() {
     }
 
     let kycRecordToSave: WalkInCustomer | null = null;
-    if (finalData.kycCustomer && finalData.kycCustomer.name.trim()) {
+    const hasKycProof = Boolean(
+      finalData.kycCustomer &&
+        (finalData.kycCustomer.name.trim() ||
+          finalData.kycCustomer.photoDataUrl ||
+          finalData.kycCustomer.docPhotoDataUrl ||
+          finalData.kycCustomer.signatureDataUrl)
+    );
+    if (finalData.kycCustomer && hasKycProof) {
       const nowIso = new Date().toISOString();
       const kycId = `KYC-${Date.now().toString().slice(-6)}`;
       const candidateKyc: WalkInCustomer = {
         ...finalData.kycCustomer,
         id: kycId,
-        name: finalData.kycCustomer.name.trim(),
+        name: finalData.kycCustomer.name.trim() || 'Walk-in Customer',
         phone: (finalData.kycCustomer.phone || '').trim(),
         aadhaarLast4: (finalData.kycCustomer.aadhaarLast4 || '').trim(),
         villageOrAddress: (finalData.kycCustomer.villageOrAddress || '').trim(),
@@ -3152,6 +3159,10 @@ export default function App() {
           finalData.kycCustomer.serviceType ||
           (finalData.flow === 'scanner_credit' ? 'Scanner QR Receipt' : 'UPI Transfer'),
         photoDataUrl: finalData.kycCustomer.photoDataUrl || '',
+        docPhotoDataUrl: finalData.kycCustomer.docPhotoDataUrl || undefined,
+        govDocType: finalData.kycCustomer.govDocType,
+        govDocLabel: finalData.kycCustomer.govDocLabel,
+        signatureDataUrl: finalData.kycCustomer.signatureDataUrl || undefined,
         note: (finalData.kycCustomer.note || finalNote).trim(),
         staff: finalData.kycCustomer.staff || staff,
         accountId: finalData.kycCustomer.accountId || finalData.linkedAccountId,

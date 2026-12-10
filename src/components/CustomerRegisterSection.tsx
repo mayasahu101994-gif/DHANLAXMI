@@ -13,12 +13,15 @@ import {
   UserCheck,
   X,
   ArrowUpDown,
+  PenTool,
+  FileBadge,
 } from 'lucide-react';
 import type {
   CardPayoutType,
   CustomerRegisterEntry,
   CustomerRegisterPeriod,
   CustomerRegisterServiceType,
+  GovDocType,
   StaffMember,
   WalkInCustomer,
 } from '../types/hisab';
@@ -35,7 +38,14 @@ import {
   downloadCustomerRegisterPdf,
   printCustomerRegister,
 } from '../lib/exportUtils';
-import { formatAadhaarDisplay, searchKycCustomers } from '../lib/kycVault';
+import {
+  formatAadhaarDisplay,
+  formatGovDocTypeLabel,
+  normalizeGovDocType,
+  searchKycCustomers,
+} from '../lib/kycVault';
+import { DigitalSignaturePad } from './DigitalSignaturePad';
+import { GovDocPicker } from './GovDocPicker';
 
 interface CustomerRegisterSectionProps {
   entries: CustomerRegisterEntry[];
@@ -89,7 +99,10 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
   const [photoUploadTargetId, setPhotoUploadTargetId] = useState<string | null>(null);
   const rowPhotoInputRef = useRef<HTMLInputElement>(null);
 
-  const [lightboxEntry, setLightboxEntry] = useState<CustomerRegisterEntry | null>(null);
+  const [lightboxState, setLightboxState] = useState<{
+    entry: CustomerRegisterEntry;
+    focus: 'photo' | 'signature' | 'doc';
+  } | null>(null);
   const [editingEntry, setEditingEntry] = useState<CustomerRegisterEntry | null>(null);
   const [addingOpen, setAddingOpen] = useState(false);
   const [deleteConfirmEntry, setDeleteConfirmEntry] = useState<CustomerRegisterEntry | null>(null);
@@ -110,6 +123,10 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
   const [formCardInfo, setFormCardInfo] = useState('');
   const [formNote, setFormNote] = useState('');
   const [formPhoto, setFormPhoto] = useState('');
+  const [formDocPhoto, setFormDocPhoto] = useState('');
+  const [formGovDocType, setFormGovDocType] = useState<GovDocType>('aadhaar');
+  const [formGovDocLabel, setFormGovDocLabel] = useState('');
+  const [formSignature, setFormSignature] = useState('');
   const [formKycSearch, setFormKycSearch] = useState('');
   const [savingForm, setSavingForm] = useState(false);
   const [formError, setFormError] = useState('');
@@ -174,6 +191,10 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
     setFormCardInfo('');
     setFormNote('');
     setFormPhoto('');
+    setFormDocPhoto('');
+    setFormGovDocType('aadhaar');
+    setFormGovDocLabel('');
+    setFormSignature('');
     setFormKycSearch('');
     setFormError('');
     setAddingOpen(true);
@@ -201,6 +222,10 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
     setFormCardInfo(entry.cardInfo || '');
     setFormNote(entry.note || '');
     setFormPhoto(entry.customerPhotoDataUrl || '');
+    setFormDocPhoto(entry.docPhotoDataUrl || '');
+    setFormGovDocType(normalizeGovDocType(entry.govDocType) || 'aadhaar');
+    setFormGovDocLabel(entry.govDocLabel || '');
+    setFormSignature(entry.signatureDataUrl || '');
     setFormKycSearch('');
     setFormError('');
     setAddingOpen(true);
@@ -251,11 +276,15 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
       !formPhone.trim() &&
       !formIdRef.trim() &&
       !formPhoto &&
+      !formDocPhoto &&
+      !formSignature &&
       !formDepositor.trim() &&
       !formRequester.trim() &&
       !formTransferReceiver.trim()
     ) {
-      setFormError('Please enter Customer Name, Mobile, ID/UTR, Photo, or Cross-Person role.');
+      setFormError(
+        'Please enter Customer Name, Mobile, ID/UTR, Photo, Signature, Gov Doc, or Cross-Person role.'
+      );
       return;
     }
 
@@ -274,9 +303,17 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
           formDepositor.trim() ||
           formRequester.trim() ||
           formTransferReceiver.trim() ||
-          (formPhone.trim() ? `Customer (${formPhone.trim()})` : `Customer (${formIdRef.trim()})`),
+          (formPhone.trim()
+            ? `Customer (${formPhone.trim()})`
+            : formIdRef.trim()
+            ? `Customer (${formIdRef.trim()})`
+            : 'Walk-in Customer'),
         customerPhone: formPhone.trim(),
         customerPhotoDataUrl: formPhoto,
+        docPhotoDataUrl: formDocPhoto || undefined,
+        govDocType: formDocPhoto ? formGovDocType : undefined,
+        govDocLabel: formDocPhoto && formGovDocLabel.trim() ? formGovDocLabel.trim() : undefined,
+        signatureDataUrl: formSignature || undefined,
         idOrRef: formIdRef.trim() || '-',
         amount: amt,
         commission: comm,
@@ -563,11 +600,13 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
           </div>
 
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-3.5 py-2.5">
-            <div className="text-[11px] font-semibold text-indigo-800">Photos Attached</div>
-            <div className="font-mono text-lg font-extrabold text-indigo-900 tabular-nums">
-              {summary.photoCount} / {summary.count}
+            <div className="text-[11px] font-semibold text-indigo-800">Visual &amp; KYC Proofs</div>
+            <div className="font-mono text-base sm:text-lg font-extrabold text-indigo-900 tabular-nums">
+              {summary.photoCount} Photos · {summary.signatureCount} Signs
             </div>
-            <div className="text-[11px] text-indigo-700">1st Column Visual Proof</div>
+            <div className="text-[11px] text-indigo-700">
+              Gov Docs Attached: {summary.docCount} / {summary.count}
+            </div>
           </div>
         </div>
       </div>
@@ -589,6 +628,8 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-900 text-white whitespace-nowrap">
                   <th className="px-3 py-2.5 font-bold text-center w-16">Photo</th>
+                  <th className="px-3 py-2.5 font-bold text-center w-24">Signature</th>
+                  <th className="px-3 py-2.5 font-bold text-center w-28">Gov Doc</th>
                   <th className="px-3 py-2.5 font-bold">Date &amp; Time</th>
                   <th className="px-3 py-2.5 font-bold text-center">Service</th>
                   <th className="px-3 py-2.5 font-bold">Customer Name</th>
@@ -627,7 +668,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                         {entry.customerPhotoDataUrl ? (
                           <button
                             type="button"
-                            onClick={() => setLightboxEntry(entry)}
+                            onClick={() => setLightboxState({ entry, focus: 'photo' })}
                             className="inline-block rounded-lg border border-slate-200 p-0.5 hover:border-blue-500"
                             title="Click to View Full Photo"
                           >
@@ -649,6 +690,65 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                           >
                             <Camera className="h-3.5 w-3.5" />
                             <span>Photo</span>
+                          </button>
+                        )}
+                      </td>
+
+                      {/* 2nd Column: Digital Signature Thumbnail */}
+                      <td className="px-3 py-2 text-center">
+                        {entry.signatureDataUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxState({ entry, focus: 'signature' })}
+                            className="inline-block rounded-lg border border-slate-200 bg-white p-0.5 hover:border-blue-500"
+                            title="Click to View Digital Signature"
+                          >
+                            <img
+                              src={entry.signatureDataUrl}
+                              alt={`${entry.customerName} signature`}
+                              className="h-10 w-20 rounded object-contain bg-white"
+                            />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(entry)}
+                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                            title="Add Digital Signature"
+                          >
+                            <PenTool className="h-3 w-3" />
+                            <span>Sign</span>
+                          </button>
+                        )}
+                      </td>
+
+                      {/* 3rd Column: Gov Document (Aadhaar / PAN / Other) */}
+                      <td className="px-3 py-2 text-center">
+                        {entry.docPhotoDataUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxState({ entry, focus: 'doc' })}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2 py-1 hover:border-blue-500"
+                            title="Click to View Gov Document"
+                          >
+                            <img
+                              src={entry.docPhotoDataUrl}
+                              alt="Gov Doc"
+                              className="h-7 w-9 rounded object-cover border border-slate-200 bg-white"
+                            />
+                            <span className="text-[10px] font-bold text-blue-900">
+                              {formatGovDocTypeLabel(entry.govDocType, entry.govDocLabel)}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(entry)}
+                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                            title="Upload Aadhaar / PAN / Gov Document"
+                          >
+                            <FileBadge className="h-3 w-3" />
+                            <span>Doc</span>
                           </button>
                         )}
                       </td>
@@ -774,6 +874,12 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                   <td className="px-3 py-2.5 text-center font-mono text-[11px]">
                     {summary.photoCount}📷
                   </td>
+                  <td className="px-3 py-2.5 text-center font-mono text-[11px]">
+                    {summary.signatureCount}✍️
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono text-[11px]">
+                    {summary.docCount}🪪
+                  </td>
                   <td className="px-3 py-2.5">TOTAL ({summary.count})</td>
                   <td className="px-3 py-2.5 text-center font-mono text-[11px]">
                     {summary.aepsCount}/{summary.upiCount}/{summary.dmtCount}/{summary.creditCardCount}/{summary.debitCardCount}
@@ -797,37 +903,110 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         )}
       </div>
 
-      {/* Photo Zoom Lightbox */}
-      {lightboxEntry?.customerPhotoDataUrl && (
+      {/* Photo / Signature / Gov Doc Lightbox */}
+      {lightboxState && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-4"
-          onClick={() => setLightboxEntry(null)}
+          onClick={() => setLightboxState(null)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-white p-4 space-y-3 shadow-2xl"
+            className="w-full max-w-lg rounded-2xl bg-white p-4 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <div>
-                <h4 className="text-sm font-bold text-slate-900">{lightboxEntry.customerName}</h4>
+                <h4 className="text-sm font-bold text-slate-900">
+                  {lightboxState.entry.customerName}
+                </h4>
                 <p className="text-xs text-slate-500 font-mono">
-                  {lightboxEntry.serviceType} · {formatINR(lightboxEntry.amount)} ·{' '}
-                  {lightboxEntry.customerPhone || lightboxEntry.idOrRef}
+                  {lightboxState.entry.serviceType} · {formatINR(lightboxState.entry.amount)} ·{' '}
+                  {lightboxState.entry.customerPhone || lightboxState.entry.idOrRef}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setLightboxEntry(null)}
+                onClick={() => setLightboxState(null)}
                 className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <img
-              src={lightboxEntry.customerPhotoDataUrl}
-              alt={lightboxEntry.customerName}
-              className="w-full max-h-[65vh] rounded-xl border border-slate-200 object-contain bg-slate-50"
-            />
+
+            <div className="space-y-3">
+              {lightboxState.entry.customerPhotoDataUrl && (
+                <div
+                  className={`rounded-xl border p-2.5 space-y-1.5 ${
+                    lightboxState.focus === 'photo'
+                      ? 'border-blue-400 bg-blue-50/40'
+                      : 'border-slate-200 bg-slate-50/60'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold text-slate-700">Customer Photo</div>
+                  <img
+                    src={lightboxState.entry.customerPhotoDataUrl}
+                    alt={lightboxState.entry.customerName}
+                    className="w-full max-h-60 rounded-lg object-contain bg-white"
+                  />
+                </div>
+              )}
+
+              {lightboxState.entry.signatureDataUrl && (
+                <div
+                  className={`rounded-xl border p-2.5 space-y-1.5 ${
+                    lightboxState.focus === 'signature'
+                      ? 'border-blue-400 bg-blue-50/40'
+                      : 'border-slate-200 bg-slate-50/60'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold text-slate-700">Digital Signature</div>
+                  <img
+                    src={lightboxState.entry.signatureDataUrl}
+                    alt="Customer Signature"
+                    className="w-full max-h-40 rounded-lg border border-slate-200 object-contain bg-white p-2"
+                  />
+                </div>
+              )}
+
+              {lightboxState.entry.docPhotoDataUrl && (
+                <div
+                  className={`rounded-xl border p-2.5 space-y-1.5 ${
+                    lightboxState.focus === 'doc'
+                      ? 'border-blue-400 bg-blue-50/40'
+                      : 'border-slate-200 bg-slate-50/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700">Gov Document Proof</span>
+                    <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-800">
+                      {formatGovDocTypeLabel(
+                        lightboxState.entry.govDocType,
+                        lightboxState.entry.govDocLabel
+                      )}
+                    </span>
+                  </div>
+                  <img
+                    src={lightboxState.entry.docPhotoDataUrl}
+                    alt="Gov Document"
+                    className="w-full max-h-60 rounded-lg object-contain bg-white"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = lightboxState.entry;
+                  setLightboxState(null);
+                  openEditModal(target);
+                }}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Edit Proofs / Details
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -837,9 +1016,9 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-5">
           <form
             onSubmit={handleSaveModal}
-            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+            className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5 shrink-0">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">
                   {editingEntry ? 'Edit Customer Register Entry' : 'Add Customer Register Entry (AEPS / UPI / DMT / Card)'}
@@ -857,7 +1036,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               </button>
             </div>
 
-            <div className="p-5 space-y-3.5 text-xs max-h-[80vh] overflow-y-auto">
+            <div className="p-5 space-y-3.5 text-xs overflow-y-auto">
               {/* Saved KYC Quick Auto-Fill */}
               {walkInCustomers.length > 0 && (
                 <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-2.5 space-y-1.5">
@@ -883,6 +1062,10 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                             setFormPhone(c.phone || '');
                             setFormIdRef(formatAadhaarDisplay(c, true));
                             if (c.photoDataUrl) setFormPhoto(c.photoDataUrl);
+                            if (c.docPhotoDataUrl) setFormDocPhoto(c.docPhotoDataUrl);
+                            setFormGovDocType(normalizeGovDocType(c.govDocType) || 'aadhaar');
+                            setFormGovDocLabel(c.govDocLabel || '');
+                            if (c.signatureDataUrl) setFormSignature(c.signatureDataUrl);
                             setFormKycSearch('');
                           }}
                           className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100"
@@ -937,6 +1120,24 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                   </div>
                   <p className="text-[11px] text-slate-500">Auto-compressed under 150 KB for fast mobile sync</p>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <DigitalSignaturePad
+                  compact
+                  label="Customer Digital Signature (Touch / Finger or Upload)"
+                  value={formSignature}
+                  onChange={setFormSignature}
+                />
+                <GovDocPicker
+                  compact
+                  docType={formGovDocType}
+                  onDocTypeChange={setFormGovDocType}
+                  docLabel={formGovDocLabel}
+                  onDocLabelChange={setFormGovDocLabel}
+                  docPhotoDataUrl={formDocPhoto}
+                  onDocPhotoChange={setFormDocPhoto}
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

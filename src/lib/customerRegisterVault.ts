@@ -11,7 +11,7 @@ import type {
   WalkInCustomer,
 } from '../types/hisab';
 import { SHOP_ID, supabase } from './supabase';
-import { deriveAadhaarLast4 } from './kycVault';
+import { deriveAadhaarLast4, formatGovDocTypeLabel, normalizeGovDocType } from './kycVault';
 
 export const CUSTOMER_REGISTER_VAULT_STATUS = 'customer_register_v1';
 export const CUSTOMER_REGISTER_SOURCE_APP = 'DHANLAXMI-CUSTOMER-REGISTER';
@@ -182,6 +182,10 @@ export function evaluateCustomerRegisterEligibility(
     .trim();
   const phoneDigits = rawPhone.replace(/\D/g, '');
   const photo = (meta?.customerPhotoDataUrl || kyc?.photoDataUrl || '').trim();
+  const docPhoto = (meta?.docPhotoDataUrl || kyc?.docPhotoDataUrl || '').trim();
+  const signature = (meta?.signatureDataUrl || kyc?.signatureDataUrl || '').trim();
+  const govDocType = normalizeGovDocType(meta?.govDocType || kyc?.govDocType);
+  const govDocLabel = (meta?.govDocLabel || kyc?.govDocLabel || '').trim();
   const idOrRef = formatIdOrUtrRef({
     explicitRef: meta?.idOrRef,
     aadhaarNumber: kyc?.aadhaarNumber,
@@ -195,17 +199,25 @@ export function evaluateCustomerRegisterEligibility(
     Boolean(rawName) && !isInternalOrPlaceholderName(rawName, internalAccountNames);
   const meaningfulPhone = phoneDigits.length >= 4;
   const meaningfulPhoto = photo.startsWith('data:image');
+  const meaningfulDocPhoto = docPhoto.startsWith('data:image');
+  const meaningfulSignature = signature.startsWith('data:image');
   const meaningfulId = Boolean(idOrRef);
   const meaningfulCrossPerson =
     meaningfulDepositor || meaningfulRequester || meaningfulTransferReceiver;
   const hasExplicitCustomerDetails =
-    meaningfulName || meaningfulPhone || meaningfulPhoto || meaningfulId || meaningfulCrossPerson;
+    meaningfulName ||
+    meaningfulPhone ||
+    meaningfulPhoto ||
+    meaningfulDocPhoto ||
+    meaningfulSignature ||
+    meaningfulId ||
+    meaningfulCrossPerson;
 
   // 2. Strictly require explicit customer details so internal shop / Vyapar / Assets / Cash Galla movements never enter
   if (!hasExplicitCustomerDetails) {
     return {
       eligible: false,
-      reason: 'Customer details (Name / Mobile / Photo / ID / Cross-Person) were not provided',
+      reason: 'Customer details (Name / Mobile / Photo / Signature / Gov ID / Cross-Person) were not provided',
     };
   }
 
@@ -217,6 +229,8 @@ export function evaluateCustomerRegisterEligibility(
       input.itrClass === 'loan_emi') &&
     !meaningfulPhone &&
     !meaningfulPhoto &&
+    !meaningfulDocPhoto &&
+    !meaningfulSignature &&
     !kyc?.aadhaarLast4 &&
     !kyc?.aadhaarNumber
   ) {
@@ -232,6 +246,8 @@ export function evaluateCustomerRegisterEligibility(
     !meaningfulName &&
     !meaningfulPhone &&
     !meaningfulPhoto &&
+    !meaningfulDocPhoto &&
+    !meaningfulSignature &&
     !meaningfulId &&
     !meaningfulCrossPerson
   ) {
@@ -250,6 +266,9 @@ export function evaluateCustomerRegisterEligibility(
     ? `Customer (${idOrRef})`
     : 'Walk-In Customer';
 
+  const resolvedGovDocType =
+    govDocType || (meaningfulDocPhoto ? 'other' : undefined);
+
   const entry: CustomerRegisterEntry = {
     id: `CREG-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
     createdAt: nowIso,
@@ -258,6 +277,10 @@ export function evaluateCustomerRegisterEligibility(
     customerName: cleanName,
     customerPhone: rawPhone,
     customerPhotoDataUrl: meaningfulPhoto ? photo : '',
+    docPhotoDataUrl: meaningfulDocPhoto ? docPhoto : undefined,
+    govDocType: resolvedGovDocType,
+    govDocLabel: govDocLabel || undefined,
+    signatureDataUrl: meaningfulSignature ? signature : undefined,
     idOrRef: idOrRef || '-',
     amount: Math.abs(amt),
     commission: Math.max(0, Number(input.commission || 0)),
@@ -397,6 +420,10 @@ export function filterCustomerRegisterEntries(
         entry.transferReceiverName || '',
         entry.cardInfo || '',
         entry.payoutType || '',
+        entry.govDocType ? formatGovDocTypeLabel(entry.govDocType, entry.govDocLabel) : '',
+        entry.govDocLabel || '',
+        entry.signatureDataUrl ? 'signature signed' : '',
+        entry.docPhotoDataUrl ? 'gov document attached' : '',
         entry.staff,
         entry.note || '',
         String(entry.amount),
@@ -428,6 +455,8 @@ export interface CustomerRegisterSummary {
   creditCardCount: number;
   debitCardCount: number;
   photoCount: number;
+  signatureCount: number;
+  docCount: number;
 }
 
 export function summarizeCustomerRegisterEntries(
@@ -441,6 +470,8 @@ export function summarizeCustomerRegisterEntries(
   let creditCardCount = 0;
   let debitCardCount = 0;
   let photoCount = 0;
+  let signatureCount = 0;
+  let docCount = 0;
 
   for (const e of entries) {
     totalAmount += Number(e.amount || 0);
@@ -451,6 +482,8 @@ export function summarizeCustomerRegisterEntries(
     else if (e.serviceType === 'CREDIT_CARD') creditCardCount++;
     else if (e.serviceType === 'DEBIT_CARD') debitCardCount++;
     if (e.customerPhotoDataUrl) photoCount++;
+    if (e.signatureDataUrl) signatureCount++;
+    if (e.docPhotoDataUrl) docCount++;
   }
 
   return {
@@ -463,6 +496,8 @@ export function summarizeCustomerRegisterEntries(
     creditCardCount,
     debitCardCount,
     photoCount,
+    signatureCount,
+    docCount,
   };
 }
 
@@ -539,6 +574,10 @@ export function parseCustomerRegisterAlertRow(row: PendingAlert): CustomerRegist
       customerName: String(parsed.customerName || 'Walk-In Customer'),
       customerPhone: String(parsed.customerPhone || ''),
       customerPhotoDataUrl: String(parsed.customerPhotoDataUrl || ''),
+      docPhotoDataUrl: parsed.docPhotoDataUrl ? String(parsed.docPhotoDataUrl) : undefined,
+      govDocType: normalizeGovDocType(parsed.govDocType),
+      govDocLabel: parsed.govDocLabel ? String(parsed.govDocLabel) : undefined,
+      signatureDataUrl: parsed.signatureDataUrl ? String(parsed.signatureDataUrl) : undefined,
       idOrRef: String(parsed.idOrRef || '-'),
       amount: Math.max(0, Number(parsed.amount ?? row.detected_amount ?? 0)),
       commission: Math.max(0, Number(parsed.commission || 0)),

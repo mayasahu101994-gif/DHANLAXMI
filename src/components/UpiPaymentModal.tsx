@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Camera, X } from 'lucide-react';
-import type { ItrClass, PendingScannerConfirm, ShopAccount } from '../types/hisab';
+import type { GovDocType, ItrClass, PendingScannerConfirm, ShopAccount } from '../types/hisab';
 import {
   findVyaparAccount,
   formatINR,
@@ -9,6 +9,8 @@ import {
   getSpecialKhataKind,
 } from '../lib/accounting';
 import { compressImageTo150KB } from '../lib/exportUtils';
+import { DigitalSignaturePad } from './DigitalSignaturePad';
+import { GovDocPicker } from './GovDocPicker';
 
 interface UpiPaymentModalProps {
   open: boolean;
@@ -57,6 +59,10 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
   const [custPhone, setCustPhone] = useState('');
   const [custIdRef, setCustIdRef] = useState('');
   const [custPhoto, setCustPhoto] = useState('');
+  const [custDocPhoto, setCustDocPhoto] = useState('');
+  const [custGovDocType, setCustGovDocType] = useState<GovDocType>('aadhaar');
+  const [custGovDocLabel, setCustGovDocLabel] = useState('');
+  const [custSignature, setCustSignature] = useState('');
   const [depositorName, setDepositorName] = useState('');
   const [requesterName, setRequesterName] = useState('');
   const [transferReceiverName, setTransferReceiverName] = useState('');
@@ -89,7 +95,16 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
     const cleanReq = requesterName.trim();
     const cleanRec = transferReceiverName.trim();
     const hasCust = Boolean(
-      custName.trim() || custPhone.trim() || custIdRef.trim() || custPhoto || cleanDep || cleanReq || cleanRec
+      custName.trim() ||
+        custPhone.trim() ||
+        custIdRef.trim() ||
+        custPhoto ||
+        custDocPhoto ||
+        custSignature ||
+        custGovDocLabel.trim() ||
+        cleanDep ||
+        cleanReq ||
+        cleanRec
     );
     const crossParts = [
       note.trim(),
@@ -121,6 +136,10 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
             customerPhone: custPhone.trim() || undefined,
             idOrRef: custIdRef.trim() || undefined,
             customerPhotoDataUrl: custPhoto || undefined,
+            docPhotoDataUrl: custDocPhoto || undefined,
+            govDocType: custDocPhoto || custGovDocLabel.trim() ? custGovDocType : undefined,
+            govDocLabel: custGovDocLabel.trim() || undefined,
+            signatureDataUrl: custSignature || undefined,
             serviceType: 'UPI',
             depositorName: cleanDep || undefined,
             requesterName: cleanReq || undefined,
@@ -141,6 +160,10 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
             serviceType: 'UPI Payment',
             amount: amt,
             photoDataUrl: custPhoto || '',
+            docPhotoDataUrl: custDocPhoto || undefined,
+            govDocType: custDocPhoto || custGovDocLabel.trim() ? custGovDocType : undefined,
+            govDocLabel: custGovDocLabel.trim() || undefined,
+            signatureDataUrl: custSignature || undefined,
             note: combinedNote,
             staff: 'Suraj',
             accountId: effectiveFrom,
@@ -155,6 +178,10 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
     setCustPhone('');
     setCustIdRef('');
     setCustPhoto('');
+    setCustDocPhoto('');
+    setCustGovDocType('aadhaar');
+    setCustGovDocLabel('');
+    setCustSignature('');
     setDepositorName('');
     setRequesterName('');
     setTransferReceiverName('');
@@ -167,7 +194,7 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-5">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-rose-200 bg-rose-50 px-5 py-4">
           <div className="flex items-center gap-2.5">
@@ -343,9 +370,16 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
             >
               <span>
                 📒{' '}
-                {custName || custPhone || custPhoto || depositorName || requesterName || transferReceiverName
-                  ? `Customer: ${custName || depositorName || requesterName || transferReceiverName || custPhone || 'Photo ✓'}`
-                  : '+ Add Customer & Cross-Person Details (Optional)'}
+                {custName ||
+                custPhone ||
+                custPhoto ||
+                custDocPhoto ||
+                custSignature ||
+                depositorName ||
+                requesterName ||
+                transferReceiverName
+                  ? `Customer: ${custName || depositorName || requesterName || transferReceiverName || custPhone || 'Proof ✓'}`
+                  : '+ Add Customer Photo, Signature & Gov Doc (Optional)'}
               </span>
               <span className="text-blue-700">{custOpen ? 'Hide' : 'Expand'}</span>
             </button>
@@ -432,6 +466,20 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
                     />
                   )}
                 </div>
+                <DigitalSignaturePad
+                  value={custSignature}
+                  onChange={setCustSignature}
+                  compact
+                />
+                <GovDocPicker
+                  docType={custGovDocType}
+                  onDocTypeChange={setCustGovDocType}
+                  docLabel={custGovDocLabel}
+                  onDocLabelChange={setCustGovDocLabel}
+                  docPhotoDataUrl={custDocPhoto}
+                  onDocPhotoChange={setCustDocPhoto}
+                  compact
+                />
               </div>
             )}
           </div>

@@ -20,11 +20,14 @@ import {
   Camera,
 } from 'lucide-react';
 import type {
+  GovDocType,
   ItrClass,
   PendingScannerConfirm,
   ShopAccount,
   ShopQrScanner,
 } from '../types/hisab';
+import { DigitalSignaturePad } from './DigitalSignaturePad';
+import { GovDocPicker } from './GovDocPicker';
 import {
   findVyaparAccount,
   formatINR,
@@ -148,6 +151,11 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   const [receiveCustPhotoById, setReceiveCustPhotoById] = useState<Record<string, string>>({});
   const [receiveDepositorById, setReceiveDepositorById] = useState<Record<string, string>>({});
   const [receiveRequesterById, setReceiveRequesterById] = useState<Record<string, string>>({});
+  const [receiveDocPhotoById, setReceiveDocPhotoById] = useState<Record<string, string>>({});
+  const [receiveGovDocTypeById, setReceiveGovDocTypeById] = useState<Record<string, GovDocType>>({});
+  const [receiveGovDocLabelById, setReceiveGovDocLabelById] = useState<Record<string, string>>({});
+  const [receiveSignatureById, setReceiveSignatureById] = useState<Record<string, string>>({});
+  const [receiveProofOpenById, setReceiveProofOpenById] = useState<Record<string, boolean>>({});
   const [scannerPhotoTargetId, setScannerPhotoTargetId] = useState<string | null>(null);
   const scannerCustPhotoInputRef = useRef<HTMLInputElement>(null);
   const [displayQrScanner, setDisplayQrScanner] = useState<ShopQrScanner | null>(null);
@@ -222,6 +230,11 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   const [payDepositor, setPayDepositor] = useState('');
   const [payRequester, setPayRequester] = useState('');
   const [payTransferReceiver, setPayTransferReceiver] = useState('');
+  const [payDocPhoto, setPayDocPhoto] = useState('');
+  const [payGovDocType, setPayGovDocType] = useState<GovDocType>('aadhaar');
+  const [payGovDocLabel, setPayGovDocLabel] = useState('');
+  const [paySignature, setPaySignature] = useState('');
+  const [payProofOpen, setPayProofOpen] = useState(false);
   const payCustPhotoRef = useRef<HTMLInputElement>(null);
   const [scanningReceiverQr, setScanningReceiverQr] = useState(false);
   const [payError, setPayError] = useState('');
@@ -388,7 +401,13 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     const cPhoto = receiveCustPhotoById[scanner.id] || '';
     const cDep = (receiveDepositorById[scanner.id] || '').trim();
     const cReq = (receiveRequesterById[scanner.id] || '').trim();
-    const hasCust = Boolean(cName || cPhone || cIdRef || cPhoto || cDep || cReq);
+    const cDocPhoto = receiveDocPhotoById[scanner.id] || '';
+    const cGovDocType: GovDocType = receiveGovDocTypeById[scanner.id] || 'aadhaar';
+    const cGovDocLabel = (receiveGovDocLabelById[scanner.id] || '').trim();
+    const cSignature = receiveSignatureById[scanner.id] || '';
+    const hasCust = Boolean(
+      cName || cPhone || cIdRef || cPhoto || cDep || cReq || cDocPhoto || cSignature
+    );
     const crossNote = [
       customNote,
       cDep ? `Karwaya: ${cDep}` : '',
@@ -423,6 +442,10 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
             customerPhone: cPhone || undefined,
             idOrRef: cIdRef || undefined,
             customerPhotoDataUrl: cPhoto || undefined,
+            docPhotoDataUrl: cDocPhoto || undefined,
+            govDocType: cDocPhoto ? cGovDocType : undefined,
+            govDocLabel: cDocPhoto && cGovDocLabel ? cGovDocLabel : undefined,
+            signatureDataUrl: cSignature || undefined,
             serviceType: 'UPI',
             depositorName: cDep || undefined,
             requesterName: cReq || undefined,
@@ -430,13 +453,21 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
         : undefined,
       kycCustomer: hasCust
         ? {
-            name: cName || cDep || cReq || `Customer (${cPhone || cIdRef})`,
+            name:
+              cName ||
+              cDep ||
+              cReq ||
+              (cPhone || cIdRef ? `Customer (${cPhone || cIdRef})` : 'Walk-in Customer'),
             phone: cPhone,
             aadhaarLast4: '',
             pan: '',
             serviceType: 'Scanner QR Receipt',
             amount: amt,
             photoDataUrl: cPhoto,
+            docPhotoDataUrl: cDocPhoto || undefined,
+            govDocType: cDocPhoto ? cGovDocType : undefined,
+            govDocLabel: cDocPhoto && cGovDocLabel ? cGovDocLabel : undefined,
+            signatureDataUrl: cSignature || undefined,
             note: crossNote,
             staff: 'Suraj',
             accountId: creditToId,
@@ -451,6 +482,11 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     setReceiveCustPhotoById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveDepositorById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveRequesterById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveDocPhotoById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveGovDocTypeById((prev) => ({ ...prev, [scanner.id]: 'aadhaar' }));
+    setReceiveGovDocLabelById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveSignatureById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveProofOpenById((prev) => ({ ...prev, [scanner.id]: false }));
     setReceiveCustOpenById((prev) => ({ ...prev, [scanner.id]: false }));
   };
 
@@ -617,6 +653,8 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
         derivedPhone ||
         payCustIdRef.trim() ||
         payCustPhoto ||
+        payDocPhoto ||
+        paySignature ||
         cleanPayDep ||
         cleanPayReq ||
         cleanPayRec
@@ -650,6 +688,10 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
             customerPhone: derivedPhone || undefined,
             idOrRef: derivedRef || undefined,
             customerPhotoDataUrl: payCustPhoto || undefined,
+            docPhotoDataUrl: payDocPhoto || undefined,
+            govDocType: payDocPhoto ? payGovDocType : undefined,
+            govDocLabel: payDocPhoto && payGovDocLabel.trim() ? payGovDocLabel.trim() : undefined,
+            signatureDataUrl: paySignature || undefined,
             serviceType: 'UPI',
             depositorName: cleanPayDep || undefined,
             requesterName: cleanPayReq || undefined,
@@ -663,13 +705,19 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
               cleanPayDep ||
               cleanPayReq ||
               cleanPayRec ||
-              `Customer (${derivedPhone || derivedRef})`,
+              (derivedPhone || derivedRef
+                ? `Customer (${derivedPhone || derivedRef})`
+                : 'Walk-in Customer'),
             phone: derivedPhone,
             aadhaarLast4: '',
             pan: '',
             serviceType: 'UPI Transfer',
             amount: amt,
             photoDataUrl: payCustPhoto,
+            docPhotoDataUrl: payDocPhoto || undefined,
+            govDocType: payDocPhoto ? payGovDocType : undefined,
+            govDocLabel: payDocPhoto && payGovDocLabel.trim() ? payGovDocLabel.trim() : undefined,
+            signatureDataUrl: paySignature || undefined,
             note: finalNote,
             staff: 'Suraj',
             accountId: effectivePayFrom,
@@ -682,6 +730,11 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     setPayNote('');
     setPayCustIdRef('');
     setPayCustPhoto('');
+    setPayDocPhoto('');
+    setPayGovDocType('aadhaar');
+    setPayGovDocLabel('');
+    setPaySignature('');
+    setPayProofOpen(false);
     setPayDepositor('');
     setPayRequester('');
     setPayTransferReceiver('');
@@ -1292,6 +1345,53 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                             className="h-8 rounded-md border border-indigo-200 bg-white px-2 text-[11px]"
                           />
                         </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReceiveProofOpenById((prev) => ({ ...prev, [sc.id]: !prev[sc.id] }))
+                            }
+                            className="text-[11px] font-semibold text-blue-700 hover:underline"
+                          >
+                            ✍️ {receiveProofOpenById[sc.id] ? 'Hide Signature & Gov Doc' : '+ Signature & Gov Doc (Aadhaar / PAN)'}
+                          </button>
+                          {(receiveSignatureById[sc.id] || receiveDocPhotoById[sc.id]) && (
+                            <span className="text-[10px] font-semibold text-emerald-700">
+                              {[
+                                receiveSignatureById[sc.id] ? 'Sign ✓' : '',
+                                receiveDocPhotoById[sc.id] ? 'Doc ✓' : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                          )}
+                        </div>
+                        {receiveProofOpenById[sc.id] && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                            <DigitalSignaturePad
+                              compact
+                              value={receiveSignatureById[sc.id] || ''}
+                              onChange={(val) =>
+                                setReceiveSignatureById((prev) => ({ ...prev, [sc.id]: val }))
+                              }
+                            />
+                            <GovDocPicker
+                              compact
+                              docType={receiveGovDocTypeById[sc.id] || 'aadhaar'}
+                              onDocTypeChange={(val) =>
+                                setReceiveGovDocTypeById((prev) => ({ ...prev, [sc.id]: val }))
+                              }
+                              docLabel={receiveGovDocLabelById[sc.id] || ''}
+                              onDocLabelChange={(val) =>
+                                setReceiveGovDocLabelById((prev) => ({ ...prev, [sc.id]: val }))
+                              }
+                              docPhotoDataUrl={receiveDocPhotoById[sc.id] || ''}
+                              onDocPhotoChange={(val) =>
+                                setReceiveDocPhotoById((prev) => ({ ...prev, [sc.id]: val }))
+                              }
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1573,6 +1673,40 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                 className="h-8 rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
               />
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => setPayProofOpen((v) => !v)}
+                className="text-xs font-semibold text-blue-700 hover:underline"
+              >
+                ✍️ {payProofOpen ? 'Hide Signature & Gov Doc' : '+ Add Digital Signature & Gov Document (Aadhaar / PAN / Other)'}
+              </button>
+              {(paySignature || payDocPhoto) && (
+                <span className="text-[11px] font-semibold text-emerald-700">
+                  {[paySignature ? 'Signature ✓' : '', payDocPhoto ? 'Gov Doc ✓' : '']
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
+            </div>
+            {payProofOpen && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                <DigitalSignaturePad
+                  compact
+                  value={paySignature}
+                  onChange={setPaySignature}
+                />
+                <GovDocPicker
+                  compact
+                  docType={payGovDocType}
+                  onDocTypeChange={setPayGovDocType}
+                  docLabel={payGovDocLabel}
+                  onDocLabelChange={setPayGovDocLabel}
+                  docPhotoDataUrl={payDocPhoto}
+                  onDocPhotoChange={setPayDocPhoto}
+                />
+              </div>
+            )}
           </div>
 
           {/* Step 3: Amount, Commission & Purpose */}

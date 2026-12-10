@@ -11,7 +11,14 @@ import {
   Sparkles,
   Camera,
 } from 'lucide-react';
-import type { ItrClass, PendingScannerConfirm, ShopAccount, ShopQrScanner, StaffMember } from '../types/hisab';
+import type {
+  GovDocType,
+  ItrClass,
+  PendingScannerConfirm,
+  ShopAccount,
+  ShopQrScanner,
+  StaffMember,
+} from '../types/hisab';
 import {
   findVyaparAccount,
   formatINR,
@@ -25,6 +32,9 @@ import {
 import { matchesLearnedGreenDebitRule } from '../lib/greenDebitRules';
 import { sortAccountsForScannerReceive } from '../lib/scanners';
 import { compressImageTo150KB } from '../lib/exportUtils';
+import { formatGovDocTypeLabel } from '../lib/kycVault';
+import { DigitalSignaturePad } from './DigitalSignaturePad';
+import { GovDocPicker } from './GovDocPicker';
 
 interface EntryConfirmModalProps {
   pending: PendingScannerConfirm | null;
@@ -62,6 +72,10 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   const [kycPhone, setKycPhone] = useState('');
   const [custIdRef, setCustIdRef] = useState('');
   const [custPhoto, setCustPhoto] = useState('');
+  const [custDocPhoto, setCustDocPhoto] = useState('');
+  const [custGovDocType, setCustGovDocType] = useState<GovDocType>('aadhaar');
+  const [custGovDocLabel, setCustGovDocLabel] = useState('');
+  const [custSignature, setCustSignature] = useState('');
   const [depositorName, setDepositorName] = useState('');
   const [requesterName, setRequesterName] = useState('');
   const [transferReceiverName, setTransferReceiverName] = useState('');
@@ -107,6 +121,10 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
     setKycPhone(pending.customerRegisterMeta?.customerPhone || pending.kycCustomer?.phone || '');
     setCustIdRef(pending.customerRegisterMeta?.idOrRef || '');
     setCustPhoto(pending.customerRegisterMeta?.customerPhotoDataUrl || pending.kycCustomer?.photoDataUrl || '');
+    setCustDocPhoto(pending.customerRegisterMeta?.docPhotoDataUrl || pending.kycCustomer?.docPhotoDataUrl || '');
+    setCustGovDocType(pending.customerRegisterMeta?.govDocType || pending.kycCustomer?.govDocType || 'aadhaar');
+    setCustGovDocLabel(pending.customerRegisterMeta?.govDocLabel || pending.kycCustomer?.govDocLabel || '');
+    setCustSignature(pending.customerRegisterMeta?.signatureDataUrl || pending.kycCustomer?.signatureDataUrl || '');
     setDepositorName(pending.customerRegisterMeta?.depositorName || '');
     setRequesterName(pending.customerRegisterMeta?.requesterName || '');
     setTransferReceiverName(pending.customerRegisterMeta?.transferReceiverName || '');
@@ -170,7 +188,16 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
       const cleanReq = requesterName.trim();
       const cleanRec = transferReceiverName.trim();
       const hasInlineKyc = Boolean(
-        kycName.trim() || kycPhone.trim() || custIdRef.trim() || custPhoto || cleanDep || cleanReq || cleanRec
+        kycName.trim() ||
+          kycPhone.trim() ||
+          custIdRef.trim() ||
+          custPhoto ||
+          custDocPhoto ||
+          custSignature ||
+          custGovDocLabel.trim() ||
+          cleanDep ||
+          cleanReq ||
+          cleanRec
       );
 
       await onConfirm({
@@ -194,6 +221,10 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
               customerPhone: kycPhone.trim() || undefined,
               idOrRef: custIdRef.trim() || undefined,
               customerPhotoDataUrl: custPhoto || undefined,
+              docPhotoDataUrl: custDocPhoto || undefined,
+              govDocType: custDocPhoto || custGovDocLabel.trim() ? custGovDocType : undefined,
+              govDocLabel: custGovDocLabel.trim() || undefined,
+              signatureDataUrl: custSignature || undefined,
               serviceType: pending.customerRegisterMeta?.serviceType || 'UPI',
               depositorName: cleanDep || undefined,
               requesterName: cleanReq || undefined,
@@ -215,6 +246,13 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
               serviceType: isIncoming ? 'Scanner / UPI Receipt' : 'UPI Transfer / Pay',
               amount: parsedAmount,
               photoDataUrl: custPhoto || pending.kycCustomer?.photoDataUrl || '',
+              docPhotoDataUrl: custDocPhoto || pending.kycCustomer?.docPhotoDataUrl || undefined,
+              govDocType:
+                custDocPhoto || custGovDocLabel.trim()
+                  ? custGovDocType
+                  : pending.kycCustomer?.govDocType,
+              govDocLabel: custGovDocLabel.trim() || pending.kycCustomer?.govDocLabel || undefined,
+              signatureDataUrl: custSignature || pending.kycCustomer?.signatureDataUrl || undefined,
               note: note.trim(),
               staff,
               accountId: linkedAccountId,
@@ -230,7 +268,7 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-5">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Top Banner */}
         <div
           className={`flex items-center justify-between px-5 py-4 border-b ${
@@ -531,10 +569,12 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                 kycPhone.trim() ||
                 custIdRef.trim() ||
                 custPhoto ||
+                custDocPhoto ||
+                custSignature ||
                 depositorName.trim() ||
                 requesterName.trim() ||
                 transferReceiverName.trim()) && (
-                <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-indigo-50/40">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-indigo-50/40">
                   <div className="flex items-center gap-2.5 min-w-0">
                     {custPhoto && (
                       <img
@@ -559,6 +599,25 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                           ]
                             .filter(Boolean)
                             .join(' · ')}
+                        </div>
+                      )}
+                      {(custSignature || custDocPhoto) && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {custSignature && (
+                            <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                              <img
+                                src={custSignature}
+                                alt="Signature"
+                                className="h-4 w-10 object-contain"
+                              />
+                              Signed ✓
+                            </span>
+                          )}
+                          {custDocPhoto && (
+                            <span className="inline-flex items-center gap-1 rounded border border-blue-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                              {formatGovDocTypeLabel(custGovDocType, custGovDocLabel)} ✓
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
@@ -853,6 +912,23 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                     className="h-9 sm:col-span-2 rounded-lg border border-blue-200 bg-white px-3 text-xs"
                   />
                 )}
+              </div>
+
+              <div className="space-y-2.5">
+                <DigitalSignaturePad
+                  value={custSignature}
+                  onChange={setCustSignature}
+                  compact
+                />
+                <GovDocPicker
+                  docType={custGovDocType}
+                  onDocTypeChange={setCustGovDocType}
+                  docLabel={custGovDocLabel}
+                  onDocLabelChange={setCustGovDocLabel}
+                  docPhotoDataUrl={custDocPhoto}
+                  onDocPhotoChange={setCustDocPhoto}
+                  compact
+                />
               </div>
 
               <div>

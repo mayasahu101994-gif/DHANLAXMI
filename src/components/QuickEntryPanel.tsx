@@ -21,6 +21,7 @@ import type {
   CardPayoutType,
   CustomerRegisterDraftMeta,
   EntryMode,
+  GovDocType,
   ItrClass,
   KycPrefillEntryPayload,
   PendingScannerConfirm,
@@ -34,6 +35,8 @@ import type {
 } from '../types/hisab';
 import { callGeminiExtract } from '../lib/geminiClient';
 import { compressImageTo150KB, downloadKycProofSlipPdf } from '../lib/exportUtils';
+import { DigitalSignaturePad } from './DigitalSignaturePad';
+import { GovDocPicker } from './GovDocPicker';
 import {
   findVyaparAccount,
   formatINR,
@@ -183,6 +186,10 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [custService, setCustService] = useState('AEPS Cash Withdrawal');
   const [custPhoto, setCustPhoto] = useState('');
   const [custDocPhoto, setCustDocPhoto] = useState('');
+  const [custGovDocType, setCustGovDocType] = useState<GovDocType>('aadhaar');
+  const [custGovDocLabel, setCustGovDocLabel] = useState('');
+  const [custSignature, setCustSignature] = useState('');
+  const [proofDrawerOpen, setProofDrawerOpen] = useState(false);
   const [lastSavedKyc, setLastSavedKyc] = useState<WalkInCustomer | null>(null);
 
   const [kycLookupOpen, setKycLookupOpen] = useState(false);
@@ -212,6 +219,11 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [upiQuickCustPhone, setUpiQuickCustPhone] = useState('');
   const [upiQuickCustIdRef, setUpiQuickCustIdRef] = useState('');
   const [upiQuickCustPhoto, setUpiQuickCustPhoto] = useState('');
+  const [upiQuickDocPhoto, setUpiQuickDocPhoto] = useState('');
+  const [upiQuickGovDocType, setUpiQuickGovDocType] = useState<GovDocType>('aadhaar');
+  const [upiQuickGovDocLabel, setUpiQuickGovDocLabel] = useState('');
+  const [upiQuickSignature, setUpiQuickSignature] = useState('');
+  const [upiQuickProofOpen, setUpiQuickProofOpen] = useState(false);
   const [upiQuickDepositor, setUpiQuickDepositor] = useState('');
   const [upiQuickRequester, setUpiQuickRequester] = useState('');
   const [upiQuickTransferReceiver, setUpiQuickTransferReceiver] = useState('');
@@ -374,6 +386,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     if (customer.serviceType) setCustService(customer.serviceType);
     setCustPhoto(customer.photoDataUrl || '');
     setCustDocPhoto(customer.docPhotoDataUrl || '');
+    setCustGovDocType(customer.govDocType || 'aadhaar');
+    setCustGovDocLabel(customer.govDocLabel || '');
+    setCustSignature(customer.signatureDataUrl || '');
     const quickStr = [customer.name, customer.phone].filter(Boolean).join(' · ');
     setCustomerQuickInfo(quickStr);
     setKycOpen(true);
@@ -582,6 +597,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     amount: finalAmt,
     photoDataUrl: custPhoto,
     docPhotoDataUrl: custDocPhoto || undefined,
+    govDocType: custDocPhoto || custGovDocLabel.trim() ? custGovDocType : undefined,
+    govDocLabel: custGovDocLabel.trim() || undefined,
+    signatureDataUrl: custSignature || undefined,
     note: combinedNote,
     staff,
     accountId: effectiveTo,
@@ -610,6 +628,10 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     setCustJanAadhaar('');
     setCustPhoto('');
     setCustDocPhoto('');
+    setCustGovDocType('aadhaar');
+    setCustGovDocLabel('');
+    setCustSignature('');
+    setProofDrawerOpen(false);
   };
 
   const executePostEntry = async (
@@ -662,6 +684,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         custName.trim() ||
           custPhone.trim() ||
           custPhoto ||
+          custDocPhoto ||
+          custSignature ||
+          custGovDocLabel.trim() ||
           customerQuickInfo.trim() ||
           custAadhaar4.trim() ||
           cleanFullAadhaar ||
@@ -743,6 +768,10 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     ? `PAN:${custPan.trim().toUpperCase()}`
                     : undefined),
                 customerPhotoDataUrl: custPhoto || undefined,
+                docPhotoDataUrl: custDocPhoto || undefined,
+                govDocType: custDocPhoto || custGovDocLabel.trim() ? custGovDocType : undefined,
+                govDocLabel: custGovDocLabel.trim() || undefined,
+                signatureDataUrl: custSignature || undefined,
                 serviceType: regServiceType,
                 kycCustomerId: loadedKycId,
                 depositorName: cleanDepositor || undefined,
@@ -938,6 +967,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       custName.trim() ||
         custPhone.trim() ||
         custPhoto ||
+        custDocPhoto ||
+        custSignature ||
+        custGovDocLabel.trim() ||
         loadedKycId ||
         depositorName.trim() ||
         requesterName.trim() ||
@@ -1717,6 +1749,17 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     className="h-7 w-7 rounded border border-slate-300 object-cover"
                   />
                 )}
+                <button
+                  type="button"
+                  onClick={() => setUpiQuickProofOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold ${
+                    upiQuickSignature || upiQuickDocPhoto
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                  }`}
+                >
+                  ✍️ {upiQuickProofOpen ? 'Hide Sign / Gov ID' : upiQuickSignature || upiQuickDocPhoto ? 'Sign / Gov ID ✓' : '+ Sign & Gov Doc'}
+                </button>
               </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
@@ -1768,6 +1811,25 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 />
               )}
             </div>
+
+            {(upiQuickProofOpen || upiQuickSignature || upiQuickDocPhoto) && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+                <DigitalSignaturePad
+                  value={upiQuickSignature}
+                  onChange={setUpiQuickSignature}
+                  compact
+                />
+                <GovDocPicker
+                  docType={upiQuickGovDocType}
+                  onDocTypeChange={setUpiQuickGovDocType}
+                  docLabel={upiQuickGovDocLabel}
+                  onDocLabelChange={setUpiQuickGovDocLabel}
+                  docPhotoDataUrl={upiQuickDocPhoto}
+                  onDocPhotoChange={setUpiQuickDocPhoto}
+                  compact
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end">
@@ -1784,6 +1846,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     upiQuickCustPhone.trim() ||
                     upiQuickCustIdRef.trim() ||
                     upiQuickCustPhoto ||
+                    upiQuickDocPhoto ||
+                    upiQuickSignature ||
+                    upiQuickGovDocLabel.trim() ||
                     upiQuickDepositor.trim() ||
                     upiQuickRequester.trim() ||
                     upiQuickTransferReceiver.trim()
@@ -1799,6 +1864,13 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                       customerPhone: upiQuickCustPhone.trim() || undefined,
                       idOrRef: upiQuickCustIdRef.trim() || undefined,
                       customerPhotoDataUrl: upiQuickCustPhoto || undefined,
+                      docPhotoDataUrl: upiQuickDocPhoto || undefined,
+                      govDocType:
+                        upiQuickDocPhoto || upiQuickGovDocLabel.trim()
+                          ? upiQuickGovDocType
+                          : undefined,
+                      govDocLabel: upiQuickGovDocLabel.trim() || undefined,
+                      signatureDataUrl: upiQuickSignature || undefined,
                       serviceType: 'UPI' as const,
                       depositorName: upiQuickDepositor.trim() || undefined,
                       requesterName: upiQuickRequester.trim() || undefined,
@@ -1854,6 +1926,13 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                           serviceType: 'UPI Scanner Receipt',
                           amount: amt,
                           photoDataUrl: upiQuickCustPhoto || '',
+                          docPhotoDataUrl: upiQuickDocPhoto || undefined,
+                          govDocType:
+                            upiQuickDocPhoto || upiQuickGovDocLabel.trim()
+                              ? upiQuickGovDocType
+                              : undefined,
+                          govDocLabel: upiQuickGovDocLabel.trim() || undefined,
+                          signatureDataUrl: upiQuickSignature || undefined,
                           note: upiCrossNote,
                           staff,
                           accountId: targetAccId,
@@ -1896,6 +1975,13 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                           serviceType: 'UPI Transfer',
                           amount: amt,
                           photoDataUrl: upiQuickCustPhoto || '',
+                          docPhotoDataUrl: upiQuickDocPhoto || undefined,
+                          govDocType:
+                            upiQuickDocPhoto || upiQuickGovDocLabel.trim()
+                              ? upiQuickGovDocType
+                              : undefined,
+                          govDocLabel: upiQuickGovDocLabel.trim() || undefined,
+                          signatureDataUrl: upiQuickSignature || undefined,
                           note: upiCrossNote,
                           staff,
                           accountId: effectiveUpiDebitFrom,
@@ -1910,6 +1996,11 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 setUpiQuickCustPhone('');
                 setUpiQuickCustIdRef('');
                 setUpiQuickCustPhoto('');
+                setUpiQuickDocPhoto('');
+                setUpiQuickGovDocType('aadhaar');
+                setUpiQuickGovDocLabel('');
+                setUpiQuickSignature('');
+                setUpiQuickProofOpen(false);
                 setUpiQuickDepositor('');
                 setUpiQuickRequester('');
                 setUpiQuickTransferReceiver('');
@@ -2509,80 +2600,114 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         )}
 
         {(mode === 'aeps' || mode === 'dmt' || mode === 'credit_card' || mode === 'debit_card') && (
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setCrossPersonOpen((v) => !v)}
-                className="flex items-center gap-1.5 text-xs font-bold text-indigo-950"
-              >
-                <span>
-                  👥 Cross-Person Entry (Kisne Karwaya / Mangwaya
-                  {mode === 'dmt' || (isCardMode && cardPayoutType === 'account_transfer')
-                    ? ' / Kisko Transfer Kiya'
-                    : ''}
-                  )
-                </span>
-                <span className="text-[11px] font-semibold text-indigo-700">
-                  {crossPersonOpen ? 'Hide' : 'Optional'}
-                </span>
-              </button>
-              {(depositorName.trim() || requesterName.trim() || transferReceiverName.trim()) && (
-                <span className="text-[11px] font-semibold text-emerald-700">
-                  ✓ Roles Recorded for Customer Register
-                </span>
-              )}
-            </div>
+          <div className="space-y-3">
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCrossPersonOpen((v) => !v)}
+                  className="flex items-center gap-1.5 text-xs font-bold text-indigo-950"
+                >
+                  <span>
+                    👥 Cross-Person Entry (Kisne Karwaya / Mangwaya
+                    {mode === 'dmt' || (isCardMode && cardPayoutType === 'account_transfer')
+                      ? ' / Kisko Transfer Kiya'
+                      : ''}
+                    )
+                  </span>
+                  <span className="text-[11px] font-semibold text-indigo-700">
+                    {crossPersonOpen ? 'Hide' : 'Optional'}
+                  </span>
+                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(depositorName.trim() || requesterName.trim() || transferReceiverName.trim()) && (
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      ✓ Roles Recorded for Customer Register
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setProofDrawerOpen((v) => !v)}
+                    className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                      custSignature || custDocPhoto
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                        : 'border-indigo-300 bg-white text-indigo-900 hover:bg-indigo-100'
+                    }`}
+                  >
+                    ✍️ {proofDrawerOpen ? 'Hide Signature & Gov Doc' : custSignature || custDocPhoto ? 'Signature / Gov Doc ✓' : '+ Add Digital Signature & Gov Doc'}
+                  </button>
+                </div>
+              </div>
 
-            {(crossPersonOpen ||
-              depositorName ||
-              requesterName ||
-              transferReceiverName ||
-              isCardMode ||
-              mode === 'dmt') && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    Jisne Cash Diya / Karwaya (Depositor / Sender)
-                  </label>
-                  <input
-                    type="text"
-                    value={depositorName}
-                    onChange={(e) => setDepositorName(e.target.value)}
-                    placeholder="e.g. Ramesh (Jo aaya / karwaya)"
-                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    Jisne Mangwaya / Cash Liya (Requester / Receiver)
-                  </label>
-                  <input
-                    type="text"
-                    value={requesterName}
-                    onChange={(e) => setRequesterName(e.target.value)}
-                    placeholder="e.g. Suresh (Jisne mangwaya / cash liya)"
-                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-                  />
-                </div>
-                {(mode === 'dmt' ||
-                  (isCardMode && cardPayoutType === 'account_transfer') ||
-                  crossPersonOpen) && (
+              {(crossPersonOpen ||
+                depositorName ||
+                requesterName ||
+                transferReceiverName ||
+                isCardMode ||
+                mode === 'dmt') && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-blue-800">
-                      Kisko Transfer Kiya (Beneficiary / A/c Holder)
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Jisne Cash Diya / Karwaya (Depositor / Sender)
                     </label>
                     <input
                       type="text"
-                      value={transferReceiverName}
-                      onChange={(e) => setTransferReceiverName(e.target.value)}
-                      placeholder="e.g. Mahesh (Jiske account me gaya)"
-                      className="h-9 w-full rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
+                      value={depositorName}
+                      onChange={(e) => setDepositorName(e.target.value)}
+                      placeholder="e.g. Ramesh (Jo aaya / karwaya)"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
                     />
                   </div>
-                )}
-              </div>
-            )}
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Jisne Mangwaya / Cash Liya (Requester / Receiver)
+                    </label>
+                    <input
+                      type="text"
+                      value={requesterName}
+                      onChange={(e) => setRequesterName(e.target.value)}
+                      placeholder="e.g. Suresh (Jisne mangwaya / cash liya)"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  {(mode === 'dmt' ||
+                    (isCardMode && cardPayoutType === 'account_transfer') ||
+                    crossPersonOpen) && (
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-blue-800">
+                        Kisko Transfer Kiya (Beneficiary / A/c Holder)
+                      </label>
+                      <input
+                        type="text"
+                        value={transferReceiverName}
+                        onChange={(e) => setTransferReceiverName(e.target.value)}
+                        placeholder="e.g. Mahesh (Jiske account me gaya)"
+                        className="h-9 w-full rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(proofDrawerOpen || custSignature || custDocPhoto) && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-indigo-200/70">
+                  <DigitalSignaturePad
+                    value={custSignature}
+                    onChange={setCustSignature}
+                    compact
+                  />
+                  <GovDocPicker
+                    docType={custGovDocType}
+                    onDocTypeChange={setCustGovDocType}
+                    docLabel={custGovDocLabel}
+                    onDocLabelChange={setCustGovDocLabel}
+                    docPhotoDataUrl={custDocPhoto}
+                    onDocPhotoChange={setCustDocPhoto}
+                    compact
+                  />
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -3156,6 +3281,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                         setCustJanAadhaar('');
                         setCustPhoto('');
                         setCustDocPhoto('');
+                        setCustGovDocType('aadhaar');
+                        setCustGovDocLabel('');
+                        setCustSignature('');
                       }}
                       className="text-[11px] font-bold text-indigo-700 hover:underline shrink-0 ml-2"
                     >
@@ -3177,6 +3305,23 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   </span>
                 </div>
               )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+                <DigitalSignaturePad
+                  value={custSignature}
+                  onChange={setCustSignature}
+                  compact
+                />
+                <GovDocPicker
+                  docType={custGovDocType}
+                  onDocTypeChange={setCustGovDocType}
+                  docLabel={custGovDocLabel}
+                  onDocLabelChange={setCustGovDocLabel}
+                  docPhotoDataUrl={custDocPhoto}
+                  onDocPhotoChange={setCustDocPhoto}
+                  compact
+                />
+              </div>
             </div>
           )}
         </div>

@@ -51,6 +51,8 @@ export interface PendingAlert {
   created_at: string;
 }
 
+export type GovDocType = 'aadhaar' | 'pan' | 'other';
+
 export interface WalkInCustomer {
   id: string;
   name: string;
@@ -65,6 +67,9 @@ export interface WalkInCustomer {
   amount: number;
   photoDataUrl: string;
   docPhotoDataUrl?: string;
+  govDocType?: GovDocType;
+  govDocLabel?: string;
+  signatureDataUrl?: string;
   note: string;
   staff: StaffMember;
   accountId?: string;
@@ -191,6 +196,10 @@ export interface CustomerRegisterDraftMeta {
   customerPhone?: string;
   idOrRef?: string;
   customerPhotoDataUrl?: string;
+  docPhotoDataUrl?: string;
+  govDocType?: GovDocType;
+  govDocLabel?: string;
+  signatureDataUrl?: string;
   serviceType?: CustomerRegisterServiceType;
   kycCustomerId?: string;
   depositorName?: string;
@@ -209,6 +218,10 @@ export interface CustomerRegisterEntry {
   customerName: string;
   customerPhone: string;
   customerPhotoDataUrl: string;
+  docPhotoDataUrl?: string;
+  govDocType?: GovDocType;
+  govDocLabel?: string;
+  signatureDataUrl?: string;
   idOrRef: string;
   amount: number;
   commission: number;

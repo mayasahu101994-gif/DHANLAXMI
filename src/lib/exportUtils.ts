@@ -16,7 +16,7 @@ import {
   getSpecialKhataKind,
   isZeroImpactVerification,
 } from './accounting';
-import { formatAadhaarDisplay } from './kycVault';
+import { formatAadhaarDisplay, formatGovDocTypeLabel } from './kycVault';
 import { hasDevanagari, transliterateDevanagariToLatin } from './khatabookReconcile';
 import { summarizeCustomerRegisterEntries } from './customerRegisterVault';
 
@@ -81,6 +81,48 @@ export async function compressImageTo150KB(file: File): Promise<string> {
   });
 }
 
+export async function compressSignatureImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 520;
+        const maxH = 200;
+        let width = img.width || maxW;
+        let height = img.height || maxH;
+        const scale = Math.min(1, maxW / width, maxH / height);
+        width = Math.max(120, Math.round(width * scale));
+        height = Math.max(60, Math.round(height * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable'));
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let quality = 0.86;
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        while (dataUrl.length > 80_000 && quality > 0.35) {
+          quality -= 0.1;
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+        }
+        resolve(dataUrl);
+      };
+      img.onerror = () => reject(new Error('Failed to load signature image'));
+      img.src = reader.result as string;
+    };
+    reader.onerror = () => reject(new Error('Failed to read signature file'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function buildKycProofSlipPdf(
   customer: WalkInCustomer,
   linkedAccount?: ShopAccount | null
@@ -115,7 +157,14 @@ export function buildKycProofSlipPdf(
 
   if (customer.photoDataUrl && customer.photoDataUrl.startsWith('data:image')) {
     try {
-      doc.addImage(customer.photoDataUrl, 'JPEG', 152, 34, 42, 42);
+      doc.addImage(
+        customer.photoDataUrl,
+        detectJsPdfImageFormat(customer.photoDataUrl),
+        152,
+        34,
+        42,
+        42
+      );
       doc.setDrawColor(203, 213, 225);
       doc.rect(152, 34, 42, 42);
     } catch {
@@ -155,10 +204,20 @@ export function buildKycProofSlipPdf(
       finalY = 20;
     }
     try {
+      const govLabel = pdfSafeText(
+        formatGovDocTypeLabel(customer.govDocType, customer.govDocLabel)
+      );
       doc.setFontSize(9);
       doc.setTextColor(71, 85, 105);
-      doc.text('Attached ID / Document Proof:', 14, finalY + 8);
-      doc.addImage(customer.docPhotoDataUrl, 'JPEG', 14, finalY + 11, 68, 42);
+      doc.text(`Attached ID / Gov Document (${govLabel}):`, 14, finalY + 8);
+      doc.addImage(
+        customer.docPhotoDataUrl,
+        detectJsPdfImageFormat(customer.docPhotoDataUrl),
+        14,
+        finalY + 11,
+        68,
+        42
+      );
       doc.setDrawColor(203, 213, 225);
       doc.rect(14, finalY + 11, 68, 42);
       finalY += 56;
@@ -167,7 +226,7 @@ export function buildKycProofSlipPdf(
     }
   }
 
-  if (finalY > 245) {
+  if (finalY > 240) {
     doc.addPage();
     finalY = 25;
   }
@@ -179,6 +238,21 @@ export function buildKycProofSlipPdf(
     14,
     finalY + 10
   );
+
+  if (customer.signatureDataUrl && customer.signatureDataUrl.startsWith('data:image')) {
+    try {
+      doc.addImage(
+        customer.signatureDataUrl,
+        detectJsPdfImageFormat(customer.signatureDataUrl),
+        14,
+        finalY + 14,
+        48,
+        16
+      );
+    } catch {
+      // ignore invalid signature image
+    }
+  }
 
   doc.setDrawColor(148, 163, 184);
   doc.line(14, finalY + 32, 74, finalY + 32);
@@ -273,12 +347,21 @@ export function printKycProofSlip(
   </table>
   ${
     customer.docPhotoDataUrl
-      ? `<div class="doc-box"><p style="font-size:11px;font-weight:600;margin:0 0 6px;">ID / Document Proof:</p><img src="${customer.docPhotoDataUrl}" alt="Document" /></div>`
+      ? `<div class="doc-box"><p style="font-size:11px;font-weight:600;margin:0 0 6px;">ID / Gov Document Proof (${escapeHtml(
+          formatGovDocTypeLabel(customer.govDocType, customer.govDocLabel)
+        )}):</p><img src="${customer.docPhotoDataUrl}" alt="Document" /></div>`
       : ''
   }
   <p class="decl">Declaration: I confirm that the above KYC &amp; CSC/AEPS/DMT details are verified and used with my consent.</p>
-  <div class="signs">
-    <div>Customer Signature / Thumb</div>
+  <div class="signs" style="align-items:flex-end;">
+    <div style="border-top:none;padding-top:0;">
+      ${
+        customer.signatureDataUrl && customer.signatureDataUrl.startsWith('data:image')
+          ? `<img src="${customer.signatureDataUrl}" alt="Customer Signature" style="max-height:48px;max-width:165px;object-fit:contain;display:block;margin:0 auto 4px;background:#fff;" />`
+          : '<div style="height:36px;border-top:none;"></div>'
+      }
+      <div style="border-top:1px solid #94a3b8;padding-top:6px;">Customer Signature / Thumb</div>
+    </div>
     <div>Authorised Sign (${escapeHtml(customer.staff)})</div>
   </div>
 </body>
@@ -689,9 +772,16 @@ export function buildCustomerRegisterExcelRows(entries: CustomerRegisterEntry[])
   const summary = summarizeCustomerRegisterEntries(entries);
   const rows: Array<Record<string, string | number>> = entries.map((e, idx) => {
     const payoutCard = formatRegisterPayoutAndCardText(e);
+    const govDocDisplay =
+      e.docPhotoDataUrl || e.govDocType
+        ? formatGovDocTypeLabel(e.govDocType, e.govDocLabel)
+        : '-';
     return {
       'S.No.': idx + 1,
       Photo: e.customerPhotoDataUrl ? 'Attached' : 'No Photo',
+      Signature: e.signatureDataUrl ? 'Signed' : 'No Signature',
+      'Gov Doc Type': govDocDisplay,
+      'Gov Doc Status': e.docPhotoDataUrl ? 'Attached' : 'Not Attached',
       'Date & Time': formatRegisterDateTime(e.createdAt),
       Service: formatRegisterServiceLabel(e.serviceType),
       'Customer Name': e.customerName || '-',
@@ -714,6 +804,9 @@ export function buildCustomerRegisterExcelRows(entries: CustomerRegisterEntry[])
   rows.push({
     'S.No.': 'TOTAL',
     Photo: `${summary.photoCount} Photos`,
+    Signature: `${summary.signatureCount} Signed`,
+    'Gov Doc Type': `${summary.docCount} Docs`,
+    'Gov Doc Status': '-',
     'Date & Time': `${summary.count} Txns`,
     Service: `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount} CC:${summary.creditCardCount} DC:${summary.debitCardCount}`,
     'Customer Name': 'TOTAL SUMMARY',
@@ -773,6 +866,8 @@ export function buildCustomerRegisterPdf(
     const payoutCard = formatRegisterPayoutAndCardText(e);
     return [
       e.customerPhotoDataUrl ? '' : 'No Photo',
+      e.signatureDataUrl ? '' : '-',
+      e.docPhotoDataUrl ? '' : '-',
       formatRegisterDateTime(e.createdAt),
       formatRegisterServiceLabel(e.serviceType),
       pdfSafeText(e.customerName),
@@ -781,16 +876,22 @@ export function buildCustomerRegisterPdf(
       pdfSafeText(e.idOrRef),
       formatINR(Number(e.amount || 0)),
       e.commission > 0 ? formatINR(Number(e.commission || 0)) : '-',
-      pdfSafeText([e.portalOrMode || formatRegisterServiceLabel(e.serviceType), payoutCard].filter(Boolean).join(' · ')),
+      pdfSafeText(
+        [e.portalOrMode || formatRegisterServiceLabel(e.serviceType), payoutCard]
+          .filter(Boolean)
+          .join(' · ')
+      ),
     ];
   });
 
   bodyRows.push([
-    '',
+    `${summary.photoCount}`,
+    `${summary.signatureCount}`,
+    `${summary.docCount}`,
     'TOTAL',
     `${summary.count} Txns`,
-    `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount} CC:${summary.creditCardCount} DC:${summary.debitCardCount}`,
-    `${summary.photoCount} Photos`,
+    `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount}`,
+    `Photos:${summary.photoCount} Signs:${summary.signatureCount} Docs:${summary.docCount}`,
     '-',
     '-',
     formatINR(summary.totalAmount),
@@ -804,6 +905,8 @@ export function buildCustomerRegisterPdf(
     head: [
       [
         'Photo',
+        'Signature',
+        'Gov Doc',
         'Date & Time',
         'Service',
         'Customer Name',
@@ -820,26 +923,28 @@ export function buildCustomerRegisterPdf(
     headStyles: {
       fillColor: [30, 64, 175],
       textColor: [255, 255, 255],
-      fontSize: 7.5,
-      cellPadding: 2,
+      fontSize: 7.2,
+      cellPadding: 1.8,
     },
     styles: {
-      fontSize: 7.5,
-      cellPadding: 1.8,
+      fontSize: 7.2,
+      cellPadding: 1.6,
       valign: 'middle',
       overflow: 'ellipsize',
     },
     columnStyles: {
-      0: { cellWidth: 15, halign: 'center' },
-      1: { cellWidth: 30 },
-      2: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
-      3: { cellWidth: 33, fontStyle: 'bold' },
-      4: { cellWidth: 48, overflow: 'linebreak' },
-      5: { cellWidth: 23 },
-      6: { cellWidth: 30 },
-      7: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
-      8: { cellWidth: 20, halign: 'right' },
-      9: { cellWidth: 36 },
+      0: { cellWidth: 13, halign: 'center' },
+      1: { cellWidth: 20, halign: 'center' },
+      2: { cellWidth: 22, halign: 'center' },
+      3: { cellWidth: 25 },
+      4: { cellWidth: 15, halign: 'center', fontStyle: 'bold' },
+      5: { cellWidth: 28, fontStyle: 'bold' },
+      6: { cellWidth: 40, overflow: 'linebreak' },
+      7: { cellWidth: 21 },
+      8: { cellWidth: 24 },
+      9: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
+      10: { cellWidth: 16, halign: 'right' },
+      11: { cellWidth: 31 },
     },
     didParseCell: (hookData) => {
       if (hookData.section === 'body') {
@@ -853,28 +958,77 @@ export function buildCustomerRegisterPdf(
       }
     },
     didDrawCell: (hookData) => {
+      if (hookData.section !== 'body' || hookData.row.index >= entries.length) return;
+      const item = entries[hookData.row.index];
+      if (!item) return;
+
       if (
-        hookData.section === 'body' &&
         hookData.column.index === 0 &&
-        hookData.row.index < entries.length
+        item.customerPhotoDataUrl &&
+        item.customerPhotoDataUrl.startsWith('data:image')
       ) {
-        const item = entries[hookData.row.index];
-        if (item?.customerPhotoDataUrl && item.customerPhotoDataUrl.startsWith('data:image')) {
-          try {
-            const boxSize = Math.min(hookData.cell.width - 3, hookData.cell.height - 2, 11.5);
-            const x = hookData.cell.x + (hookData.cell.width - boxSize) / 2;
-            const y = hookData.cell.y + (hookData.cell.height - boxSize) / 2;
-            doc.addImage(
-              item.customerPhotoDataUrl,
-              detectJsPdfImageFormat(item.customerPhotoDataUrl),
-              x,
-              y,
-              boxSize,
-              boxSize
-            );
-          } catch {
-            // ignore corrupt image
-          }
+        try {
+          const boxSize = Math.min(hookData.cell.width - 2.5, hookData.cell.height - 2, 10.5);
+          const x = hookData.cell.x + (hookData.cell.width - boxSize) / 2;
+          const y = hookData.cell.y + (hookData.cell.height - boxSize) / 2;
+          doc.addImage(
+            item.customerPhotoDataUrl,
+            detectJsPdfImageFormat(item.customerPhotoDataUrl),
+            x,
+            y,
+            boxSize,
+            boxSize
+          );
+        } catch {
+          // ignore corrupt image
+        }
+      } else if (
+        hookData.column.index === 1 &&
+        item.signatureDataUrl &&
+        item.signatureDataUrl.startsWith('data:image')
+      ) {
+        try {
+          const w = Math.min(hookData.cell.width - 2.5, 17);
+          const h = Math.min(hookData.cell.height - 3, 8.5);
+          const x = hookData.cell.x + (hookData.cell.width - w) / 2;
+          const y = hookData.cell.y + (hookData.cell.height - h) / 2;
+          doc.addImage(
+            item.signatureDataUrl,
+            detectJsPdfImageFormat(item.signatureDataUrl),
+            x,
+            y,
+            w,
+            h
+          );
+        } catch {
+          // ignore corrupt signature image
+        }
+      } else if (
+        hookData.column.index === 2 &&
+        item.docPhotoDataUrl &&
+        item.docPhotoDataUrl.startsWith('data:image')
+      ) {
+        try {
+          const thumbW = 9;
+          const thumbH = Math.min(hookData.cell.height - 3, 8);
+          const x = hookData.cell.x + 1.5;
+          const y = hookData.cell.y + (hookData.cell.height - thumbH) / 2;
+          doc.addImage(
+            item.docPhotoDataUrl,
+            detectJsPdfImageFormat(item.docPhotoDataUrl),
+            x,
+            y,
+            thumbW,
+            thumbH
+          );
+          const labelText = pdfSafeText(
+            formatGovDocTypeLabel(item.govDocType, item.govDocLabel)
+          ).slice(0, 9);
+          doc.setFontSize(6.2);
+          doc.setTextColor(30, 64, 175);
+          doc.text(labelText, x + thumbW + 1, hookData.cell.y + hookData.cell.height / 2 + 1);
+        } catch {
+          // ignore corrupt doc image
         }
       }
     },
@@ -903,6 +1057,15 @@ export function printCustomerRegister(
         e.customerPhotoDataUrl && e.customerPhotoDataUrl.startsWith('data:image')
           ? `<img class="thumb" src="${e.customerPhotoDataUrl}" alt="Customer" />`
           : `<div class="thumb-empty">No Photo</div>`;
+      const signHtml =
+        e.signatureDataUrl && e.signatureDataUrl.startsWith('data:image')
+          ? `<img class="sign-thumb" src="${e.signatureDataUrl}" alt="Signature" />`
+          : `<span class="muted">-</span>`;
+      const docLabel = escapeHtml(formatGovDocTypeLabel(e.govDocType, e.govDocLabel));
+      const docHtml =
+        e.docPhotoDataUrl && e.docPhotoDataUrl.startsWith('data:image')
+          ? `<div class="doc-cell"><img class="doc-thumb" src="${e.docPhotoDataUrl}" alt="${docLabel}" /><span>${docLabel}</span></div>`
+          : `<span class="muted">-</span>`;
       const payoutCard = formatRegisterPayoutAndCardText(e);
       const portalDisplay = [
         e.portalOrMode || formatRegisterServiceLabel(e.serviceType),
@@ -912,6 +1075,8 @@ export function printCustomerRegister(
         .join(' · ');
       return `<tr>
         <td class="col-photo">${photoHtml}</td>
+        <td class="col-sign">${signHtml}</td>
+        <td class="col-doc">${docHtml}</td>
         <td>${escapeHtml(formatRegisterDateTime(e.createdAt))}</td>
         <td class="svc svc-${e.serviceType.toLowerCase()}">${escapeHtml(formatRegisterServiceLabel(e.serviceType))}</td>
         <td class="name">${escapeHtml(e.customerName || '-')}</td>
@@ -937,15 +1102,21 @@ export function printCustomerRegister(
   .header h1 { margin: 0; font-size: 15px; }
   .header p { margin: 3px 0 0; font-size: 11px; color: #cbd5e1; }
   .stats { font-size: 11px; text-align: right; line-height: 1.5; }
-  table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
-  th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; white-space: nowrap; vertical-align: middle; }
-  th { background: #1e40af; color: #fff; font-size: 10px; }
-  td.col-photo { width: 46px; text-align: center; padding: 3px; }
-  td.roles { white-space: normal; max-width: 210px; font-size: 10px; color: #1e293b; }
-  .thumb { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; display: block; margin: 0 auto; }
-  .thumb-empty { width: 38px; height: 38px; border-radius: 4px; border: 1px dashed #cbd5e1; font-size: 8px; color: #94a3b8; display: flex; align-items: center; justify-content: center; margin: 0 auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 10px; }
+  th, td { border: 1px solid #cbd5e1; padding: 4px 5px; text-align: left; white-space: nowrap; vertical-align: middle; }
+  th { background: #1e40af; color: #fff; font-size: 9.5px; }
+  td.col-photo { width: 42px; text-align: center; padding: 3px; }
+  td.col-sign { width: 72px; text-align: center; padding: 3px; background: #fff; }
+  td.col-doc { width: 76px; text-align: center; padding: 3px; }
+  td.roles { white-space: normal; max-width: 185px; font-size: 9.5px; color: #1e293b; }
+  .thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; display: block; margin: 0 auto; }
+  .thumb-empty { width: 34px; height: 34px; border-radius: 4px; border: 1px dashed #cbd5e1; font-size: 7.5px; color: #94a3b8; display: flex; align-items: center; justify-content: center; margin: 0 auto; }
+  .sign-thumb { max-width: 68px; max-height: 30px; object-fit: contain; display: block; margin: 0 auto; background: #fff; }
+  .doc-cell { display: inline-flex; align-items: center; gap: 4px; font-size: 9px; font-weight: 700; color: #1e40af; }
+  .doc-thumb { width: 28px; height: 24px; object-fit: cover; border-radius: 3px; border: 1px solid #cbd5e1; }
+  .muted { color: #94a3b8; font-size: 9px; }
   .name { font-weight: 700; }
-  .mono { font-family: ui-monospace, monospace; font-size: 10px; }
+  .mono { font-family: ui-monospace, monospace; font-size: 9.5px; }
   .num { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; }
   .comm { color: #047857; }
   .svc { font-weight: 700; text-align: center; }
@@ -967,6 +1138,8 @@ export function printCustomerRegister(
     <thead>
       <tr>
         <th>Photo</th>
+        <th>Signature</th>
+        <th>Gov Doc</th>
         <th>Date &amp; Time</th>
         <th>Service</th>
         <th>Customer Name</th>
@@ -981,10 +1154,12 @@ export function printCustomerRegister(
     <tbody>${rowsHtml}</tbody>
     <tfoot>
       <tr>
-        <td></td>
+        <td style="text-align:center">${summary.photoCount}</td>
+        <td style="text-align:center">${summary.signatureCount}</td>
+        <td style="text-align:center">${summary.docCount}</td>
         <td>TOTAL</td>
         <td>${summary.count} Txns</td>
-        <td colspan="4">Photos Attached: ${summary.photoCount}</td>
+        <td colspan="4">Photos: ${summary.photoCount} · Signs: ${summary.signatureCount} · Gov Docs: ${summary.docCount}</td>
         <td class="num">${escapeHtml(formatINR(summary.totalAmount))}</td>
         <td class="num comm">${escapeHtml(formatINR(summary.totalCommission))}</td>
         <td>-</td>
