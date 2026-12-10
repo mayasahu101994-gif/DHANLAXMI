@@ -1,5 +1,29 @@
 export type StaffMember = 'Suraj' | 'Sanjay' | 'Bhai';
 
+export type LeftMenuOptionId =
+  | 'dashboard_overview'
+  | 'aeps_withdrawal'
+  | 'upi_transfer'
+  | 'dmt_transfer'
+  | 'credit_debit_card'
+  | 'assets_24x7'
+  | 'udhari_market'
+  | 'loans_dena'
+  | 'vyapar_comm'
+  | 'cash_galla'
+  | 'customer_kyc'
+  | 'cross_person'
+  | 'photo_sign'
+  | 'gov_docs'
+  | 'customer_register'
+  | 'rozamel_scan'
+  | 'khatabook_pdf'
+  | 'undo_redo'
+  | 'balance_history'
+  | 'live_sync'
+  | 'ledger'
+  | 'closing';
+
 export type BucketType = 'bucket1' | 'bucket2' | 'bucket3';
 
 export type DatePeriod = 'today' | 'yesterday' | '7days' | '1month' | '1year' | 'custom';
@@ -14,6 +38,82 @@ export type EntryMode =
   | 'transfer';
 
 export type ItrClass = 'dukan_kharch' | 'loan_emi' | 'ghar_kharch' | 'party_other';
+
+export interface QuickEntryDraftState {
+  mode: EntryMode;
+  activePreset:
+    | 'aeps_sbi'
+    | 'aeps_paypoint'
+    | 'aeps_spice'
+    | 'dmt_transfer'
+    | 'credit_card'
+    | 'debit_card'
+    | 'emitra_bill'
+    | null;
+  amount: string;
+  fee: string;
+  fromAcc: string;
+  toAcc: string;
+  paidFromAcc: string;
+  itrClass: ItrClass;
+  loanPrincipal: string;
+  loanInterest: string;
+  loanLiabilityAcc: string;
+  note: string;
+  customerQuickInfo: string;
+  cardPayoutType: CardPayoutType;
+  transferRecipientScope: TransferRecipientScope;
+  cardInfoText: string;
+  depositorName: string;
+  requesterName: string;
+  transferReceiverName: string;
+  cashReceiverName: string;
+  cashGiverName: string;
+  kycOpen: boolean;
+  loadedKycId?: string;
+  loadedKycSupabaseId?: number;
+  custName: string;
+  custFather: string;
+  custPhone: string;
+  custAadhaarFull: string;
+  custAadhaar4: string;
+  custVillage: string;
+  custPan: string;
+  custJanAadhaar: string;
+  custService: string;
+  custPhoto: string;
+  custDocPhoto: string;
+  custGovDocType: GovDocType;
+  custGovDocLabel: string;
+  custSignature: string;
+  upiQuickMode: 'none' | 'scanner_credit' | 'upi_debit';
+  selectedScannerId: string;
+  upiQuickCreditToAcc: string;
+  upiQuickDeductGalla: boolean;
+  upiQuickAmt: string;
+  upiQuickFee: string;
+  upiQuickFromAcc: string;
+  upiQuickToAcc: string;
+  upiQuickManualExternal: boolean;
+  upiQuickIncludeCashComm: boolean;
+  upiQuickIncludeVyaparComm: boolean;
+  upiQuickItr: ItrClass;
+  upiQuickNote: string;
+  upiQuickCustName: string;
+  upiQuickCustPhone: string;
+  upiQuickCustIdRef: string;
+  upiQuickCustPhoto: string;
+  upiQuickDocPhoto: string;
+  upiQuickGovDocType: GovDocType;
+  upiQuickGovDocLabel: string;
+  upiQuickSignature: string;
+  upiQuickProofOpen: boolean;
+  upiQuickDepositor: string;
+  upiQuickRequester: string;
+  upiQuickTransferReceiver: string;
+  upiQuickCashReceiver: string;
+  upiQuickCashGiver: string;
+}
 
 export interface ShopAccount {
   id: string;

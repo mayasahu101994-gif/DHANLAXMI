@@ -24,8 +24,10 @@ import type {
   GovDocType,
   ItrClass,
   KycPrefillEntryPayload,
+  LeftMenuOptionId,
   PendingScannerConfirm,
   PostEntrySectionRequest,
+  QuickEntryDraftState,
   ShopAccount,
   ShopQrScanner,
   ShopTransaction,
@@ -66,17 +68,32 @@ export type KioskPresetId =
   | 'debit_card'
   | 'emitra_bill';
 
+export type FocusedQuickEntryOption =
+  | 'aeps_withdrawal'
+  | 'upi_transfer'
+  | 'dmt_transfer'
+  | 'credit_debit_card'
+  | 'cross_person'
+  | 'photo_sign'
+  | 'gov_docs';
+
 interface QuickEntryPanelProps {
   accounts: ShopAccount[];
   transactions?: ShopTransaction[];
   scanners: ShopQrScanner[];
   walkInCustomers?: WalkInCustomer[];
   staff: StaffMember;
+  focusedOption?: FocusedQuickEntryOption;
+  draftCacheRef?: React.MutableRefObject<Partial<QuickEntryDraftState> | null>;
   activePresetRequest?: { preset: KioskPresetId; nonce: number } | null;
   prefilledKyc?: KycPrefillEntryPayload | null;
   onOpenVoiceAi: () => void;
   onOpenScannersModal: () => void;
   onOpenKycVault?: () => void;
+  onNavigateOption?: (option: LeftMenuOptionId) => void;
+  onSaveKycDraft?: (
+    kycCustomer: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string }
+  ) => Promise<WalkInCustomer | void>;
   onTriggerScannerConfirm: (confirmData: PendingScannerConfirm) => void;
   onRequestPostSectionUpdate?: (req: PostEntrySectionRequest) => void;
   onAttachKycToExistingTx?: (
@@ -113,16 +130,21 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   scanners,
   walkInCustomers = [],
   staff,
+  focusedOption,
+  draftCacheRef,
   activePresetRequest,
   prefilledKyc,
   onOpenVoiceAi,
   onOpenScannersModal,
   onOpenKycVault,
+  onNavigateOption,
+  onSaveKycDraft,
   onTriggerScannerConfirm,
   onRequestPostSectionUpdate,
   onAttachKycToExistingTx,
   onPostEntry,
 }) => {
+  const cachedDraft = draftCacheRef?.current || null;
   const nonSpecialAccounts = useMemo(
     () => accounts.filter((a) => getSpecialKhataKind(a) === null),
     [accounts]
@@ -155,49 +177,59 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     [accounts]
   );
 
-  const [mode, setMode] = useState<EntryMode>('aeps');
-  const [activePreset, setActivePreset] = useState<KioskPresetId | null>('aeps_sbi');
-  const [amount, setAmount] = useState('');
-  const [fee, setFee] = useState('');
-  const [fromAcc, setFromAcc] = useState('');
-  const [toAcc, setToAcc] = useState('');
-  const [paidFromAcc, setPaidFromAcc] = useState('');
-  const [itrClass, setItrClass] = useState<ItrClass>('dukan_kharch');
-  const [loanPrincipal, setLoanPrincipal] = useState('');
-  const [loanInterest, setLoanInterest] = useState('');
-  const [loanLiabilityAcc, setLoanLiabilityAcc] = useState('');
-  const [note, setNote] = useState('');
-  const [customerQuickInfo, setCustomerQuickInfo] = useState('');
+  const [mode, setMode] = useState<EntryMode>(cachedDraft?.mode || 'aeps');
+  const [activePreset, setActivePreset] = useState<KioskPresetId | null>(
+    cachedDraft?.activePreset !== undefined ? cachedDraft.activePreset : 'aeps_sbi'
+  );
+  const [amount, setAmount] = useState(cachedDraft?.amount || '');
+  const [fee, setFee] = useState(cachedDraft?.fee || '');
+  const [fromAcc, setFromAcc] = useState(cachedDraft?.fromAcc || '');
+  const [toAcc, setToAcc] = useState(cachedDraft?.toAcc || '');
+  const [paidFromAcc, setPaidFromAcc] = useState(cachedDraft?.paidFromAcc || '');
+  const [itrClass, setItrClass] = useState<ItrClass>(cachedDraft?.itrClass || 'dukan_kharch');
+  const [loanPrincipal, setLoanPrincipal] = useState(cachedDraft?.loanPrincipal || '');
+  const [loanInterest, setLoanInterest] = useState(cachedDraft?.loanInterest || '');
+  const [loanLiabilityAcc, setLoanLiabilityAcc] = useState(cachedDraft?.loanLiabilityAcc || '');
+  const [note, setNote] = useState(cachedDraft?.note || '');
+  const [customerQuickInfo, setCustomerQuickInfo] = useState(cachedDraft?.customerQuickInfo || '');
 
   // Card Withdrawal / Transfer + Cross-Person Role State
-  const [cardPayoutType, setCardPayoutType] = useState<CardPayoutType>('cash_diya');
+  const [cardPayoutType, setCardPayoutType] = useState<CardPayoutType>(
+    cachedDraft?.cardPayoutType || 'cash_diya'
+  );
   const [transferRecipientScope, setTransferRecipientScope] =
-    useState<TransferRecipientScope>('same_customer');
-  const [cardInfoText, setCardInfoText] = useState('');
-  const [depositorName, setDepositorName] = useState('');
-  const [requesterName, setRequesterName] = useState('');
-  const [transferReceiverName, setTransferReceiverName] = useState('');
-  const [cashReceiverName, setCashReceiverName] = useState('');
-  const [cashGiverName, setCashGiverName] = useState('');
+    useState<TransferRecipientScope>(cachedDraft?.transferRecipientScope || 'same_customer');
+  const [cardInfoText, setCardInfoText] = useState(cachedDraft?.cardInfoText || '');
+  const [depositorName, setDepositorName] = useState(cachedDraft?.depositorName || '');
+  const [requesterName, setRequesterName] = useState(cachedDraft?.requesterName || '');
+  const [transferReceiverName, setTransferReceiverName] = useState(
+    cachedDraft?.transferReceiverName || ''
+  );
+  const [cashReceiverName, setCashReceiverName] = useState(cachedDraft?.cashReceiverName || '');
+  const [cashGiverName, setCashGiverName] = useState(cachedDraft?.cashGiverName || '');
 
   // Optional Customer KYC Drawer + Quick Lookup
-  const [kycOpen, setKycOpen] = useState(false);
-  const [loadedKycId, setLoadedKycId] = useState<string | undefined>(undefined);
-  const [loadedKycSupabaseId, setLoadedKycSupabaseId] = useState<number | undefined>(undefined);
-  const [custName, setCustName] = useState('');
-  const [custFather, setCustFather] = useState('');
-  const [custPhone, setCustPhone] = useState('');
-  const [custAadhaarFull, setCustAadhaarFull] = useState('');
-  const [custAadhaar4, setCustAadhaar4] = useState('');
-  const [custVillage, setCustVillage] = useState('');
-  const [custPan, setCustPan] = useState('');
-  const [custJanAadhaar, setCustJanAadhaar] = useState('');
-  const [custService, setCustService] = useState('AEPS Cash Withdrawal');
-  const [custPhoto, setCustPhoto] = useState('');
-  const [custDocPhoto, setCustDocPhoto] = useState('');
-  const [custGovDocType, setCustGovDocType] = useState<GovDocType>('aadhaar');
-  const [custGovDocLabel, setCustGovDocLabel] = useState('');
-  const [custSignature, setCustSignature] = useState('');
+  const [kycOpen, setKycOpen] = useState(cachedDraft?.kycOpen ?? false);
+  const [loadedKycId, setLoadedKycId] = useState<string | undefined>(cachedDraft?.loadedKycId);
+  const [loadedKycSupabaseId, setLoadedKycSupabaseId] = useState<number | undefined>(
+    cachedDraft?.loadedKycSupabaseId
+  );
+  const [custName, setCustName] = useState(cachedDraft?.custName || '');
+  const [custFather, setCustFather] = useState(cachedDraft?.custFather || '');
+  const [custPhone, setCustPhone] = useState(cachedDraft?.custPhone || '');
+  const [custAadhaarFull, setCustAadhaarFull] = useState(cachedDraft?.custAadhaarFull || '');
+  const [custAadhaar4, setCustAadhaar4] = useState(cachedDraft?.custAadhaar4 || '');
+  const [custVillage, setCustVillage] = useState(cachedDraft?.custVillage || '');
+  const [custPan, setCustPan] = useState(cachedDraft?.custPan || '');
+  const [custJanAadhaar, setCustJanAadhaar] = useState(cachedDraft?.custJanAadhaar || '');
+  const [custService, setCustService] = useState(cachedDraft?.custService || 'AEPS Cash Withdrawal');
+  const [custPhoto, setCustPhoto] = useState(cachedDraft?.custPhoto || '');
+  const [custDocPhoto, setCustDocPhoto] = useState(cachedDraft?.custDocPhoto || '');
+  const [custGovDocType, setCustGovDocType] = useState<GovDocType>(
+    cachedDraft?.custGovDocType || 'aadhaar'
+  );
+  const [custGovDocLabel, setCustGovDocLabel] = useState(cachedDraft?.custGovDocLabel || '');
+  const [custSignature, setCustSignature] = useState(cachedDraft?.custSignature || '');
   const [lastSavedKyc, setLastSavedKyc] = useState<WalkInCustomer | null>(null);
 
   const [kycLookupOpen, setKycLookupOpen] = useState(false);
@@ -210,38 +242,163 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const vyaparAcc = useMemo(() => findVyaparAccount(accounts), [accounts]);
 
   // Scanner Auto-Credit & UPI Transfer Auto-Debit Quick Action Drawer
-  const [upiQuickMode, setUpiQuickMode] = useState<'none' | 'scanner_credit' | 'upi_debit'>('none');
-  const [selectedScannerId, setSelectedScannerId] = useState('');
-  const [upiQuickCreditToAcc, setUpiQuickCreditToAcc] = useState('');
-  const [upiQuickDeductGalla, setUpiQuickDeductGalla] = useState(false);
-  const [upiQuickAmt, setUpiQuickAmt] = useState('');
-  const [upiQuickFee, setUpiQuickFee] = useState('');
-  const [upiQuickFromAcc, setUpiQuickFromAcc] = useState('');
-  const [upiQuickToAcc, setUpiQuickToAcc] = useState('');
-  const [upiQuickManualExternal, setUpiQuickManualExternal] = useState(false);
-  const [upiQuickIncludeCashComm, setUpiQuickIncludeCashComm] = useState(true);
-  const [upiQuickIncludeVyaparComm, setUpiQuickIncludeVyaparComm] = useState(true);
-  const [upiQuickItr, setUpiQuickItr] = useState<ItrClass>('party_other');
-  const [upiQuickNote, setUpiQuickNote] = useState('');
-  const [upiQuickCustName, setUpiQuickCustName] = useState('');
-  const [upiQuickCustPhone, setUpiQuickCustPhone] = useState('');
-  const [upiQuickCustIdRef, setUpiQuickCustIdRef] = useState('');
-  const [upiQuickCustPhoto, setUpiQuickCustPhoto] = useState('');
-  const [upiQuickDocPhoto, setUpiQuickDocPhoto] = useState('');
-  const [upiQuickGovDocType, setUpiQuickGovDocType] = useState<GovDocType>('aadhaar');
-  const [upiQuickGovDocLabel, setUpiQuickGovDocLabel] = useState('');
-  const [upiQuickSignature, setUpiQuickSignature] = useState('');
-  const [upiQuickProofOpen, setUpiQuickProofOpen] = useState(false);
-  const [upiQuickDepositor, setUpiQuickDepositor] = useState('');
-  const [upiQuickRequester, setUpiQuickRequester] = useState('');
-  const [upiQuickTransferReceiver, setUpiQuickTransferReceiver] = useState('');
-  const [upiQuickCashReceiver, setUpiQuickCashReceiver] = useState('');
-  const [upiQuickCashGiver, setUpiQuickCashGiver] = useState('');
+  const [upiQuickMode, setUpiQuickMode] = useState<'none' | 'scanner_credit' | 'upi_debit'>(
+    cachedDraft?.upiQuickMode || 'none'
+  );
+  const [selectedScannerId, setSelectedScannerId] = useState(cachedDraft?.selectedScannerId || '');
+  const [upiQuickCreditToAcc, setUpiQuickCreditToAcc] = useState(
+    cachedDraft?.upiQuickCreditToAcc || ''
+  );
+  const [upiQuickDeductGalla, setUpiQuickDeductGalla] = useState(
+    cachedDraft?.upiQuickDeductGalla ?? false
+  );
+  const [upiQuickAmt, setUpiQuickAmt] = useState(cachedDraft?.upiQuickAmt || '');
+  const [upiQuickFee, setUpiQuickFee] = useState(cachedDraft?.upiQuickFee || '');
+  const [upiQuickFromAcc, setUpiQuickFromAcc] = useState(cachedDraft?.upiQuickFromAcc || '');
+  const [upiQuickToAcc, setUpiQuickToAcc] = useState(cachedDraft?.upiQuickToAcc || '');
+  const [upiQuickManualExternal, setUpiQuickManualExternal] = useState(
+    cachedDraft?.upiQuickManualExternal ?? false
+  );
+  const [upiQuickIncludeCashComm, setUpiQuickIncludeCashComm] = useState(
+    cachedDraft?.upiQuickIncludeCashComm ?? true
+  );
+  const [upiQuickIncludeVyaparComm, setUpiQuickIncludeVyaparComm] = useState(
+    cachedDraft?.upiQuickIncludeVyaparComm ?? true
+  );
+  const [upiQuickItr, setUpiQuickItr] = useState<ItrClass>(cachedDraft?.upiQuickItr || 'party_other');
+  const [upiQuickNote, setUpiQuickNote] = useState(cachedDraft?.upiQuickNote || '');
+  const [upiQuickCustName, setUpiQuickCustName] = useState(cachedDraft?.upiQuickCustName || '');
+  const [upiQuickCustPhone, setUpiQuickCustPhone] = useState(cachedDraft?.upiQuickCustPhone || '');
+  const [upiQuickCustIdRef, setUpiQuickCustIdRef] = useState(cachedDraft?.upiQuickCustIdRef || '');
+  const [upiQuickCustPhoto, setUpiQuickCustPhoto] = useState(cachedDraft?.upiQuickCustPhoto || '');
+  const [upiQuickDocPhoto, setUpiQuickDocPhoto] = useState(cachedDraft?.upiQuickDocPhoto || '');
+  const [upiQuickGovDocType, setUpiQuickGovDocType] = useState<GovDocType>(
+    cachedDraft?.upiQuickGovDocType || 'aadhaar'
+  );
+  const [upiQuickGovDocLabel, setUpiQuickGovDocLabel] = useState(
+    cachedDraft?.upiQuickGovDocLabel || ''
+  );
+  const [upiQuickSignature, setUpiQuickSignature] = useState(cachedDraft?.upiQuickSignature || '');
+  const [upiQuickProofOpen, setUpiQuickProofOpen] = useState(cachedDraft?.upiQuickProofOpen ?? false);
+  const [upiQuickDepositor, setUpiQuickDepositor] = useState(cachedDraft?.upiQuickDepositor || '');
+  const [upiQuickRequester, setUpiQuickRequester] = useState(cachedDraft?.upiQuickRequester || '');
+  const [upiQuickTransferReceiver, setUpiQuickTransferReceiver] = useState(
+    cachedDraft?.upiQuickTransferReceiver || ''
+  );
+  const [upiQuickCashReceiver, setUpiQuickCashReceiver] = useState(
+    cachedDraft?.upiQuickCashReceiver || ''
+  );
+  const [upiQuickCashGiver, setUpiQuickCashGiver] = useState(cachedDraft?.upiQuickCashGiver || '');
 
   const receiptInputRef = useRef<HTMLInputElement>(null);
   const kycPhotoRef = useRef<HTMLInputElement>(null);
   const upiQuickPhotoRef = useRef<HTMLInputElement>(null);
   const submitLockRef = useRef(false);
+
+  // Sync draft state back to App-level ref so switching between Left Menu options never loses typed/uploaded fields
+  useEffect(() => {
+    if (!draftCacheRef) return;
+    draftCacheRef.current = {
+      mode,
+      activePreset,
+      amount,
+      fee,
+      fromAcc,
+      toAcc,
+      paidFromAcc,
+      itrClass,
+      loanPrincipal,
+      loanInterest,
+      loanLiabilityAcc,
+      note,
+      customerQuickInfo,
+      cardPayoutType,
+      transferRecipientScope,
+      cardInfoText,
+      depositorName,
+      requesterName,
+      transferReceiverName,
+      cashReceiverName,
+      cashGiverName,
+      kycOpen,
+      loadedKycId,
+      loadedKycSupabaseId,
+      custName,
+      custFather,
+      custPhone,
+      custAadhaarFull,
+      custAadhaar4,
+      custVillage,
+      custPan,
+      custJanAadhaar,
+      custService,
+      custPhoto,
+      custDocPhoto,
+      custGovDocType,
+      custGovDocLabel,
+      custSignature,
+      upiQuickMode,
+      selectedScannerId,
+      upiQuickCreditToAcc,
+      upiQuickDeductGalla,
+      upiQuickAmt,
+      upiQuickFee,
+      upiQuickFromAcc,
+      upiQuickToAcc,
+      upiQuickManualExternal,
+      upiQuickIncludeCashComm,
+      upiQuickIncludeVyaparComm,
+      upiQuickItr,
+      upiQuickNote,
+      upiQuickCustName,
+      upiQuickCustPhone,
+      upiQuickCustIdRef,
+      upiQuickCustPhoto,
+      upiQuickDocPhoto,
+      upiQuickGovDocType,
+      upiQuickGovDocLabel,
+      upiQuickSignature,
+      upiQuickProofOpen,
+      upiQuickDepositor,
+      upiQuickRequester,
+      upiQuickTransferReceiver,
+      upiQuickCashReceiver,
+      upiQuickCashGiver,
+    };
+  });
+
+  // Align active form mode cleanly when user selects a granular option in the Left Menu
+  useEffect(() => {
+    if (!focusedOption) return;
+    if (focusedOption === 'aeps_withdrawal') {
+      if (upiQuickMode !== 'none') setUpiQuickMode('none');
+      if (mode !== 'aeps') handleModeSwitch('aeps');
+    } else if (focusedOption === 'upi_transfer') {
+      if (upiQuickMode === 'none') setUpiQuickMode('upi_debit');
+      // Sync shared customer/proof/role fields into UPI quick fields if empty
+      if (custName && !upiQuickCustName) setUpiQuickCustName(custName);
+      if (custPhone && !upiQuickCustPhone) setUpiQuickCustPhone(custPhone);
+      if (custPhoto && !upiQuickCustPhoto) setUpiQuickCustPhoto(custPhoto);
+      if (custSignature && !upiQuickSignature) setUpiQuickSignature(custSignature);
+      if (custDocPhoto && !upiQuickDocPhoto) {
+        setUpiQuickDocPhoto(custDocPhoto);
+        setUpiQuickGovDocType(custGovDocType);
+        setUpiQuickGovDocLabel(custGovDocLabel);
+      }
+      if (depositorName && !upiQuickDepositor) setUpiQuickDepositor(depositorName);
+      if (transferReceiverName && !upiQuickTransferReceiver) setUpiQuickTransferReceiver(transferReceiverName);
+      if (requesterName && !upiQuickRequester) setUpiQuickRequester(requesterName);
+      if (cashReceiverName && !upiQuickCashReceiver) setUpiQuickCashReceiver(cashReceiverName);
+      if (cashGiverName && !upiQuickCashGiver) setUpiQuickCashGiver(cashGiverName);
+    } else if (focusedOption === 'dmt_transfer') {
+      if (upiQuickMode !== 'none') setUpiQuickMode('none');
+      if (mode !== 'dmt') handleModeSwitch('dmt');
+    } else if (focusedOption === 'credit_debit_card') {
+      if (upiQuickMode !== 'none') setUpiQuickMode('none');
+      if (mode !== 'credit_card' && mode !== 'debit_card') handleModeSwitch('credit_card');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusedOption]);
 
   const sortedScannerReceiveAccounts = useMemo(
     () => sortAccountsForScannerReceive(nonSpecialAccounts),
@@ -1144,13 +1301,58 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     { id: 'emitra_bill', label: '🏛️ e-Mitra / Bill Pay' },
   ];
 
+  const focusedTitleMap: Record<FocusedQuickEntryOption, string> = {
+    aeps_withdrawal: 'AEPS Cash Withdrawal',
+    upi_transfer: 'UPI Transfer & Scanner Receipt',
+    dmt_transfer: 'DMT Send / Money Transfer',
+    credit_debit_card: 'Credit / Debit Card Withdrawal & Transfer',
+    cross_person: 'Cross-Person Roles (Kisne Dalwaya / Mangwaya / Cash)',
+    photo_sign: 'Customer Photo & Finger Digital Signature',
+    gov_docs: 'Government ID & Documents (Aadhaar / PAN / Gov Doc)',
+  };
+
+  const isStandaloneSubOption =
+    focusedOption === 'cross_person' ||
+    focusedOption === 'photo_sign' ||
+    focusedOption === 'gov_docs';
+
+  const handleSaveStandaloneKyc = async () => {
+    if (!onSaveKycDraft) return;
+    if (!custName.trim() && !custPhone.trim() && !custPhoto && !custSignature && !custDocPhoto) {
+      setFeedback({ type: 'err', msg: 'Please enter Customer Name/Mobile or add a photo, signature, or document first.' });
+      return;
+    }
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      const cleanFullAadhaar = custAadhaarFull.replace(/\D/g, '').slice(0, 12);
+      const saved = await onSaveKycDraft(buildKycPayload(Number(amount || 0), note.trim(), cleanFullAadhaar));
+      if (saved) {
+        setLastSavedKyc(saved);
+        setLoadedKycId(saved.id);
+        setLoadedKycSupabaseId(saved.supabaseId);
+      }
+      setFeedback({
+        type: 'ok',
+        msg: `Saved KYC details for "${custName.trim() || 'Customer'}" to Supabase KYC Vault.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Failed to save KYC details',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 pb-3.5 sm:pb-4 border-b border-slate-100">
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-bold text-slate-900">
-            Quick Auto Debit &amp; Credit Entry
+            {focusedOption ? focusedTitleMap[focusedOption] : 'Quick Auto Debit & Credit Entry'}
           </h2>
           <p className="text-[11px] sm:text-xs text-slate-500">
             Live direct balance update · Staff: <span className="font-semibold text-slate-700">{staff}</span>
@@ -1167,40 +1369,46 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             <span className="truncate">Saved KYC ({walkInCustomers.length})</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenScannersModal}
-            className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0"
-          >
-            <QrCode className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">QR / UPI ({scanners.length})</span>
-          </button>
+          {(!focusedOption || focusedOption === 'upi_transfer') && (
+            <button
+              type="button"
+              onClick={onOpenScannersModal}
+              className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+            >
+              <QrCode className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">QR / UPI ({scanners.length})</span>
+            </button>
+          )}
 
-          <input
-            ref={receiptInputRef}
-            type="file"
-            accept="image/*"
-            onChange={handleReceiptAiUpload}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => receiptInputRef.current?.click()}
-            disabled={extracting}
-            className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap shrink-0"
-          >
-            {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> : <Camera className="h-3.5 w-3.5 text-blue-700 shrink-0" />}
-            <span className="truncate">{extracting ? 'Scanning...' : 'Receipt / Screenshot'}</span>
-          </button>
+          {!isStandaloneSubOption && (
+            <>
+              <input
+                ref={receiptInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleReceiptAiUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => receiptInputRef.current?.click()}
+                disabled={extracting}
+                className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> : <Camera className="h-3.5 w-3.5 text-blue-700 shrink-0" />}
+                <span className="truncate">{extracting ? 'Scanning...' : 'Receipt / Screenshot'}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={onOpenVoiceAi}
-            className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
-          >
-            <Mic className="h-3.5 w-3.5 shrink-0" />
-            <span>Hindi Voice</span>
-          </button>
+              <button
+                type="button"
+                onClick={onOpenVoiceAi}
+                className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
+              >
+                <Mic className="h-3.5 w-3.5 shrink-0" />
+                <span>Hindi Voice</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -1288,153 +1496,503 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         </div>
       )}
 
-      {/* Mode Selector (Customer Kiosk Row: AEPS, DMT, Credit Card, Debit Card + Direct Ledger Row) */}
-      <div className="mt-3.5 sm:mt-4 space-y-2">
-        <div className="text-[11px] font-bold text-slate-500 sm:hidden">
-          Kiosk &amp; Payments Mode
+      {/* Mode Selector: Full Overview renders all buttons; Focused Left-Menu options render ONLY that option's controls */}
+      {!focusedOption && (
+        <div className="mt-3.5 sm:mt-4 space-y-2">
+          <div className="text-[11px] font-bold text-slate-500 sm:hidden">
+            Kiosk &amp; Payments Mode
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('aeps')}
+              className={`min-h-[44px] sm:min-h-[42px] rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition-colors border truncate ${
+                upiQuickMode === 'none' && mode === 'aeps'
+                  ? 'border-teal-700 bg-teal-700 text-white'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              🏧 Cash Withdrawal (AEPS / UPI)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('dmt')}
+              className={`min-h-[44px] sm:min-h-[42px] rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition-colors border truncate ${
+                upiQuickMode === 'none' && mode === 'dmt'
+                  ? 'border-blue-700 bg-blue-700 text-white'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              💸 Money Transfer (DMT / UPI)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('credit_card')}
+              className={`min-h-[44px] sm:min-h-[42px] rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition-colors border truncate ${
+                upiQuickMode === 'none' && mode === 'credit_card'
+                  ? 'border-amber-700 bg-amber-700 text-white'
+                  : 'border-amber-200 bg-amber-50/50 text-amber-900 hover:bg-amber-100/70'
+              }`}
+            >
+              💳 Credit Card (Cash / Transfer)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('debit_card')}
+              className={`min-h-[44px] sm:min-h-[42px] rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition-colors border truncate ${
+                upiQuickMode === 'none' && mode === 'debit_card'
+                  ? 'border-cyan-700 bg-cyan-700 text-white'
+                  : 'border-cyan-200 bg-cyan-50/50 text-cyan-900 hover:bg-cyan-100/70'
+              }`}
+            >
+              💳 Debit Card (Cash / Transfer)
+            </button>
+          </div>
+
+          <div className="text-[11px] font-bold text-slate-500 sm:hidden pt-0.5">
+            Direct Ledger Mode
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('debit')}
+              className={`min-h-[42px] sm:min-h-[40px] rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors border truncate ${
+                upiQuickMode === 'none' && mode === 'debit'
+                  ? 'border-blue-700 bg-blue-700 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              DEBIT (Asset Dr. / Diya)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('credit')}
+              className={`min-h-[42px] sm:min-h-[40px] rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors border truncate ${
+                upiQuickMode === 'none' && mode === 'credit'
+                  ? 'border-emerald-700 bg-emerald-700 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              CREDIT (Aaya / Received)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('transfer')}
+              className={`min-h-[42px] sm:min-h-[40px] rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors border truncate ${
+                upiQuickMode === 'none' && mode === 'transfer'
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              TRANSFER (Khate Se Khate)
+            </button>
+          </div>
         </div>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-          <button
-            type="button"
-            onClick={() => handleModeSwitch('aeps')}
-            className={`min-h-[44px] sm:min-h-[42px] rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition-colors border truncate ${
-              upiQuickMode === 'none' && mode === 'aeps'
-                ? 'border-teal-700 bg-teal-700 text-white'
-                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            🏧 Cash Withdrawal (AEPS / UPI)
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeSwitch('dmt')}
-            className={`min-h-[44px] sm:min-h-[42px] rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition-colors border truncate ${
-              upiQuickMode === 'none' && mode === 'dmt'
-                ? 'border-blue-700 bg-blue-700 text-white'
-                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            💸 Money Transfer (DMT / UPI)
-          </button>
+      )}
+
+      {/* Focused Card Selector when inside Credit/Debit Card option */}
+      {focusedOption === 'credit_debit_card' && (
+        <div className="mt-3 grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => handleModeSwitch('credit_card')}
-            className={`min-h-[44px] sm:min-h-[42px] rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition-colors border truncate ${
-              upiQuickMode === 'none' && mode === 'credit_card'
+            className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-bold border transition-colors ${
+              mode === 'credit_card'
                 ? 'border-amber-700 bg-amber-700 text-white'
                 : 'border-amber-200 bg-amber-50/50 text-amber-900 hover:bg-amber-100/70'
             }`}
           >
-            💳 Credit Card (Cash / Transfer)
+            💳 Credit Card (Cash Diya / Transfer)
           </button>
           <button
             type="button"
             onClick={() => handleModeSwitch('debit_card')}
-            className={`min-h-[44px] sm:min-h-[42px] rounded-xl px-2.5 sm:px-3 py-2 text-[11px] sm:text-xs font-bold transition-colors border truncate ${
-              upiQuickMode === 'none' && mode === 'debit_card'
+            className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-bold border transition-colors ${
+              mode === 'debit_card'
                 ? 'border-cyan-700 bg-cyan-700 text-white'
                 : 'border-cyan-200 bg-cyan-50/50 text-cyan-900 hover:bg-cyan-100/70'
             }`}
           >
-            💳 Debit Card (Cash / Transfer)
+            💳 Debit Card (Cash Diya / Transfer)
           </button>
         </div>
+      )}
 
-        <div className="text-[11px] font-bold text-slate-500 sm:hidden pt-0.5">
-          Direct Ledger Mode
-        </div>
-        <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+      {/* Focused UPI Transfer vs Scanner Payment toggle */}
+      {focusedOption === 'upi_transfer' && (
+        <div className="mt-3 grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => handleModeSwitch('debit')}
-            className={`min-h-[42px] sm:min-h-[40px] rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors border truncate ${
-              upiQuickMode === 'none' && mode === 'debit'
-                ? 'border-blue-700 bg-blue-700 text-white'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            onClick={() => {
+              setActivePreset(null);
+              setUpiQuickMode('upi_debit');
+            }}
+            className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+              upiQuickMode === 'upi_debit'
+                ? 'border-rose-700 bg-rose-700 text-white'
+                : 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
             }`}
           >
-            DEBIT (Asset Dr. / Diya)
+            <ArrowUpRight className="h-4 w-4" />
+            UPI Transfer Outgoing
           </button>
           <button
             type="button"
-            onClick={() => handleModeSwitch('credit')}
-            className={`min-h-[42px] sm:min-h-[40px] rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors border truncate ${
-              upiQuickMode === 'none' && mode === 'credit'
+            onClick={() => {
+              setActivePreset(null);
+              setUpiQuickMode('scanner_credit');
+            }}
+            className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+              upiQuickMode === 'scanner_credit'
                 ? 'border-emerald-700 bg-emerald-700 text-white'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
             }`}
           >
-            CREDIT (Aaya / Received)
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeSwitch('transfer')}
-            className={`min-h-[42px] sm:min-h-[40px] rounded-xl px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors border truncate ${
-              upiQuickMode === 'none' && mode === 'transfer'
-                ? 'border-slate-900 bg-slate-900 text-white'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            TRANSFER (Khate Se Khate)
+            <ArrowDownLeft className="h-4 w-4" />
+            Scanner Payment Received
           </button>
         </div>
-      </div>
+      )}
 
-      {/* 1-TAP KIOSK ENTRY CHIPS (Horizontally swipeable single row on mobile) */}
-      <div className="mt-3 flex items-center gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 sm:px-3 py-2">
-        <span className="text-[11px] font-bold text-slate-600 mr-1 whitespace-nowrap shrink-0">
-          ⚡ 1-TAP KIOSK:
-        </span>
-        {kioskChips.map((chip) => (
-          <button
-            key={chip.id}
-            type="button"
-            onClick={() => applyKioskPreset(chip.id)}
-            className={`min-h-[34px] rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              upiQuickMode === 'none' && activePreset === chip.id
-                ? 'border-teal-600 bg-teal-50 text-teal-800'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            {chip.label}
-          </button>
-        ))}
+      {/* 1-TAP KIOSK CHIPS: Scoped by focusedOption */}
+      {(!focusedOption ||
+        focusedOption === 'aeps_withdrawal' ||
+        focusedOption === 'dmt_transfer') && (
+        <div className="mt-3 flex items-center gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 sm:px-3 py-2">
+          <span className="text-[11px] font-bold text-slate-600 mr-1 whitespace-nowrap shrink-0">
+            {focusedOption === 'aeps_withdrawal'
+              ? 'AEPS Portals:'
+              : focusedOption === 'dmt_transfer'
+              ? 'DMT / e-Mitra:'
+              : '⚡ 1-TAP KIOSK:'}
+          </span>
+          {kioskChips
+            .filter((chip) => {
+              if (focusedOption === 'aeps_withdrawal') {
+                return chip.id === 'aeps_sbi' || chip.id === 'aeps_paypoint' || chip.id === 'aeps_spice';
+              }
+              if (focusedOption === 'dmt_transfer') {
+                return chip.id === 'dmt_transfer' || chip.id === 'emitra_bill';
+              }
+              return true;
+            })
+            .map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => applyKioskPreset(chip.id)}
+                className={`min-h-[34px] rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  upiQuickMode === 'none' && activePreset === chip.id
+                    ? 'border-teal-600 bg-teal-50 text-teal-800'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {chip.label}
+              </button>
+            ))}
 
-        <button
-          type="button"
-          onClick={() => {
-            setActivePreset(null);
-            setUpiQuickMode((prev) => (prev === 'scanner_credit' ? 'none' : 'scanner_credit'));
-          }}
-          className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            upiQuickMode === 'scanner_credit'
-              ? 'border-emerald-700 bg-emerald-700 text-white'
-              : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-          }`}
-        >
-          <ArrowDownLeft className="h-3.5 w-3.5" />
-          Scanner Payment Received
-        </button>
+          {!focusedOption && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePreset(null);
+                  setUpiQuickMode((prev) => (prev === 'scanner_credit' ? 'none' : 'scanner_credit'));
+                }}
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  upiQuickMode === 'scanner_credit'
+                    ? 'border-emerald-700 bg-emerald-700 text-white'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                <ArrowDownLeft className="h-3.5 w-3.5" />
+                Scanner Payment Received
+              </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setActivePreset(null);
-            setUpiQuickMode((prev) => (prev === 'upi_debit' ? 'none' : 'upi_debit'));
-          }}
-          className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            upiQuickMode === 'upi_debit'
-              ? 'border-rose-700 bg-rose-700 text-white'
-              : 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
-          }`}
-        >
-          <ArrowUpRight className="h-3.5 w-3.5" />
-          UPI Payment
-        </button>
-      </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePreset(null);
+                  setUpiQuickMode((prev) => (prev === 'upi_debit' ? 'none' : 'upi_debit'));
+                }}
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  upiQuickMode === 'upi_debit'
+                    ? 'border-rose-700 bg-rose-700 text-white'
+                    : 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                }`}
+              >
+                <ArrowUpRight className="h-3.5 w-3.5" />
+                UPI Payment
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Standalone Focused Screens for Cross-Person, Photo & Sign, Gov Docs */}
+      {isStandaloneSubOption && (
+        <div className="mt-4 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                Customer Name (Attached to Active Draft)
+              </label>
+              <input
+                type="text"
+                value={custName}
+                onChange={(e) => setCustName(e.target.value)}
+                placeholder="Customer Full Name"
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                Customer Mobile Number
+              </label>
+              <input
+                type="tel"
+                value={custPhone}
+                onChange={(e) => setCustPhone(e.target.value)}
+                placeholder="Mobile Number"
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm"
+              />
+            </div>
+          </div>
+
+          {focusedOption === 'cross_person' && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/30 p-4 space-y-3">
+              <div className="text-xs font-bold text-indigo-950">
+                Cross-Person Roles (All 5 Roles Sync to AEPS / UPI / DMT / Card &amp; Customer Register)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Kisne Dalwaya</label>
+                  <input
+                    type="text"
+                    value={depositorName}
+                    onChange={(e) => setDepositorName(e.target.value)}
+                    placeholder="Depositor / Sender Name"
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-blue-800">Kisko Dalwaya / Transfer Kiya</label>
+                  <input
+                    type="text"
+                    value={transferReceiverName}
+                    onChange={(e) => setTransferReceiverName(e.target.value)}
+                    placeholder="Beneficiary / Receiver Name"
+                    className="h-10 w-full rounded-lg border border-blue-200 bg-white px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Kisse Mangwaya</label>
+                  <input
+                    type="text"
+                    value={requesterName}
+                    onChange={(e) => setRequesterName(e.target.value)}
+                    placeholder="Who Requested"
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Cash Kisne Liya</label>
+                  <input
+                    type="text"
+                    value={cashReceiverName}
+                    onChange={(e) => setCashReceiverName(e.target.value)}
+                    placeholder="Who Took Cash"
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Cash Kisne Diya</label>
+                  <input
+                    type="text"
+                    value={cashGiverName}
+                    onChange={(e) => setCashGiverName(e.target.value)}
+                    placeholder="Who Gave Cash"
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {focusedOption === 'photo_sign' && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  {custPhoto ? (
+                    <img
+                      src={custPhoto}
+                      alt="Customer Preview"
+                      className="h-16 w-16 rounded-xl border border-slate-300 object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-16 w-16 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-slate-400">
+                      <Camera className="h-6 w-6" />
+                    </div>
+                  )}
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">Customer Photo (&lt;150KB)</div>
+                    <div className="text-[11px] text-slate-500">
+                      {custPhoto
+                        ? `Ready (${Math.round((custPhoto.length * 0.75) / 1024)} KB) — Shows in Register Col 1`
+                        : 'Capture live photo or upload from gallery'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={kycPhotoRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleKycPhotoUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => kycPhotoRef.current?.click()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-bold text-white hover:bg-teal-800"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {custPhoto ? 'Change Photo' : 'Capture / Upload Photo'}
+                  </button>
+                  {custPhoto && (
+                    <button
+                      type="button"
+                      onClick={() => setCustPhoto('')}
+                      className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <DigitalSignaturePad value={custSignature} onChange={setCustSignature} />
+            </div>
+          )}
+
+          {focusedOption === 'gov_docs' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  maxLength={12}
+                  value={custAadhaarFull}
+                  onChange={(e) => {
+                    const d = e.target.value.replace(/\D/g, '').slice(0, 12);
+                    setCustAadhaarFull(d);
+                    if (d.length >= 4) setCustAadhaar4(d.slice(-4));
+                  }}
+                  placeholder="12-Digit Aadhaar"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm"
+                />
+                <input
+                  type="text"
+                  maxLength={4}
+                  value={custAadhaar4}
+                  onChange={(e) => setCustAadhaar4(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Aadhaar Last 4"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm"
+                />
+                <input
+                  type="text"
+                  maxLength={10}
+                  value={custPan}
+                  onChange={(e) => setCustPan(e.target.value.toUpperCase())}
+                  placeholder="PAN Number"
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm uppercase"
+                />
+                <input
+                  type="text"
+                  value={custJanAadhaar}
+                  onChange={(e) => setCustJanAadhaar(e.target.value)}
+                  placeholder="Jan Aadhaar / Gov ID No."
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm"
+                />
+              </div>
+
+              <GovDocPicker
+                docType={custGovDocType}
+                onDocTypeChange={setCustGovDocType}
+                docLabel={custGovDocLabel}
+                onDocLabelChange={setCustGovDocLabel}
+                docPhotoDataUrl={custDocPhoto}
+                onDocPhotoChange={setCustDocPhoto}
+              />
+            </div>
+          )}
+
+          {feedback && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-sm ${
+                feedback.type === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-rose-200 bg-rose-50 text-rose-800'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{feedback.msg}</span>
+              </div>
+              {lastSavedKyc && feedback.type === 'ok' && (
+                <button
+                  type="button"
+                  onClick={() => downloadKycProofSlipPdf(lastSavedKyc)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  <FileDown className="h-3.5 w-3.5" />
+                  Download A4 KYC Proof Slip PDF
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            {onSaveKycDraft && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleSaveStandaloneKyc}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                <UserCheck className="h-4 w-4" />
+                {submitting ? 'Saving...' : 'Save Directly to KYC Vault'}
+              </button>
+            )}
+
+            {onNavigateOption && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-slate-500 mr-1">Use in Transaction:</span>
+                {(
+                  [
+                    { id: 'aeps_withdrawal' as const, label: 'AEPS →' },
+                    { id: 'upi_transfer' as const, label: 'UPI →' },
+                    { id: 'dmt_transfer' as const, label: 'DMT →' },
+                    { id: 'credit_debit_card' as const, label: 'Card →' },
+                  ] as const
+                ).map((dest) => (
+                  <button
+                    key={dest.id}
+                    type="button"
+                    onClick={() => onNavigateOption(dest.id)}
+                    className="min-h-[38px] rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100"
+                  >
+                    {dest.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Inline Scanner Payment (Auto Credit) OR UPI Transfer (Auto Debit) Pre-Fill Bar */}
-      {upiQuickMode !== 'none' && (
+      {!isStandaloneSubOption && upiQuickMode !== 'none' && (
         <div
           className={`mt-3 rounded-xl border p-4 space-y-3 ${
             upiQuickMode === 'scanner_credit'
@@ -1455,13 +2013,15 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   : 'Cr. Selected UPI / Bank / Portal (−Asset) · Dr. Receiver / Expense / Party'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setUpiQuickMode('none')}
-              className="text-xs font-semibold text-slate-500 hover:text-slate-800"
-            >
-              Close
-            </button>
+            {focusedOption !== 'upi_transfer' && (
+              <button
+                type="button"
+                onClick={() => setUpiQuickMode('none')}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+              >
+                Close
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
@@ -2132,8 +2692,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         </div>
       )}
 
-      {/* Hide lower form while inline UPI Payment / Scanner Payment card is active (prevents duplicate Portal/Cash Galla block) */}
-      {upiQuickMode === 'none' && (
+      {/* Hide lower form while inline UPI Payment / Scanner Payment card or standalone KYC sub-option is active */}
+      {!isStandaloneSubOption && upiQuickMode === 'none' && (
       <form onSubmit={handleSubmit} className="mt-4 space-y-4">
         {mode === 'aeps' && (
           <div className="space-y-3">

@@ -913,30 +913,27 @@ export function buildCustomerRegisterPdf(
       ? formatGovDocTypeLabel(e.govDocType, e.govDocLabel)
       : 'None';
     const cleanNote = sanitizeCustomerRegisterNote(e.note);
-    const line1 = [
+    const unifiedParts = [
       pdfSafeText(e.customerName || 'Walk-in Customer'),
       e.customerPhone ? `Mob: ${e.customerPhone}` : '',
       `[${pdfSafeText(serviceText)}]`,
+      rolesText !== '-' ? `Roles: ${pdfSafeText(rolesText)}` : '',
       e.idOrRef && e.idOrRef !== '-' ? `ID/UTR: ${pdfSafeText(e.idOrRef)}` : '',
-    ]
-      .filter(Boolean)
-      .join('  |  ');
-    const line2 = rolesText !== '-' ? `Roles: ${pdfSafeText(rolesText)}` : '';
-    const line3 = [
-      `KYC: Photo(${e.customerPhotoDataUrl ? 'Yes' : 'No'}) | GovDoc(${pdfSafeText(govDocLabel)}) | Sign(${e.signatureDataUrl ? 'Yes' : 'No'})`,
+      `GovDoc(${pdfSafeText(govDocLabel)})`,
+      `Sign(${e.signatureDataUrl ? 'Yes' : 'No'})`,
       cleanNote ? `Note: ${pdfSafeText(cleanNote)}` : '',
-    ]
-      .filter(Boolean)
-      .join('  |  ');
+    ].filter(Boolean);
 
     return [
-      `${formatRegisterDateTime(e.createdAt)}\nStaff: ${pdfSafeText(e.staff || 'Suraj')}`,
-      [line1, line2, line3].filter(Boolean).join('\n'),
+      '',
+      `${formatRegisterDateTime(e.createdAt)}\n${pdfSafeText(e.staff || 'Suraj')}`,
+      unifiedParts.join('  |  '),
       pdfINR(Number(e.amount || 0)),
     ];
   });
 
   bodyRows.push([
+    `Photo(${summary.photoCount})`,
     `TOTAL (${summary.count})`,
     `${pdfSafeText(periodLabel)}  |  Photos: ${summary.photoCount}  |  Signs: ${summary.signatureCount}  |  Gov Docs: ${summary.docCount}  |  AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount} CC:${summary.creditCardCount} DC:${summary.debitCardCount}`,
     pdfINR(summary.totalAmount),
@@ -947,6 +944,7 @@ export function buildCustomerRegisterPdf(
     margin: { left: 10, right: 10, top: 28, bottom: 12 },
     head: [
       [
+        'Photo',
         'Date & Time',
         'Customer, Cross-Person Roles, Service & KYC Details',
         'Amount (Rs.)',
@@ -961,22 +959,25 @@ export function buildCustomerRegisterPdf(
       cellPadding: 2.4,
     },
     styles: {
-      fontSize: 7.5,
-      cellPadding: 2.3,
+      fontSize: 7.4,
+      cellPadding: 2.2,
       valign: 'middle',
       overflow: 'linebreak',
     },
     columnStyles: {
-      0: { cellWidth: 32 },
-      1: { cellWidth: 205 },
-      2: { cellWidth: 40, halign: 'right', fontStyle: 'bold', overflow: 'visible' },
+      0: { cellWidth: 18, halign: 'center' },
+      1: { cellWidth: 30 },
+      2: { cellWidth: 189 },
+      3: { cellWidth: 40, halign: 'right', fontStyle: 'bold', overflow: 'visible' },
     },
     didParseCell: (hookData) => {
       if (hookData.section === 'body') {
         if (hookData.row.index < entries.length) {
-          if (hookData.column.index === 1) {
-            hookData.cell.styles.minCellHeight = 16;
-            hookData.cell.styles.cellPadding = { top: 2.5, bottom: 2.5, left: 15, right: 37 };
+          if (hookData.column.index === 0 || hookData.column.index === 2) {
+            hookData.cell.styles.minCellHeight = 15;
+          }
+          if (hookData.column.index === 2) {
+            hookData.cell.styles.cellPadding = { top: 2.2, bottom: 2.2, left: 2.5, right: 35 };
           }
         } else {
           hookData.cell.styles.fillColor = [241, 245, 249];
@@ -986,21 +987,17 @@ export function buildCustomerRegisterPdf(
       }
     },
     didDrawCell: (hookData) => {
-      if (
-        hookData.section !== 'body' ||
-        hookData.row.index >= entries.length ||
-        hookData.column.index !== 1
-      ) {
+      if (hookData.section !== 'body' || hookData.row.index >= entries.length) {
         return;
       }
       const item = entries[hookData.row.index];
       if (!item) return;
 
-      // Left inside Col 1: Customer Photo (11x11mm)
-      if (item.customerPhotoDataUrl && item.customerPhotoDataUrl.startsWith('data:image')) {
+      // Column 0 (1st Column): Customer Photo
+      if (hookData.column.index === 0 && item.customerPhotoDataUrl && item.customerPhotoDataUrl.startsWith('data:image')) {
         try {
-          const boxSize = Math.min(11, hookData.cell.height - 3);
-          const x = hookData.cell.x + 2;
+          const boxSize = Math.min(11.5, hookData.cell.height - 2.5, hookData.cell.width - 3);
+          const x = hookData.cell.x + (hookData.cell.width - boxSize) / 2;
           const y = hookData.cell.y + (hookData.cell.height - boxSize) / 2;
           doc.addImage(
             item.customerPhotoDataUrl,
@@ -1015,42 +1012,44 @@ export function buildCustomerRegisterPdf(
         }
       }
 
-      // Right inside Col 1: Gov Doc thumbnail + Digital Signature preview
-      if (item.docPhotoDataUrl && item.docPhotoDataUrl.startsWith('data:image')) {
-        try {
-          const thumbW = 10;
-          const thumbH = Math.min(8.5, hookData.cell.height - 4);
-          const x = hookData.cell.x + hookData.cell.width - 34;
-          const y = hookData.cell.y + (hookData.cell.height - thumbH) / 2;
-          doc.addImage(
-            item.docPhotoDataUrl,
-            detectJsPdfImageFormat(item.docPhotoDataUrl),
-            x,
-            y,
-            thumbW,
-            thumbH
-          );
-        } catch {
-          // ignore corrupt doc image
+      // Column 2 (Unified Details): Right-side Gov Doc thumbnail + Digital Signature preview
+      if (hookData.column.index === 2) {
+        if (item.docPhotoDataUrl && item.docPhotoDataUrl.startsWith('data:image')) {
+          try {
+            const thumbW = 10;
+            const thumbH = Math.min(8.5, hookData.cell.height - 3.5);
+            const x = hookData.cell.x + hookData.cell.width - 33;
+            const y = hookData.cell.y + (hookData.cell.height - thumbH) / 2;
+            doc.addImage(
+              item.docPhotoDataUrl,
+              detectJsPdfImageFormat(item.docPhotoDataUrl),
+              x,
+              y,
+              thumbW,
+              thumbH
+            );
+          } catch {
+            // ignore corrupt doc image
+          }
         }
-      }
 
-      if (item.signatureDataUrl && item.signatureDataUrl.startsWith('data:image')) {
-        try {
-          const w = 18;
-          const h = Math.min(9, hookData.cell.height - 4);
-          const x = hookData.cell.x + hookData.cell.width - 21;
-          const y = hookData.cell.y + (hookData.cell.height - h) / 2;
-          doc.addImage(
-            item.signatureDataUrl,
-            detectJsPdfImageFormat(item.signatureDataUrl),
-            x,
-            y,
-            w,
-            h
-          );
-        } catch {
-          // ignore corrupt signature image
+        if (item.signatureDataUrl && item.signatureDataUrl.startsWith('data:image')) {
+          try {
+            const w = 18;
+            const h = Math.min(9, hookData.cell.height - 3.5);
+            const x = hookData.cell.x + hookData.cell.width - 20.5;
+            const y = hookData.cell.y + (hookData.cell.height - h) / 2;
+            doc.addImage(
+              item.signatureDataUrl,
+              detectJsPdfImageFormat(item.signatureDataUrl),
+              x,
+              y,
+              w,
+              h
+            );
+          } catch {
+            // ignore corrupt signature image
+          }
         }
       }
     },
@@ -1094,39 +1093,33 @@ export function printCustomerRegister(
       const serviceDetails = escapeHtml(formatRegisterServiceDetails(e));
       const cleanNote = sanitizeCustomerRegisterNote(e.note);
       const rolesParts = [
-        e.depositorName ? `<span><b>Kisne Dalwaya:</b> ${escapeHtml(e.depositorName)}</span>` : '',
+        e.depositorName ? `<span class="role-pill"><b>Kisne Dalwaya:</b> ${escapeHtml(e.depositorName)}</span>` : '',
         e.transferReceiverName
-          ? `<span><b>Kisko Dalwaya/Transfer:</b> ${escapeHtml(e.transferReceiverName)}</span>`
+          ? `<span class="role-pill"><b>Kisko Dalwaya/Transfer:</b> ${escapeHtml(e.transferReceiverName)}</span>`
           : '',
-        e.requesterName ? `<span><b>Kisse Mangwaya:</b> ${escapeHtml(e.requesterName)}</span>` : '',
+        e.requesterName ? `<span class="role-pill"><b>Kisse Mangwaya:</b> ${escapeHtml(e.requesterName)}</span>` : '',
         e.cashReceiverName
-          ? `<span><b>Cash Kisne Liya:</b> ${escapeHtml(e.cashReceiverName)}</span>`
+          ? `<span class="role-pill"><b>Cash Kisne Liya:</b> ${escapeHtml(e.cashReceiverName)}</span>`
           : '',
-        e.cashGiverName ? `<span><b>Cash Kisne Diya:</b> ${escapeHtml(e.cashGiverName)}</span>` : '',
+        e.cashGiverName ? `<span class="role-pill"><b>Cash Kisne Diya:</b> ${escapeHtml(e.cashGiverName)}</span>` : '',
       ].filter(Boolean);
 
       return `<tr>
+        <td class="col-photo">${photoHtml}</td>
         <td class="col-dt">
           <div>${escapeHtml(formatRegisterDateTime(e.createdAt))}</div>
-          <div class="staff-meta">Staff: ${escapeHtml(e.staff || 'Suraj')}</div>
+          <div class="staff-meta">${escapeHtml(e.staff || 'Suraj')}</div>
         </td>
         <td class="col-unified">
-          <div class="u-wrap">
-            <div class="u-photo">${photoHtml}</div>
-            <div class="u-body">
-              <div class="u-top">
-                <span class="name">${escapeHtml(e.customerName || 'Walk-in Customer')}</span>
-                ${e.customerPhone ? `<span class="mono">📞 ${escapeHtml(e.customerPhone)}</span>` : ''}
-                <span class="svc-badge">${serviceDetails}</span>
-              </div>
-              ${rolesParts.length > 0 ? `<div class="u-roles">${rolesParts.join('')}</div>` : ''}
-              <div class="u-proofs">
-                ${e.idOrRef && e.idOrRef !== '-' ? `<span class="mono"><b>ID/UTR:</b> ${escapeHtml(e.idOrRef)}</span>` : ''}
-                ${docHtml}
-                ${signHtml}
-                ${cleanNote ? `<span class="muted">Note: ${escapeHtml(cleanNote)}</span>` : ''}
-              </div>
-            </div>
+          <div class="u-line">
+            <span class="name">${escapeHtml(e.customerName || 'Walk-in Customer')}</span>
+            ${e.customerPhone ? `<span class="mono">📞 ${escapeHtml(e.customerPhone)}</span>` : ''}
+            <span class="svc-badge">${serviceDetails}</span>
+            ${rolesParts.join('')}
+            ${e.idOrRef && e.idOrRef !== '-' ? `<span class="mono"><b>ID/UTR:</b> ${escapeHtml(e.idOrRef)}</span>` : ''}
+            ${docHtml}
+            ${signHtml}
+            ${cleanNote ? `<span class="muted">Note: ${escapeHtml(cleanNote)}</span>` : ''}
           </div>
         </td>
         <td class="num">${escapeHtml(formatINR(Number(e.amount || 0)))}</td>
@@ -1147,27 +1140,24 @@ export function printCustomerRegister(
   .header p { margin: 3px 0 0; font-size: 11px; color: #cbd5e1; }
   .stats { font-size: 11px; text-align: right; line-height: 1.5; }
   table { width: 100%; border-collapse: collapse; font-size: 10px; }
-  th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left; vertical-align: top; }
+  th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left; vertical-align: middle; }
   th { background: #1e40af; color: #fff; font-size: 10px; white-space: nowrap; }
-  td.col-dt { width: 112px; white-space: nowrap; font-family: ui-monospace, monospace; font-size: 9.5px; }
+  td.col-photo { width: 46px; text-align: center; }
+  td.col-dt { width: 108px; white-space: nowrap; font-family: ui-monospace, monospace; font-size: 9.5px; }
   .staff-meta { color: #64748b; font-size: 8.5px; margin-top: 2px; }
-  .u-wrap { display: flex; align-items: flex-start; gap: 8px; }
-  .u-photo { flex-shrink: 0; }
-  .u-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-  .u-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .u-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
   .svc-badge { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; border-radius: 4px; padding: 1px 5px; font-size: 9px; font-weight: 700; }
-  .u-roles { display: flex; flex-wrap: wrap; gap: 4px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; padding: 2px 6px; font-size: 9.5px; color: #1e293b; }
-  .u-proofs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .role-pill { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; padding: 1px 5px; font-size: 9px; color: #1e293b; }
   .proof-pill { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #cbd5e1; border-radius: 4px; padding: 1px 5px; background: #fff; font-size: 8.5px; font-weight: 700; color: #334155; }
   .doc-pill { border-color: #bfdbfe; background: #eff6ff; color: #1e40af; }
-  .thumb { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; display: block; }
-  .thumb-empty { width: 38px; height: 38px; border-radius: 4px; border: 1px dashed #cbd5e1; font-size: 7.5px; color: #94a3b8; display: flex; align-items: center; justify-content: center; text-align: center; }
-  .sign-thumb { max-width: 56px; max-height: 20px; object-fit: contain; display: block; background: #fff; }
-  .doc-thumb { width: 24px; height: 20px; object-fit: cover; border-radius: 2px; border: 1px solid #cbd5e1; }
+  .thumb { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; display: inline-block; }
+  .thumb-empty { width: 38px; height: 38px; border-radius: 4px; border: 1px dashed #cbd5e1; font-size: 7.5px; color: #94a3b8; display: inline-flex; align-items: center; justify-content: center; text-align: center; }
+  .sign-thumb { max-width: 54px; max-height: 18px; object-fit: contain; display: block; background: #fff; }
+  .doc-thumb { width: 24px; height: 18px; object-fit: cover; border-radius: 2px; border: 1px solid #cbd5e1; }
   .muted { color: #64748b; font-size: 9px; }
-  .name { font-weight: 700; font-size: 11px; }
+  .name { font-weight: 700; font-size: 10.5px; }
   .mono { font-family: ui-monospace, monospace; font-size: 9.5px; }
-  .num, .num-head { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; white-space: nowrap; min-width: 120px; width: 140px; }
+  .num, .num-head { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; white-space: nowrap; min-width: 124px; width: 144px; }
   tfoot td { background: #f1f5f9; font-weight: 700; }
 </style>
 </head>
@@ -1185,6 +1175,7 @@ export function printCustomerRegister(
   <table>
     <thead>
       <tr>
+        <th>Photo</th>
         <th>Date &amp; Time</th>
         <th>Customer, Cross-Person Roles, Service &amp; KYC Details</th>
         <th class="num-head">Amount (₹)</th>
@@ -1193,6 +1184,7 @@ export function printCustomerRegister(
     <tbody>${rowsHtml}</tbody>
     <tfoot>
       <tr>
+        <td class="col-photo">📷 ${summary.photoCount}</td>
         <td>TOTAL (${summary.count})</td>
         <td>${escapeHtml(periodLabel)} · Photos: ${summary.photoCount} · Signs: ${summary.signatureCount} · Gov Docs: ${summary.docCount} · AEPS:${summary.aepsCount} · UPI:${summary.upiCount} · DMT:${summary.dmtCount} · CC:${summary.creditCardCount} · DC:${summary.debitCardCount}</td>
         <td class="num">${escapeHtml(formatINR(summary.totalAmount))}</td>

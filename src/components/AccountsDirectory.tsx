@@ -128,6 +128,8 @@ interface AccountsDirectoryProps {
   loadingAccounts?: boolean;
   staff: StaffMember;
   initialSubTab?: 'buckets' | 'kyc';
+  lockedBucket?: BucketType;
+  lockedKycOnly?: boolean;
   categoryFilterReq?: { category: CategoryFilter; nonce: number } | null;
   bucketFilterReq?: { bucket: 'all' | BucketType; nonce: number } | null;
   kycFocusTrigger?: number;
@@ -183,6 +185,8 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   loadingAccounts = false,
   staff,
   initialSubTab = 'buckets',
+  lockedBucket,
+  lockedKycOnly = false,
   categoryFilterReq,
   bucketFilterReq,
   kycFocusTrigger = 0,
@@ -204,11 +208,19 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   onUseKycInCurrentEntry,
   onOpenBalanceHistory,
 }) => {
-  const [subTab, setSubTab] = useState<'buckets' | 'kyc'>(initialSubTab);
+  const [subTab, setSubTab] = useState<'buckets' | 'kyc'>(
+    lockedKycOnly ? 'kyc' : lockedBucket ? 'buckets' : initialSubTab
+  );
 
   React.useEffect(() => {
-    setSubTab(initialSubTab);
-  }, [initialSubTab]);
+    if (lockedKycOnly) {
+      setSubTab('kyc');
+    } else if (lockedBucket) {
+      setSubTab('buckets');
+    } else {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab, lockedBucket, lockedKycOnly]);
 
   const latestTxByAccountId = useMemo(() => {
     const map: Record<string, ShopTransaction> = {};
@@ -222,23 +234,31 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
     return map;
   }, [transactions]);
 
-  const [bucketFilter, setBucketFilter] = useState<BucketFilter>('all');
+  const [bucketFilter, setBucketFilter] = useState<BucketFilter>(lockedBucket || 'all');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('All');
   const [search, setSearch] = useState('');
 
   React.useEffect(() => {
-    if (!categoryFilterReq) return;
+    if (lockedBucket) {
+      setSubTab('buckets');
+      setCategoryFilter('All');
+      setBucketFilter(lockedBucket);
+    }
+  }, [lockedBucket]);
+
+  React.useEffect(() => {
+    if (!categoryFilterReq || lockedBucket || lockedKycOnly) return;
     setSubTab('buckets');
     setBucketFilter('all');
     setCategoryFilter(categoryFilterReq.category);
-  }, [categoryFilterReq?.nonce, categoryFilterReq?.category]);
+  }, [categoryFilterReq?.nonce, categoryFilterReq?.category, lockedBucket, lockedKycOnly]);
 
   React.useEffect(() => {
-    if (!bucketFilterReq) return;
+    if (!bucketFilterReq || lockedBucket || lockedKycOnly) return;
     setSubTab('buckets');
     setCategoryFilter('All');
     setBucketFilter(bucketFilterReq.bucket);
-  }, [bucketFilterReq?.nonce, bucketFilterReq?.bucket]);
+  }, [bucketFilterReq?.nonce, bucketFilterReq?.bucket, lockedBucket, lockedKycOnly]);
 
   // Multi-Portal Selection & Bulk Update State
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
@@ -1214,121 +1234,165 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* 4 Summary Cards at top */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
-        <div className="rounded-2xl border border-blue-200 bg-blue-50/25 p-3 sm:p-4">
-          <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">🔵 24×7 Apne Assets</p>
-          <div className="mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold text-blue-700 tabular-nums truncate">
-            +{formatINR(totals.bucket1Assets)} <span className="text-xs">Dr.</span>
+      {/* Focused Single-Bucket Card OR Full 4 Summary Cards + Special Khatas Strip */}
+      {!lockedKycOnly && !lockedBucket && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+            <div className="rounded-2xl border border-blue-200 bg-blue-50/25 p-3 sm:p-4">
+              <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">🔵 24×7 Apne Assets</p>
+              <div className="mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold text-blue-700 tabular-nums truncate">
+                +{formatINR(totals.bucket1Assets)} <span className="text-xs">Dr.</span>
+              </div>
+              <p className="mt-1 text-[11px] sm:text-xs text-slate-500">
+                {totals.b1Count} accounts
+                {totals.bucket1CrCount > 0 && (
+                  <span className="text-rose-700 font-semibold">
+                    {' '}· {totals.bucket1CrCount} Cr. (-{formatINR(totals.bucket1CrTotal)})
+                  </span>
+                )}
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-rose-300 bg-rose-50/35 p-3 sm:p-4">
+              <p className="text-[11px] sm:text-xs font-semibold text-rose-800 truncate">🔴 Udhari (Market)</p>
+              <div className="mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold text-rose-700 tabular-nums truncate">
+                {formatINR(Math.abs(totals.bucket2Udhari))}{' '}
+                <span className="text-xs">
+                  {Math.abs(totals.bucket2Udhari) < 0.01
+                    ? 'Settled'
+                    : totals.bucket2Udhari > 0
+                    ? 'Dr.'
+                    : 'Cr. (Jama)'}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] sm:text-xs text-rose-700/80">{totals.b2Count} accounts</p>
+            </div>
+
+            <div className="rounded-2xl border border-emerald-300 bg-emerald-50/35 p-3 sm:p-4">
+              <p className="text-[11px] sm:text-xs font-semibold text-emerald-800 truncate">🟢 Finance &amp; Loans (Dena)</p>
+              <div className="mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold text-emerald-700 tabular-nums truncate">
+                {formatINR(totals.bucket3Liabilities)} <span className="text-xs">Cr.</span>
+              </div>
+              <p className="mt-1 text-[11px] sm:text-xs text-emerald-700/80">{totals.b3Count} accounts</p>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
+              <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">⚖️ Net Shuddh Hisab</p>
+              <div
+                className={`mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold tabular-nums truncate ${
+                  totals.netShuddhHisab >= 0 ? 'text-blue-700' : 'text-rose-700'
+                }`}
+              >
+                {formatINR(totals.netShuddhHisab)}
+              </div>
+              <p className="mt-1 text-[11px] sm:text-xs text-slate-500">Assets + Udhari − Dena</p>
+            </div>
           </div>
-          <p className="mt-1 text-[11px] sm:text-xs text-slate-500">
-            {totals.b1Count} accounts
-            {totals.bucket1CrCount > 0 && (
-              <span className="text-rose-700 font-semibold">
-                {' '}· {totals.bucket1CrCount} Cr. (-{formatINR(totals.bucket1CrTotal)})
-              </span>
-            )}
-          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setBucketFilter('vyapar');
+                setCategoryFilter('All');
+              }}
+              className="rounded-xl border border-emerald-300 bg-emerald-50/50 px-4 py-3 text-left transition hover:bg-emerald-50"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-emerald-800">🟢 Vyapar Khata (Green)</span>
+                <span className="text-[10px] font-bold text-emerald-700">{totals.vyaparCount} khatas</span>
+              </div>
+              <p className="mt-1 font-mono text-lg font-extrabold text-emerald-700 tabular-nums">
+                {formatINR(Math.abs(totals.vyaparKhataTotal))}
+              </p>
+              <p className="text-[10px] font-semibold text-emerald-800/80">
+                Included in 24×7 Apne Assets · Auto-Commission Ready
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setBucketFilter('kharcha');
+                setCategoryFilter('All');
+              }}
+              className="rounded-xl border border-rose-300 bg-rose-50/50 px-4 py-3 text-left transition hover:bg-rose-50"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-rose-800">🔴 Kharcha Khata (Red)</span>
+                <span className="text-[10px] font-bold text-rose-700">{totals.kharchaCount} khatas</span>
+              </div>
+              <p className="mt-1 font-mono text-lg font-extrabold text-rose-700 tabular-nums">
+                {formatINR(totals.kharchaKhataTotal)}
+              </p>
+              <p className="text-[10px] font-semibold text-rose-800/80">
+                Non-Intrusive · Main Credit/Debit/Totals par 0 asar
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setBucketFilter('mal');
+                setCategoryFilter('All');
+              }}
+              className="rounded-xl border border-amber-300 bg-amber-50/60 px-4 py-3 text-left transition hover:bg-amber-50"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-amber-900">🟡 Mal Khata (Yellow)</span>
+                <span className="text-[10px] font-bold text-amber-800">{totals.malCount} khatas</span>
+              </div>
+              <p className="mt-1 font-mono text-lg font-extrabold text-amber-800 tabular-nums">
+                {formatINR(totals.malKhataTotal)}
+              </p>
+              <p className="text-[10px] font-semibold text-amber-900/80">
+                Non-Intrusive · Main Credit/Debit/Totals par 0 asar
+              </p>
+            </button>
+          </div>
+        </>
+      )}
+
+      {lockedBucket === 'bucket1' && (
+        <div className="rounded-2xl border border-blue-200 bg-blue-50/35 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold text-blue-800">🔵 24×7 Apne Assets ({totals.b1Count} Accounts)</p>
+            <div className="mt-1 font-mono text-2xl font-extrabold text-blue-700 tabular-nums">
+              +{formatINR(totals.bucket1Assets)} <span className="text-sm">Dr.</span>
+            </div>
+          </div>
+          <div className="text-xs text-slate-600 font-mono">
+            Cash {formatINR(totals.cashTotal)} · Banks {formatINR(totals.bankTotal)} · Portals {formatINR(totals.portalTotal)}
+          </div>
         </div>
+      )}
 
-        <div className="rounded-2xl border border-rose-300 bg-rose-50/35 p-3 sm:p-4">
-          <p className="text-[11px] sm:text-xs font-semibold text-rose-800 truncate">🔴 Udhari (Market)</p>
-          <div className="mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold text-rose-700 tabular-nums truncate">
-            {formatINR(Math.abs(totals.bucket2Udhari))}{' '}
-            <span className="text-xs">
-              {Math.abs(totals.bucket2Udhari) < 0.01
-                ? 'Settled'
-                : totals.bucket2Udhari > 0
-                ? 'Dr.'
-                : 'Cr. (Jama)'}
-            </span>
+      {lockedBucket === 'bucket2' && (
+        <div className="rounded-2xl border border-rose-300 bg-rose-50/35 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold text-rose-800">🔴 Udhari (Market — {totals.b2Count} Accounts)</p>
+            <div className="mt-1 font-mono text-2xl font-extrabold text-rose-700 tabular-nums">
+              {formatINR(Math.abs(totals.bucket2Udhari))}{' '}
+              <span className="text-sm">{totals.bucket2Udhari >= 0 ? 'Dr.' : 'Cr. (Jama)'}</span>
+            </div>
           </div>
-          <p className="mt-1 text-[11px] sm:text-xs text-rose-700/80">{totals.b2Count} accounts</p>
+          <div className="text-xs text-rose-800">Customer Len-Den (Red)</div>
         </div>
+      )}
 
-        <div className="rounded-2xl border border-emerald-300 bg-emerald-50/35 p-3 sm:p-4">
-          <p className="text-[11px] sm:text-xs font-semibold text-emerald-800 truncate">🟢 Finance &amp; Loans (Dena)</p>
-          <div className="mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold text-emerald-700 tabular-nums truncate">
-            {formatINR(totals.bucket3Liabilities)} <span className="text-xs">Cr.</span>
+      {lockedBucket === 'bucket3' && (
+        <div className="rounded-2xl border border-emerald-300 bg-emerald-50/35 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold text-emerald-800">🟢 Finance &amp; Loans / Dena ({totals.b3Count} Accounts)</p>
+            <div className="mt-1 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
+              {formatINR(totals.bucket3Liabilities)} <span className="text-sm">Cr.</span>
+            </div>
           </div>
-          <p className="mt-1 text-[11px] sm:text-xs text-emerald-700/80">{totals.b3Count} accounts</p>
+          <div className="text-xs text-emerald-800 font-mono">
+            Cards {formatINR(totals.cardsTotal)} · Loans {formatINR(totals.loansTotal)}
+          </div>
         </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
-          <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">⚖️ Net Shuddh Hisab</p>
-          <div
-            className={`mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold tabular-nums truncate ${
-              totals.netShuddhHisab >= 0 ? 'text-blue-700' : 'text-rose-700'
-            }`}
-          >
-            {formatINR(totals.netShuddhHisab)}
-          </div>
-          <p className="mt-1 text-[11px] sm:text-xs text-slate-500">Assets + Udhari − Dena</p>
-        </div>
-      </div>
-
-      {/* Standalone Special Khatas Strip (Non-Intrusive) */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <button
-          type="button"
-          onClick={() => {
-            setBucketFilter('vyapar');
-            setCategoryFilter('All');
-          }}
-          className="rounded-xl border border-emerald-300 bg-emerald-50/50 px-4 py-3 text-left transition hover:bg-emerald-50"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-emerald-800">🟢 Vyapar Khata (Green)</span>
-            <span className="text-[10px] font-bold text-emerald-700">{totals.vyaparCount} khatas</span>
-          </div>
-          <p className="mt-1 font-mono text-lg font-extrabold text-emerald-700 tabular-nums">
-            {formatINR(Math.abs(totals.vyaparKhataTotal))}
-          </p>
-          <p className="text-[10px] font-semibold text-emerald-800/80">
-            Included in 24×7 Apne Assets · Auto-Commission Ready
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setBucketFilter('kharcha');
-            setCategoryFilter('All');
-          }}
-          className="rounded-xl border border-rose-300 bg-rose-50/50 px-4 py-3 text-left transition hover:bg-rose-50"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-rose-800">🔴 Kharcha Khata (Red)</span>
-            <span className="text-[10px] font-bold text-rose-700">{totals.kharchaCount} khatas</span>
-          </div>
-          <p className="mt-1 font-mono text-lg font-extrabold text-rose-700 tabular-nums">
-            {formatINR(totals.kharchaKhataTotal)}
-          </p>
-          <p className="text-[10px] font-semibold text-rose-800/80">
-            Non-Intrusive · Main Credit/Debit/Totals par 0 asar
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setBucketFilter('mal');
-            setCategoryFilter('All');
-          }}
-          className="rounded-xl border border-amber-300 bg-amber-50/60 px-4 py-3 text-left transition hover:bg-amber-50"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-amber-900">🟡 Mal Khata (Yellow)</span>
-            <span className="text-[10px] font-bold text-amber-800">{totals.malCount} khatas</span>
-          </div>
-          <p className="mt-1 font-mono text-lg font-extrabold text-amber-800 tabular-nums">
-            {formatINR(totals.malKhataTotal)}
-          </p>
-          <p className="text-[10px] font-semibold text-amber-900/80">
-            Non-Intrusive · Main Credit/Debit/Totals par 0 asar
-          </p>
-        </button>
-      </div>
+      )}
 
       {dirFeedback && (
         <div
@@ -1350,8 +1414,10 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
       )}
 
       {/* Sub-navigation, Bucket Filter Pills, Category Chips & Search */}
+      {!lockedKycOnly && (
       <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-2.5 sm:gap-3">
+          {!lockedBucket ? (
           <div className="grid grid-cols-2 sm:flex items-center gap-1 rounded-xl bg-slate-100 p-1 w-full sm:w-auto">
             <button
               type="button"
@@ -1373,6 +1439,15 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
               <span className="truncate">Customer Len-Den &amp; KYC ({walkInCustomers.length})</span>
             </button>
           </div>
+          ) : (
+            <div className="text-sm font-extrabold text-slate-900">
+              {lockedBucket === 'bucket1'
+                ? '🔵 24×7 Assets Accounts'
+                : lockedBucket === 'bucket2'
+                ? '🔴 Udhari (Market) Accounts'
+                : '🟢 Finance & Loans / Dena Accounts'}
+            </div>
+          )}
 
           <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full lg:w-auto">
             <form
@@ -1418,7 +1493,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 <Search className="h-3.5 w-3.5" />
                 Search
               </button>
-              {subTab === 'buckets' && (
+              {subTab === 'buckets' && !lockedBucket && (
                 <select
                   aria-label="Filter by Account Type"
                   value={
@@ -1478,12 +1553,12 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 {search.trim() ? ` matching "${search.trim()}"` : ''}
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
-                {(search.trim() || bucketFilter !== 'all' || categoryFilter !== 'All') && (
+                {(search.trim() || (!lockedBucket && bucketFilter !== 'all') || categoryFilter !== 'All') && (
                   <button
                     type="button"
                     onClick={() => {
                       setSearch('');
-                      setBucketFilter('all');
+                      setBucketFilter(lockedBucket || 'all');
                       setCategoryFilter('All');
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
@@ -1516,7 +1591,8 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 )}
               </div>
             </div>
-            {/* Bucket Filter Pills (Horizontal scroll on mobile, wrap on desktop) */}
+            {/* Bucket Filter Pills (hidden when locked to a single bucket from Left Menu) */}
+            {!lockedBucket && (
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap">
               {(
                 [
@@ -1546,9 +1622,11 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 </button>
               ))}
             </div>
+            )}
 
             {/* Category Chips + Multi-Portal Selection Quick Controls */}
             <div className="flex flex-wrap items-center justify-between gap-2">
+              {!lockedBucket && (
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
@@ -1580,9 +1658,10 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                   </button>
                 ))}
               </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {bucket1CrAccounts.length > 0 && onBulkUpdateAccounts && (
+                {bucket1CrAccounts.length > 0 && onBulkUpdateAccounts && (!lockedBucket || lockedBucket === 'bucket1') && (
                   <button
                     type="button"
                     onClick={handleSelectBucket1CrAndFix}
@@ -1591,11 +1670,11 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                     🔵 Fix {bucket1CrAccounts.length} Cr. Assets → Make Green Debit (Dr.)
                   </button>
                 )}
-                {portalAccounts.length > 0 && (
+                {portalAccounts.length > 0 && (!lockedBucket || lockedBucket === 'bucket1') && (
                   <button
                     type="button"
                     onClick={() => {
-                      setCategoryFilter('Portal');
+                      if (!lockedBucket) setCategoryFilter('Portal');
                       selectAllVisibleOrPortals(portalAccounts);
                     }}
                     className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap"
@@ -1626,6 +1705,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Actionable Multi-Account & Portal Bulk Update / Swipe Bar */}
       {subTab === 'buckets' && selectedAccountsList.length > 0 && (

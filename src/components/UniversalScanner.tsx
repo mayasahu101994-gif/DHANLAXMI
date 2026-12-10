@@ -290,12 +290,32 @@ class ScannerErrorBoundary extends React.Component<
   }
 }
 
+export interface UniversalScannerCache {
+  scannerMode: 'universal' | 'khatabook';
+  scanPartyMode: ScanPartyMode;
+  importedSourceKind: 'pdf' | 'photo' | 'excel' | 'manual' | null;
+  importedFileName: string;
+  thumbnails: ThumbnailPreview[];
+  rows: ParsedScannerRow[];
+  pageAccountHints: string[];
+  pageReportTypes: string[];
+  firstPageOpeningSignedDr: number | null;
+  lastReportedClosingSignedDr: number | null;
+  firstPageOpeningRawSide: 'Dr' | 'Cr' | null;
+  lastReportedClosingRawSide: 'Dr' | 'Cr' | null;
+  partySummaryMap: Record<string, PartySummaryEntry>;
+  groupOverrides: GroupOverrideMap;
+  multiAccountDraftAmounts: Record<string, Record<string, string>>;
+  detectedClosingInput: string;
+}
+
 interface UniversalScannerProps {
   accounts: ShopAccount[];
   transactions?: ShopTransaction[];
   khatabookEntries?: StandaloneKhatabookEntry[];
   staff: StaffMember;
   initialMode?: 'universal' | 'khatabook';
+  scannerCacheRef?: React.MutableRefObject<UniversalScannerCache | null>;
   hasApiKey?: boolean;
   onOpenApiKeyModal?: () => void;
   onImportOption1SetBalance: (
@@ -368,6 +388,7 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   khatabookEntries = [],
   staff,
   initialMode = 'universal',
+  scannerCacheRef,
   hasApiKey = false,
   onOpenApiKeyModal,
   onImportOption1SetBalance,
@@ -379,10 +400,19 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   onRequestPostSectionUpdate,
   onRequestBatchPush,
 }) => {
-  const [scannerMode, setScannerMode] = useState<'universal' | 'khatabook'>(initialMode);
-  const [scanPartyMode, setScanPartyMode] = useState<ScanPartyMode>('auto');
-  const [importedSourceKind, setImportedSourceKind] = useState<'pdf' | 'photo' | 'excel' | 'manual' | null>(null);
-  const [importedFileName, setImportedFileName] = useState<string>('');
+  const cachedInit = scannerCacheRef?.current || null;
+  const [scannerMode, setScannerMode] = useState<'universal' | 'khatabook'>(
+    initialMode || cachedInit?.scannerMode || 'universal'
+  );
+  const [scanPartyMode, setScanPartyMode] = useState<ScanPartyMode>(
+    cachedInit?.scanPartyMode || 'auto'
+  );
+  const [importedSourceKind, setImportedSourceKind] = useState<'pdf' | 'photo' | 'excel' | 'manual' | null>(
+    cachedInit?.importedSourceKind || null
+  );
+  const [importedFileName, setImportedFileName] = useState<string>(
+    cachedInit?.importedFileName || ''
+  );
   const [extraShopIdsToDelete, setExtraShopIdsToDelete] = useState<Record<string, boolean>>({});
   const [extraKbKeysToDelete, setExtraKbKeysToDelete] = useState<Record<string, boolean>>({});
   const [combineMergedShopBalances, setCombineMergedShopBalances] = useState(false);
@@ -407,20 +437,32 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   }, [accounts, targetAccountId]);
 
   // Extracted state & metadata
-  const [thumbnails, setThumbnails] = useState<ThumbnailPreview[]>([]);
-  const [rows, setRows] = useState<ParsedScannerRow[]>([]);
-  const [pageAccountHints, setPageAccountHints] = useState<string[]>([]);
-  const [pageReportTypes, setPageReportTypes] = useState<string[]>([]);
-  const [firstPageOpeningSignedDr, setFirstPageOpeningSignedDr] = useState<number | null>(null);
-  const [lastReportedClosingSignedDr, setLastReportedClosingSignedDr] = useState<number | null>(null);
-  const [firstPageOpeningRawSide, setFirstPageOpeningRawSide] = useState<'Dr' | 'Cr' | null>(null);
-  const [lastReportedClosingRawSide, setLastReportedClosingRawSide] = useState<'Dr' | 'Cr' | null>(null);
-  const [partySummaryMap, setPartySummaryMap] = useState<Record<string, PartySummaryEntry>>({});
-  const [groupOverrides, setGroupOverrides] = useState<GroupOverrideMap>({});
+  const [thumbnails, setThumbnails] = useState<ThumbnailPreview[]>(cachedInit?.thumbnails || []);
+  const [rows, setRows] = useState<ParsedScannerRow[]>(cachedInit?.rows || []);
+  const [pageAccountHints, setPageAccountHints] = useState<string[]>(cachedInit?.pageAccountHints || []);
+  const [pageReportTypes, setPageReportTypes] = useState<string[]>(cachedInit?.pageReportTypes || []);
+  const [firstPageOpeningSignedDr, setFirstPageOpeningSignedDr] = useState<number | null>(
+    cachedInit?.firstPageOpeningSignedDr ?? null
+  );
+  const [lastReportedClosingSignedDr, setLastReportedClosingSignedDr] = useState<number | null>(
+    cachedInit?.lastReportedClosingSignedDr ?? null
+  );
+  const [firstPageOpeningRawSide, setFirstPageOpeningRawSide] = useState<'Dr' | 'Cr' | null>(
+    cachedInit?.firstPageOpeningRawSide ?? null
+  );
+  const [lastReportedClosingRawSide, setLastReportedClosingRawSide] = useState<'Dr' | 'Cr' | null>(
+    cachedInit?.lastReportedClosingRawSide ?? null
+  );
+  const [partySummaryMap, setPartySummaryMap] = useState<Record<string, PartySummaryEntry>>(
+    cachedInit?.partySummaryMap || {}
+  );
+  const [groupOverrides, setGroupOverrides] = useState<GroupOverrideMap>(
+    cachedInit?.groupOverrides || {}
+  );
   const [choosingAccountForGroup, setChoosingAccountForGroup] = useState<Record<string, boolean>>({});
   const [multiAccountDraftAmounts, setMultiAccountDraftAmounts] = useState<
     Record<string, Record<string, string>>
-  >({});
+  >(cachedInit?.multiAccountDraftAmounts || {});
   const [multiAccountUpdateFlash, setMultiAccountUpdateFlash] = useState<Record<string, string>>({});
   const [reviewRowDrafts, setReviewRowDrafts] = useState<
     Record<
@@ -439,7 +481,49 @@ const UniversalScannerInner: React.FC<UniversalScannerProps> = ({
   const [collapsedCardRows, setCollapsedCardRows] = useState<Record<string, boolean>>({});
 
   // Progress & controls
-  const [detectedClosingInput, setDetectedClosingInput] = useState<string>('');
+  const [detectedClosingInput, setDetectedClosingInput] = useState<string>(
+    cachedInit?.detectedClosingInput || ''
+  );
+
+  useEffect(() => {
+    if (!scannerCacheRef) return;
+    scannerCacheRef.current = {
+      scannerMode,
+      scanPartyMode,
+      importedSourceKind,
+      importedFileName,
+      thumbnails,
+      rows,
+      pageAccountHints,
+      pageReportTypes,
+      firstPageOpeningSignedDr,
+      lastReportedClosingSignedDr,
+      firstPageOpeningRawSide,
+      lastReportedClosingRawSide,
+      partySummaryMap,
+      groupOverrides,
+      multiAccountDraftAmounts,
+      detectedClosingInput,
+    };
+  }, [
+    scannerCacheRef,
+    scannerMode,
+    scanPartyMode,
+    importedSourceKind,
+    importedFileName,
+    thumbnails,
+    rows,
+    pageAccountHints,
+    pageReportTypes,
+    firstPageOpeningSignedDr,
+    lastReportedClosingSignedDr,
+    firstPageOpeningRawSide,
+    lastReportedClosingRawSide,
+    partySummaryMap,
+    groupOverrides,
+    multiAccountDraftAmounts,
+    detectedClosingInput,
+  ]);
   const [scanProgress, setScanProgress] = useState('');
   const [progressStats, setProgressStats] = useState<{
     done: number;

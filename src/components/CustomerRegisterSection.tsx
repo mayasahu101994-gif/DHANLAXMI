@@ -631,11 +631,12 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-900 text-white whitespace-nowrap">
-                  <th className="px-3 py-2.5 font-bold w-36">Date &amp; Time</th>
+                  <th className="px-3 py-2.5 font-bold w-16 text-center">Photo</th>
+                  <th className="px-3 py-2.5 font-bold w-32">Date &amp; Time</th>
                   <th className="px-3 py-2.5 font-bold">
                     Customer, Cross-Person Roles, Service &amp; KYC Details
                   </th>
-                  <th className="px-3 py-2.5 font-bold text-right min-w-[136px] w-40">Amount (₹)</th>
+                  <th className="px-3 py-2.5 font-bold text-right min-w-[140px] w-44">Amount (₹)</th>
                   <th className="px-3 py-2.5 font-bold text-center w-24">Actions</th>
                 </tr>
               </thead>
@@ -691,7 +692,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                       : null,
                     entry.transferReceiverName
                       ? {
-                          label: 'Kisko Dalwaya / Transfer Kiya',
+                          label: 'Kisko Dalwaya / Transfer',
                           value: entry.transferReceiverName,
                           tone: 'text-blue-900',
                         }
@@ -707,179 +708,169 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                       : null,
                   ].filter((r): r is { label: string; value: string; tone: string } => r !== null);
 
+                  const cleanNote = sanitizeCustomerRegisterNote(entry.note);
+
                   return (
                     <tr
                       key={entry.id}
-                      className="hover:bg-blue-50/25 transition-colors align-top"
+                      className="hover:bg-blue-50/25 transition-colors align-middle"
                     >
-                      {/* 1. Date & Time */}
-                      <td className="px-3 py-3 whitespace-nowrap">
+                      {/* 1. Customer Photo (1st Column) */}
+                      <td className="px-3 py-2.5 text-center align-middle">
+                        <div className="inline-flex items-center justify-center">
+                          {entry.customerPhotoDataUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxState({ entry, focus: 'photo' })}
+                              className="block rounded-xl border border-slate-200 p-0.5 hover:border-blue-500 bg-white"
+                              title="View Customer Photo"
+                            >
+                              <img
+                                src={entry.customerPhotoDataUrl}
+                                alt={entry.customerName}
+                                className="h-11 w-11 rounded-lg object-cover"
+                              />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPhotoUploadTargetId(entry.id);
+                                rowPhotoInputRef.current?.click();
+                              }}
+                              className="flex h-11 w-11 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                              title="Capture / Upload Customer Photo"
+                            >
+                              <Camera className="h-3.5 w-3.5" />
+                              <span>Photo</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* 2. Date & Time */}
+                      <td className="px-3 py-2.5 whitespace-nowrap">
                         <div className="font-mono text-[11px] font-bold text-slate-800">
                           {dateLabel}
                         </div>
                         {timeLabel && (
                           <div className="font-mono text-[11px] text-slate-500">{timeLabel}</div>
                         )}
-                        <div className="mt-1 text-[10px] font-semibold text-slate-400">
-                          Staff: {entry.staff || 'Suraj'}
+                        <div className="mt-0.5 text-[10px] font-semibold text-slate-400">
+                          {entry.staff || 'Suraj'}
                         </div>
                       </td>
 
-                      {/* 2. ONE Unified Details Column: Photo + Customer Info + Service + All 5 Roles + Gov Doc + Digital Signature */}
-                      <td className="px-3 py-3 min-w-[360px]">
-                        <div className="flex items-start gap-3">
-                          {/* Left: Customer Photo Thumbnail or 1-tap Camera */}
-                          <div className="shrink-0">
-                            {entry.customerPhotoDataUrl ? (
-                              <button
-                                type="button"
-                                onClick={() => setLightboxState({ entry, focus: 'photo' })}
-                                className="block rounded-xl border border-slate-200 p-0.5 hover:border-blue-500 bg-white"
-                                title="View Customer Photo"
-                              >
-                                <img
-                                  src={entry.customerPhotoDataUrl}
-                                  alt={entry.customerName}
-                                  className="h-12 w-12 rounded-lg object-cover"
-                                />
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setPhotoUploadTargetId(entry.id);
-                                  rowPhotoInputRef.current?.click();
-                                }}
-                                className="flex h-12 w-12 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
-                                title="Capture / Upload Customer Photo"
-                              >
-                                <Camera className="h-3.5 w-3.5" />
-                                <span>Photo</span>
-                              </button>
-                            )}
-                          </div>
+                      {/* 3. Single-Line Unified Details Column: Customer + Service + Cross-Person Roles + ID/UTR + Gov Doc + Digital Signature */}
+                      <td className="px-3 py-2.5 min-w-[420px]">
+                        <div className="flex flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap py-0.5">
+                          <span className="text-[13px] font-extrabold text-slate-900 shrink-0">
+                            {entry.customerName || 'Walk-in Customer'}
+                          </span>
+                          {entry.customerPhone && (
+                            <span className="font-mono text-[11px] font-semibold text-slate-700 tabular-nums shrink-0">
+                              📞 {entry.customerPhone}
+                            </span>
+                          )}
+                          <span
+                            className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                              SERVICE_BADGE[entry.serviceType]
+                            }`}
+                          >
+                            {serviceDisplay}
+                          </span>
+                          {portalMetaParts.length > 0 && (
+                            <span className="text-[11px] font-semibold text-slate-600 shrink-0">
+                              · {portalMetaParts.join(' · ')}
+                            </span>
+                          )}
 
-                          {/* Right: Complete Unified Stack */}
-                          <div className="min-w-0 flex-1 space-y-1.5">
-                            {/* Row A: Customer Name, Mobile, Service & Portal/Payout */}
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                              <span className="text-[13px] font-extrabold text-slate-900">
-                                {entry.customerName || 'Walk-in Customer'}
+                          {roleItems.map((r) => (
+                            <span
+                              key={r.label}
+                              className={`inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] shrink-0 ${r.tone}`}
+                            >
+                              <span className="font-semibold text-slate-500">{r.label}:</span>
+                              <strong className="font-bold">{r.value}</strong>
+                            </span>
+                          ))}
+
+                          {entry.idOrRef && entry.idOrRef !== '-' && (
+                            <span className="font-mono text-[11px] text-slate-600 shrink-0">
+                              <span className="font-semibold text-slate-400">ID/UTR:</span>{' '}
+                              {entry.idOrRef}
+                            </span>
+                          )}
+
+                          {entry.docPhotoDataUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxState({ entry, focus: 'doc' })}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2 py-0.5 hover:border-blue-500 shrink-0"
+                              title="View Gov Document"
+                            >
+                              <img
+                                src={entry.docPhotoDataUrl}
+                                alt="Gov Doc"
+                                className="h-5 w-7 rounded object-cover border border-slate-200 bg-white"
+                              />
+                              <span className="text-[10px] font-bold text-blue-900">
+                                {formatGovDocTypeLabel(entry.govDocType, entry.govDocLabel)}
                               </span>
-                              {entry.customerPhone && (
-                                <span className="font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
-                                  📞 {entry.customerPhone}
-                                </span>
-                              )}
-                              <span
-                                className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                                  SERVICE_BADGE[entry.serviceType]
-                                }`}
-                              >
-                                {serviceDisplay}
-                              </span>
-                              {portalMetaParts.length > 0 && (
-                                <span className="text-[11px] font-semibold text-slate-600">
-                                  {portalMetaParts.join(' · ')}
-                                </span>
-                              )}
-                            </div>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(entry)}
+                              className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-slate-300 bg-slate-50 px-1.5 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 shrink-0"
+                              title="Add Aadhaar / PAN / Gov Document"
+                            >
+                              <FileBadge className="h-3 w-3" />
+                              <span>+ Gov Doc</span>
+                            </button>
+                          )}
 
-                            {/* Row B: All Cross-Person Roles */}
-                            {roleItems.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-700 bg-slate-50/90 border border-slate-200/80 rounded-lg px-2.5 py-1.5">
-                                {roleItems.map((r) => (
-                                  <span key={r.label} className={r.tone}>
-                                    <span className="font-semibold text-slate-500">{r.label}:</span>{' '}
-                                    <strong className="font-bold">{r.value}</strong>
-                                  </span>
-                                ))}
-                              </div>
-                            )}
+                          {entry.signatureDataUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxState({ entry, focus: 'signature' })}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 hover:border-blue-500 shrink-0"
+                              title="View Digital Signature"
+                            >
+                              <img
+                                src={entry.signatureDataUrl}
+                                alt={`${entry.customerName} signature`}
+                                className="h-5 w-14 rounded object-contain bg-white"
+                              />
+                              <span className="text-[10px] font-semibold text-slate-500">Sign</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(entry)}
+                              className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-slate-300 bg-slate-50 px-1.5 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 shrink-0"
+                              title="Add Digital Signature"
+                            >
+                              <PenTool className="h-3 w-3" />
+                              <span>+ Sign</span>
+                            </button>
+                          )}
 
-                            {/* Row C: ID / UTR + Gov Doc + Digital Signature */}
-                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                              {entry.idOrRef && entry.idOrRef !== '-' && (
-                                <span className="font-mono text-[11px] text-slate-600">
-                                  <span className="font-semibold text-slate-400">ID/UTR:</span>{' '}
-                                  {entry.idOrRef}
-                                </span>
-                              )}
-
-                              {entry.docPhotoDataUrl ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setLightboxState({ entry, focus: 'doc' })}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2 py-0.5 hover:border-blue-500"
-                                  title="View Gov Document"
-                                >
-                                  <img
-                                    src={entry.docPhotoDataUrl}
-                                    alt="Gov Doc"
-                                    className="h-6 w-8 rounded object-cover border border-slate-200 bg-white"
-                                  />
-                                  <span className="text-[10px] font-bold text-blue-900">
-                                    {formatGovDocTypeLabel(entry.govDocType, entry.govDocLabel)}
-                                  </span>
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => openEditModal(entry)}
-                                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
-                                  title="Add Aadhaar / PAN / Gov Document"
-                                >
-                                  <FileBadge className="h-3 w-3" />
-                                  <span>+ Gov Doc</span>
-                                </button>
-                              )}
-
-                              {entry.signatureDataUrl ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setLightboxState({ entry, focus: 'signature' })}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 hover:border-blue-500"
-                                  title="View Digital Signature"
-                                >
-                                  <img
-                                    src={entry.signatureDataUrl}
-                                    alt={`${entry.customerName} signature`}
-                                    className="h-6 w-16 rounded object-contain bg-white"
-                                  />
-                                  <span className="text-[10px] font-semibold text-slate-500">Sign</span>
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => openEditModal(entry)}
-                                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 text-[10px] font-semibold text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
-                                  title="Add Digital Signature"
-                                >
-                                  <PenTool className="h-3 w-3" />
-                                  <span>+ Sign</span>
-                                </button>
-                              )}
-
-                              {(() => {
-                                const cleanNote = sanitizeCustomerRegisterNote(entry.note);
-                                return cleanNote ? (
-                                  <span className="text-[11px] text-slate-500 break-words">
-                                    Note: {cleanNote}
-                                  </span>
-                                ) : null;
-                              })()}
-                            </div>
-                          </div>
+                          {cleanNote && (
+                            <span className="text-[11px] text-slate-500 shrink-0">
+                              Note: {cleanNote}
+                            </span>
+                          )}
                         </div>
                       </td>
 
-                      {/* 3. Amount */}
-                      <td className="px-3 py-3 text-right font-mono text-sm font-extrabold text-slate-900 tabular-nums whitespace-nowrap min-w-[136px] w-40">
+                      {/* 4. Amount (Untruncated, Full Width) */}
+                      <td className="px-3 py-2.5 text-right font-mono text-sm font-extrabold text-slate-900 tabular-nums whitespace-nowrap min-w-[140px] w-44">
                         {formatINR(Number(entry.amount || 0))}
                       </td>
 
-                      {/* 4. Actions */}
-                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                      {/* 5. Actions */}
+                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
@@ -916,13 +907,14 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-slate-300 bg-slate-100 font-bold text-slate-900 whitespace-nowrap">
+                  <td className="px-3 py-2.5 text-center text-xs text-slate-600">📷 {summary.photoCount}</td>
                   <td className="px-3 py-2.5">TOTAL ({summary.count})</td>
                   <td className="px-3 py-2.5 text-xs text-slate-700 whitespace-normal">
                     {periodLabel} · Photos: {summary.photoCount} · Signs: {summary.signatureCount} · Gov Docs:{' '}
                     {summary.docCount} · AEPS: {summary.aepsCount} · UPI: {summary.upiCount} · DMT:{' '}
                     {summary.dmtCount} · CC: {summary.creditCardCount} · DC: {summary.debitCardCount}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono font-extrabold text-blue-900 tabular-nums whitespace-nowrap min-w-[136px] w-40">
+                  <td className="px-3 py-2.5 text-right font-mono font-extrabold text-blue-900 tabular-nums whitespace-nowrap min-w-[140px] w-44">
                     {formatINR(summary.totalAmount)}
                   </td>
                   <td className="px-3 py-2.5 text-center text-xs text-slate-500">-</td>

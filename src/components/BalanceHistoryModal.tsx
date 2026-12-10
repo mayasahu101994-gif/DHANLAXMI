@@ -31,6 +31,7 @@ import type { RecoverableMissingAccount } from '../lib/accountRecovery';
 
 interface BalanceHistoryModalProps {
   open: boolean;
+  inline?: boolean;
   checkpoints: BalanceHistoryCheckpoint[];
   accounts: ShopAccount[];
   recoverableAccounts?: RecoverableMissingAccount[];
@@ -49,6 +50,7 @@ interface BalanceHistoryModalProps {
 
 export const BalanceHistoryModal: React.FC<BalanceHistoryModalProps> = ({
   open,
+  inline = false,
   checkpoints,
   accounts,
   recoverableAccounts = [],
@@ -75,15 +77,16 @@ export const BalanceHistoryModal: React.FC<BalanceHistoryModalProps> = ({
   const [confirmRecoverOpen, setConfirmRecoverOpen] = useState(false);
   const [confirmError, setConfirmError] = useState('');
 
+  const isVisible = open || inline;
   const scopedCheckpoints = useMemo(() => {
-    if (!open) return [];
+    if (!isVisible) return [];
     return checkpoints.filter((cp) => {
       if (focusAccount) {
         return cp.accountBalances.some((b) => b.id === focusAccount.id);
       }
       return cp.accountBalances.length > 0;
     });
-  }, [open, checkpoints, focusAccount]);
+  }, [isVisible, checkpoints, focusAccount]);
 
   const availableDates = useMemo(() => {
     const set = new Set<string>();
@@ -148,7 +151,7 @@ export const BalanceHistoryModal: React.FC<BalanceHistoryModalProps> = ({
     return effectiveRecoverableItems.filter((item) => Boolean(selectedRecoverKeys[item.id]));
   }, [effectiveRecoverableItems, selectedRecoverKeys]);
 
-  if (!open) return null;
+  if (!isVisible) return null;
 
   const focusMeta = focusAccount ? getAccountVisualMeta(focusAccount) : null;
 
@@ -214,9 +217,14 @@ export const BalanceHistoryModal: React.FC<BalanceHistoryModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/65 p-3 sm:p-4 backdrop-blur-xs">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+  const innerContent = (
+      <div
+        className={
+          inline
+            ? 'flex w-full flex-col rounded-2xl border border-slate-200 bg-white overflow-hidden'
+            : 'flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden'
+        }
+      >
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
           <div className="min-w-0">
@@ -257,15 +265,17 @@ export const BalanceHistoryModal: React.FC<BalanceHistoryModalProps> = ({
                 Undo Last
               </button>
             )}
-            <button
-              type="button"
-              disabled={restoring}
-              onClick={onClose}
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-900"
-              aria-label="Close balance history"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {!inline && (
+              <button
+                type="button"
+                disabled={restoring}
+                onClick={onClose}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-900"
+                aria-label="Close balance history"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -837,6 +847,15 @@ export const BalanceHistoryModal: React.FC<BalanceHistoryModalProps> = ({
           )}
         </div>
       </div>
+  );
+
+  if (inline) {
+    return innerContent;
+  }
+
+  return (
+    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/65 p-3 sm:p-4 backdrop-blur-xs">
+      {innerContent}
     </div>
   );
 };

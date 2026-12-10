@@ -34,7 +34,7 @@ import {
   Cloud,
   CloudUpload,
   CloudOff,
-  LayoutGrid,
+  Menu,
 } from 'lucide-react';
 import type {
   AccountImportBatch,
@@ -59,6 +59,7 @@ import type {
   KhatabookAccountMode,
   KhatabookAccountModeRecord,
   KycPrefillEntryPayload,
+  LeftMenuOptionId,
   MainHisabPushOption,
   MainHisabPushRequest,
   ParsedScannerRow,
@@ -66,6 +67,7 @@ import type {
   PendingScannerConfirm,
   PostEntrySectionConfirmPayload,
   PostEntrySectionRequest,
+  QuickEntryDraftState,
   ShopAccount,
   ShopQrScanner,
   ShopTransaction,
@@ -183,13 +185,22 @@ import {
 } from './components/AccountsDirectory';
 import { PassbookModal } from './components/PassbookModal';
 import { AlertsPanel, DEFAULT_TRUSTED_APPS } from './components/AlertsPanel';
-import { UniversalScanner } from './components/UniversalScanner';
+import { UniversalScanner, type UniversalScannerCache } from './components/UniversalScanner';
+import {
+  VerticalLeftMenu,
+  LEFT_MENU_OPTION_LABELS,
+} from './components/VerticalLeftMenu';
+import {
+  FocusedCashGallaView,
+  FocusedLiveSyncView,
+  FocusedUndoRedoView,
+  FocusedVyaparView,
+} from './components/FocusedUtilityViews';
 import { NightClosing } from './components/NightClosing';
 import { ReportsCenterModal } from './components/ReportsCenterModal';
 import { QrScannersModal } from './components/QrScannersModal';
 import { EntryConfirmModal } from './components/EntryConfirmModal';
 import { UpiPaymentModal } from './components/UpiPaymentModal';
-import { UpiScannerHub } from './components/UpiScannerHub';
 import { EditTransactionModal } from './components/EditTransactionModal';
 import { MainHisabPushModal } from './components/MainHisabPushModal';
 import { StandaloneKhatabookSection } from './components/StandaloneKhatabookSection';
@@ -263,12 +274,16 @@ type WorkspaceTab =
   | 'upi_hub';
 
 export default function App() {
+  const [activeOption, setActiveOption] = useState<LeftMenuOptionId>('dashboard_overview');
+  const [leftMenuMobileOpen, setLeftMenuMobileOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [accountsSubTab, setAccountsSubTab] = useState<'buckets' | 'kyc'>('buckets');
   const [closingSubTab, setClosingSubTab] = useState<'daily' | 'monthly' | 'ca_itr'>('daily');
   const [upiHubSubTab, setUpiHubSubTab] = useState<'scanners' | 'pay'>('scanners');
   const [scannerInitialMode, setScannerInitialMode] = useState<'universal' | 'khatabook'>('universal');
   const [kioskPresetReq, setKioskPresetReq] = useState<{ preset: KioskPresetId; nonce: number } | null>(null);
+  const quickEntryDraftRef = useRef<Partial<QuickEntryDraftState> | null>(null);
+  const scannerCacheRef = useRef<UniversalScannerCache | null>(null);
 
   const [staff, setStaff] = useState<StaffMember>('Suraj');
   const [period, setPeriod] = useState<DatePeriod>('today');
@@ -593,6 +608,91 @@ export default function App() {
     showToast(valid.length > 2 ? `${summary} (+${valid.length - 2} more)` : summary);
   };
 
+  const selectLeftOption = (
+    opt: LeftMenuOptionId,
+    opts?: {
+      accountsCategory?: CategoryFilter;
+      closingSub?: 'daily' | 'monthly' | 'ca_itr';
+      scannerMode?: 'universal' | 'khatabook';
+      kioskPreset?: KioskPresetId;
+    }
+  ) => {
+    setActiveOption(opt);
+    setLeftMenuMobileOpen(false);
+    setMobileMoreOpen(false);
+
+    if (opt === 'customer_kyc') {
+      setAccountsSubTab('kyc');
+      setKycFocusTrigger((n) => n + 1);
+    } else if (
+      opt === 'assets_24x7' ||
+      opt === 'udhari_market' ||
+      opt === 'loans_dena' ||
+      opt === 'vyapar_comm' ||
+      opt === 'cash_galla'
+    ) {
+      setAccountsSubTab('buckets');
+    }
+
+    if (opts?.accountsCategory) {
+      setAccountsBucketReq(null);
+      setAccountsCategoryReq({ category: opts.accountsCategory, nonce: Date.now() });
+    } else if (opt === 'assets_24x7') {
+      setAccountsCategoryReq(null);
+      setAccountsBucketReq({ bucket: 'bucket1', nonce: Date.now() });
+    } else if (opt === 'udhari_market') {
+      setAccountsCategoryReq(null);
+      setAccountsBucketReq({ bucket: 'bucket2', nonce: Date.now() });
+    } else if (opt === 'loans_dena') {
+      setAccountsCategoryReq(null);
+      setAccountsBucketReq({ bucket: 'bucket3', nonce: Date.now() });
+    }
+
+    if (opts?.closingSub) setClosingSubTab(opts.closingSub);
+    if (opts?.scannerMode) setScannerInitialMode(opts.scannerMode);
+    if (opts?.kioskPreset) setKioskPresetReq({ preset: opts.kioskPreset, nonce: Date.now() });
+    if (opt === 'balance_history') {
+      setBalanceHistoryFocusAccount(null);
+      setBalanceHistoryModalOpen(false);
+    }
+
+    const mappedTab: WorkspaceTab =
+      opt === 'dashboard_overview' ||
+      opt === 'aeps_withdrawal' ||
+      opt === 'upi_transfer' ||
+      opt === 'dmt_transfer' ||
+      opt === 'credit_debit_card' ||
+      opt === 'cross_person' ||
+      opt === 'photo_sign' ||
+      opt === 'gov_docs'
+        ? 'overview'
+        : opt === 'assets_24x7' ||
+          opt === 'udhari_market' ||
+          opt === 'loans_dena' ||
+          opt === 'vyapar_comm' ||
+          opt === 'cash_galla' ||
+          opt === 'customer_kyc'
+        ? 'accounts'
+        : opt === 'customer_register'
+        ? 'customer_register'
+        : opt === 'khatabook_pdf'
+        ? 'khatabook'
+        : opt === 'rozamel_scan'
+        ? 'scanner'
+        : opt === 'live_sync'
+        ? 'alerts'
+        : opt === 'ledger'
+        ? 'ledger'
+        : opt === 'closing'
+        ? 'closing'
+        : 'overview';
+    setActiveTab(mappedTab);
+
+    requestAnimationFrame(() => {
+      workspaceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
   const navigateToTab = (
     tab: WorkspaceTab,
     opts?: {
@@ -605,27 +705,50 @@ export default function App() {
       kioskPreset?: KioskPresetId;
     }
   ) => {
-    if (opts?.accountsSub) {
-      setAccountsSubTab(opts.accountsSub);
-      if (opts.accountsSub === 'kyc') {
-        setKycFocusTrigger((n) => n + 1);
-      }
-    }
-    if (opts?.accountsCategory) {
-      setAccountsBucketReq(null);
-      setAccountsCategoryReq({ category: opts.accountsCategory, nonce: Date.now() });
-    }
-    if (opts?.accountsBucket) {
-      setAccountsCategoryReq(null);
-      setAccountsBucketReq({ bucket: opts.accountsBucket, nonce: Date.now() });
-    }
-    if (opts?.closingSub) setClosingSubTab(opts.closingSub);
     if (opts?.upiSub) setUpiHubSubTab(opts.upiSub);
-    if (opts?.scannerMode) setScannerInitialMode(opts.scannerMode);
-    if (opts?.kioskPreset) setKioskPresetReq({ preset: opts.kioskPreset, nonce: Date.now() });
-    setActiveTab(tab);
-    requestAnimationFrame(() => {
-      workspaceAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    let targetOpt: LeftMenuOptionId = 'dashboard_overview';
+    if (tab === 'overview') {
+      if (opts?.kioskPreset) {
+        if (opts.kioskPreset.startsWith('aeps_')) targetOpt = 'aeps_withdrawal';
+        else if (opts.kioskPreset === 'dmt_transfer' || opts.kioskPreset === 'emitra_bill')
+          targetOpt = 'dmt_transfer';
+        else if (opts.kioskPreset === 'credit_card' || opts.kioskPreset === 'debit_card')
+          targetOpt = 'credit_debit_card';
+      } else {
+        targetOpt = 'dashboard_overview';
+      }
+    } else if (tab === 'accounts') {
+      if (opts?.accountsSub === 'kyc') targetOpt = 'customer_kyc';
+      else if (opts?.accountsBucket === 'bucket2') targetOpt = 'udhari_market';
+      else if (opts?.accountsBucket === 'bucket3') targetOpt = 'loans_dena';
+      else if (opts?.accountsCategory === 'Vyapar Khata') targetOpt = 'vyapar_comm';
+      else targetOpt = 'assets_24x7';
+    } else if (tab === 'khatabook') {
+      targetOpt = 'khatabook_pdf';
+    } else if (tab === 'customer_register') {
+      targetOpt = 'customer_register';
+    } else if (tab === 'alerts') {
+      targetOpt = 'live_sync';
+    } else if (tab === 'ledger') {
+      targetOpt = 'ledger';
+    } else if (tab === 'closing') {
+      targetOpt = 'closing';
+    } else if (tab === 'scanner') {
+      targetOpt = 'rozamel_scan';
+    } else if (tab === 'upi_hub') {
+      if (opts?.upiSub === 'scanners') {
+        setScannersModalOpen(true);
+        return;
+      }
+      targetOpt = 'upi_transfer';
+    }
+
+    selectLeftOption(targetOpt, {
+      accountsCategory: opts?.accountsCategory,
+      closingSub: opts?.closingSub,
+      scannerMode: opts?.scannerMode,
+      kioskPreset: opts?.kioskPreset,
     });
   };
 
@@ -2117,6 +2240,30 @@ export default function App() {
     showToast(`KYC Vault synced to Supabase for "${saved.name}"`);
   };
 
+  const handleSaveKycDraft = async (
+    kycDraft: Omit<WalkInCustomer, 'id' | 'createdAt' | 'txId'> & { id?: string }
+  ): Promise<WalkInCustomer | void> => {
+    const existingMatch = kycDraft.id
+      ? walkInCustomers.find((c) => c.id === kycDraft.id)
+      : undefined;
+    const nowIso = new Date().toISOString();
+    const kycRecord: WalkInCustomer = {
+      ...existingMatch,
+      ...kycDraft,
+      id: existingMatch?.id || kycDraft.id || `KYC-${Date.now().toString().slice(-6)}`,
+      createdAt: existingMatch?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    const saved = await upsertKycCustomerToSupabase(kycRecord).catch(() => kycRecord);
+    setWalkInCustomers((prev) => {
+      const next = mergeKycCustomers([saved], prev);
+      saveLocalKycCustomers(next);
+      return next;
+    });
+    showToast(`KYC Vault synced to Supabase for "${saved.name}"`);
+    return saved;
+  };
+
   const handleDeleteKycCustomer = async (customer: WalkInCustomer) => {
     await deleteKycCustomerFromSupabase(customer);
     setWalkInCustomers((prev) => {
@@ -2129,7 +2276,7 @@ export default function App() {
 
   const handleUseKycInEntry = (customer: WalkInCustomer) => {
     setPrefilledKyc({ customer, nonce: Date.now() });
-    navigateToTab('overview');
+    selectLeftOption('aeps_withdrawal');
     showToast(`Loaded "${customer.name}" KYC into Quick Entry`);
   };
 
@@ -6202,25 +6349,36 @@ Period: ${dateRange.label} | Staff: ${staff}
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-slate-50 pb-24 md:pb-8">
-      {/* 1. Top Header: Brand, 5+ Nav Items on Desktop, PWA Install & Primary "Voice AI" Button */}
+      {/* 1. Top Header: Mobile Left-Menu Trigger, Brand, Desktop Nav, PWA Install & Voice AI */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm no-print">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 sm:gap-4 lg:gap-8 px-3 sm:px-6 py-2.5 sm:py-3">
-          <button
-            type="button"
-            onClick={() => navigateToTab('overview')}
-            className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-slate-900 truncate min-w-0 text-left"
-          >
-            Dhanlaxmi Smart Hisab AI
-          </button>
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 sm:gap-4 lg:gap-6 px-3 sm:px-6 py-2.5 sm:py-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setLeftMenuMobileOpen(true)}
+              className="inline-flex md:hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              aria-label="Open Left Navigation Menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => selectLeftOption('dashboard_overview')}
+              className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-slate-900 truncate min-w-0 text-left"
+            >
+              Dhanlaxmi Smart Hisab AI
+            </button>
+          </div>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-5 text-sm font-medium">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => navigateToTab(item.id)}
                 className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  activeTab === item.id
+                  (item.id === 'overview' && activeOption === 'dashboard_overview') ||
+                  (item.id !== 'overview' && activeTab === item.id)
                     ? 'border-blue-700 text-blue-700 font-semibold'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
@@ -6246,9 +6404,9 @@ Period: ${dateRange.label} | Staff: ${staff}
         </div>
       </header>
 
-      {/* 2. Desktop Workspace Toolbar (Mobile uses clean grouped MobileServiceHub inside <main>) */}
+      {/* 2. Desktop Workspace Toolbar */}
       <div className="hidden md:block border-b border-slate-200 bg-white no-print">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-4 sm:px-6 py-2.5">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-4 sm:px-6 py-2.5">
           {/* Active Staff Switcher */}
           <div className="flex items-center gap-2">
             <span className="text-xs font-medium text-slate-500 whitespace-nowrap">Active Staff:</span>
@@ -6506,35 +6664,166 @@ Period: ${dateRange.label} | Staff: ${staff}
         </div>
       </div>
 
-      {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-3 sm:px-6 py-3.5 sm:py-5 space-y-4 sm:space-y-5">
-        {/* Clean Mobile Grouped Service Hub & Staff Bar */}
-        <MobileServiceHub {...mobileHubProps} />
+      {/* Workspace Shell: Granular Vertical Left Menu + Focused Main Viewport */}
+      <div className="mx-auto flex max-w-[1440px]">
+        <VerticalLeftMenu
+          activeOption={activeOption}
+          onSelectOption={(opt) => {
+            if (opt === 'rozamel_scan') {
+              selectLeftOption(opt, { scannerMode: 'universal' });
+            } else {
+              selectLeftOption(opt);
+            }
+          }}
+          mobileOpen={leftMenuMobileOpen}
+          onCloseMobile={() => setLeftMenuMobileOpen(false)}
+          staff={staff}
+          onChangeStaff={setStaff}
+          assetsTotal={totals.bucket1Assets}
+          udhariTotal={totals.bucket2Udhari}
+          loansTotal={totals.bucket3Liabilities}
+          vyaparTotal={totals.vyaparKhataTotal}
+          cashGallaRaw={
+            accounts.find((a) => a.name.toLowerCase().includes('cash galla'))?.balance ?? 0
+          }
+          kycCount={walkInCustomers.length}
+          registerCount={customerRegisterEntries.length}
+          khatabookCount={standaloneKhatabookEntries.length}
+          undoCount={undoStack.length}
+          redoCount={redoStack.length}
+          hasBatchUndo={Boolean(latestBatchUndoAction)}
+          checkpointsCount={balanceHistory.length}
+          pendingAlertsCount={pendingAlertsCount}
+          syncSource={syncSource}
+          dbError={dbError}
+        />
 
-        {toastMsg && (
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 sm:px-4 py-2.5 text-xs font-semibold text-emerald-900">
-            <span className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
-              {toastMsg}
-            </span>
-            <button
-              type="button"
-              onClick={() => setToastMsg('')}
-              className="text-emerald-700 hover:text-emerald-900"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-        {dbError && (
-          <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 sm:px-4 py-3 text-xs sm:text-sm text-rose-800">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>Supabase sync error: {dbError}</span>
-          </div>
-        )}
+        {/* Main Content */}
+        <main className="flex-1 min-w-0 px-3 sm:px-6 py-3.5 sm:py-5 space-y-4 sm:space-y-5">
+          {/* Active Tab Viewport Anchor (Smooth Auto-Scroll Target) */}
+          <div ref={workspaceAnchorRef} className="scroll-mt-20" />
 
-        {/* 3. Date-Period Filter Bar */}
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3 rounded-2xl border border-slate-200 bg-white px-3 sm:px-4 py-2.5">
+          {toastMsg && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 sm:px-4 py-2.5 text-xs font-semibold text-emerald-900">
+              <span className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                {toastMsg}
+              </span>
+              <button
+                type="button"
+                onClick={() => setToastMsg('')}
+                className="text-emerald-700 hover:text-emerald-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+          {dbError && (
+            <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 sm:px-4 py-3 text-xs sm:text-sm text-rose-800">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>Supabase sync error: {dbError}</span>
+            </div>
+          )}
+
+          {activeOption !== 'dashboard_overview' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 sm:px-4 py-2.5 no-print">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setLeftMenuMobileOpen(true)}
+                  className="inline-flex md:hidden min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700"
+                >
+                  <Menu className="h-3.5 w-3.5" />
+                  Menu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectLeftOption('dashboard_overview')}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 shrink-0"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Overview
+                </button>
+                <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                  {LEFT_MENU_OPTION_LABELS[activeOption]}
+                </h1>
+              </div>
+              <div className="text-[11px] font-semibold text-slate-500">
+                Staff: <strong className="text-slate-800">{staff}</strong>
+              </div>
+            </div>
+          )}
+
+          {lastBalanceUpdate && (
+            <div className="rounded-2xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-blue-900">
+                    Live Supabase Sync ({lastBalanceUpdate.actionLabel}):
+                  </span>
+                  {lastBalanceUpdate.changes.map((c) => {
+                    const accObj = accMap[c.accountId];
+                    const afterMeta = accObj
+                      ? getAccountVisualMeta({ ...accObj, balance: c.afterRaw })
+                      : null;
+                    return (
+                      <span
+                        key={c.accountId}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 font-mono font-semibold text-slate-800"
+                      >
+                        <span className="font-sans font-bold text-slate-900">{c.accountName}:</span>
+                        <span className="text-slate-500">{c.beforeLabel}</span>
+                        <ArrowRight className="h-3 w-3 text-slate-400" />
+                        <span className={afterMeta ? afterMeta.textClass : 'text-blue-800 font-bold'}>
+                          {c.afterLabel}
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold text-slate-700 tabular-nums">
+                  <span>Live 24×7 Assets: {formatINR(totals.bucket1Assets)}</span>
+                  {parsedTargetRegister !== null && (
+                    <span>
+                      · Target Diff: {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
+                    </span>
+                  )}
+                  {(() => {
+                    const bannerTxs = lastBalanceUpdate.txIds?.length
+                      ? transactions.filter((t) => lastBalanceUpdate.txIds!.includes(t.id))
+                      : [];
+                    if (bannerTxs.length === 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => requestTxAction('undo', bannerTxs)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 font-sans text-[11px] font-bold text-white hover:bg-amber-700"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                        Undo This Update
+                      </button>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    onClick={() => setLastBalanceUpdate(null)}
+                    className="rounded p-0.5 text-slate-400 hover:bg-white hover:text-slate-800"
+                    aria-label="Dismiss live update status"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeOption === 'dashboard_overview' && (
+            <>
+              {/* Clean Mobile Grouped Service Hub & Staff Bar */}
+              <MobileServiceHub {...mobileHubProps} />
+
+              {/* 3. Date-Period Filter Bar */}
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3 rounded-2xl border border-slate-200 bg-white px-3 sm:px-4 py-2.5">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 sm:flex-wrap">
             <span className="text-[11px] font-bold tracking-wide text-slate-500 mr-1 shrink-0">PERIOD:</span>
             {periodOptions.map((p) => (
@@ -6644,69 +6933,6 @@ Period: ${dateRange.label} | Staff: ${staff}
             </button>
           </div>
         </div>
-
-        {lastBalanceUpdate && (
-          <div className="rounded-2xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-bold text-blue-900">
-                  Live Supabase Sync ({lastBalanceUpdate.actionLabel}):
-                </span>
-                {lastBalanceUpdate.changes.map((c) => {
-                  const accObj = accMap[c.accountId];
-                  const afterMeta = accObj
-                    ? getAccountVisualMeta({ ...accObj, balance: c.afterRaw })
-                    : null;
-                  return (
-                    <span
-                      key={c.accountId}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1 font-mono font-semibold text-slate-800"
-                    >
-                      <span className="font-sans font-bold text-slate-900">{c.accountName}:</span>
-                      <span className="text-slate-500">{c.beforeLabel}</span>
-                      <ArrowRight className="h-3 w-3 text-slate-400" />
-                      <span className={afterMeta ? afterMeta.textClass : 'text-blue-800 font-bold'}>
-                        {c.afterLabel}
-                      </span>
-                    </span>
-                  );
-                })}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold text-slate-700 tabular-nums">
-                <span>Live 24×7 Assets: {formatINR(totals.bucket1Assets)}</span>
-                {parsedTargetRegister !== null && (
-                  <span>
-                    · Target Diff: {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
-                  </span>
-                )}
-                {(() => {
-                  const bannerTxs = lastBalanceUpdate.txIds?.length
-                    ? transactions.filter((t) => lastBalanceUpdate.txIds!.includes(t.id))
-                    : [];
-                  if (bannerTxs.length === 0) return null;
-                  return (
-                    <button
-                      type="button"
-                      onClick={() => requestTxAction('undo', bannerTxs)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 font-sans text-[11px] font-bold text-white hover:bg-amber-700"
-                    >
-                      <Undo2 className="h-3 w-3" />
-                      Undo This Update
-                    </button>
-                  );
-                })()}
-                <button
-                  type="button"
-                  onClick={() => setLastBalanceUpdate(null)}
-                  className="rounded p-0.5 text-slate-400 hover:bg-white hover:text-slate-800"
-                  aria-label="Dismiss live update status"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* 3b. Top 5 Live KPI Cards (Blue Assets · Red Udhari · Green Finance/Loans · Net · Profit) */}
         <section className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3.5">
@@ -7154,53 +7380,53 @@ Period: ${dateRange.label} | Staff: ${staff}
           </div>
         </section>
 
-        {/* Active Tab Viewport Anchor (Smooth Auto-Scroll Target) */}
-        <div ref={workspaceAnchorRef} className="scroll-mt-20" />
-        {activeTab === 'overview' && (
-          <div className="space-y-6">
-            {/* Compact Pending Alert Strip when alerts exist */}
-            {pendingAlertsCount > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Bell className="h-4 w-4 text-amber-800 shrink-0" />
-                  <div className="text-xs sm:text-sm text-amber-950 truncate">
-                    <span className="font-bold">{pendingAlertsCount} Pending Bank/UPI Alert(s):</span>{' '}
-                    <span className="font-mono font-semibold">
-                      {formatINR(alerts.find((a) => a.status === 'pending')?.detected_amount || 0)}
-                    </span>{' '}
-                    — {alerts.find((a) => a.status === 'pending')?.source_app}
-                  </div>
+        <div className="space-y-6">
+          {/* Compact Pending Alert Strip when alerts exist */}
+          {pendingAlertsCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Bell className="h-4 w-4 text-amber-800 shrink-0" />
+                <div className="text-xs sm:text-sm text-amber-950 truncate">
+                  <span className="font-bold">{pendingAlertsCount} Pending Bank/UPI Alert(s):</span>{' '}
+                  <span className="font-mono font-semibold">
+                    {formatINR(alerts.find((a) => a.status === 'pending')?.detected_amount || 0)}
+                  </span>{' '}
+                  — {alerts.find((a) => a.status === 'pending')?.source_app}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => navigateToTab('alerts')}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-amber-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap shrink-0"
-                >
-                  Review &amp; Post Alerts →
-                </button>
               </div>
-            )}
+              <button
+                type="button"
+                onClick={() => selectLeftOption('live_sync')}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-amber-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap shrink-0"
+              >
+                Review &amp; Post Alerts →
+              </button>
+            </div>
+          )}
 
-            {/* 4. Quick Auto Debit & Credit Entry Panel */}
-            <QuickEntryPanel
-              accounts={accounts}
-              transactions={transactions}
-              scanners={scanners}
-              walkInCustomers={walkInCustomers}
-              staff={staff}
-              activePresetRequest={kioskPresetReq}
-              prefilledKyc={prefilledKyc}
-              onOpenVoiceAi={() => {
-                setVoiceModalMode('live');
-                setVoiceModalOpen(true);
-              }}
-              onOpenScannersModal={() => navigateToTab('upi_hub', { upiSub: 'scanners' })}
-              onOpenKycVault={() => navigateToTab('accounts', { accountsSub: 'kyc' })}
-              onTriggerScannerConfirm={enqueueConfirmPopup}
-              onRequestPostSectionUpdate={setPostSectionRequest}
-              onAttachKycToExistingTx={handleAttachKycToExistingTx}
-              onPostEntry={handlePostEntry}
-            />
+          {/* 4. Quick Auto Debit & Credit Entry Panel */}
+          <QuickEntryPanel
+            accounts={accounts}
+            transactions={transactions}
+            scanners={scanners}
+            walkInCustomers={walkInCustomers}
+            staff={staff}
+            draftCacheRef={quickEntryDraftRef}
+            activePresetRequest={kioskPresetReq}
+            prefilledKyc={prefilledKyc}
+            onOpenVoiceAi={() => {
+              setVoiceModalMode('live');
+              setVoiceModalOpen(true);
+            }}
+            onOpenScannersModal={() => setScannersModalOpen(true)}
+            onOpenKycVault={() => selectLeftOption('customer_kyc')}
+            onNavigateOption={selectLeftOption}
+            onSaveKycDraft={handleSaveKycDraft}
+            onTriggerScannerConfirm={enqueueConfirmPopup}
+            onRequestPostSectionUpdate={setPostSectionRequest}
+            onAttachKycToExistingTx={handleAttachKycToExistingTx}
+            onPostEntry={handlePostEntry}
+          />
 
             {/* 5a. Today's Entries with Single & Select All Bulk Undo/Delete */}
             <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
@@ -7519,143 +7745,216 @@ Period: ${dateRange.label} | Staff: ${staff}
               </div>
             </section>
           </div>
-        )}
+          </>
+          )}
 
-        {activeTab === 'accounts' && (
-          <AccountsDirectory
-            accounts={hydratedAccounts}
-            transactions={transactions}
-            walkInCustomers={walkInCustomers}
-            accountMobiles={accountMobiles}
-            loadingAccounts={loading || bgSyncing}
-            staff={staff}
-            initialSubTab={accountsSubTab}
-            categoryFilterReq={accountsCategoryReq}
-            bucketFilterReq={accountsBucketReq}
-            kycFocusTrigger={kycFocusTrigger}
-            prefillNewAccount={prefillNewAccount}
-            onForceReload={() => fetchAllData(true, false)}
-            onQuickAdjust={handleQuickAdjust}
-            onBulkUpdateAccounts={handleBulkUpdateAccounts}
-            onRequestTxAction={requestTxAction}
-            onSwitchBucket={handleSwitchBucket}
-            onCreateAccount={handleCreateAccount}
-            onEditAccount={handleEditAccount}
-            onUpdateAccountMobile={handleUpdateAccountMobile}
-            onDeleteAccount={handleDeleteAccount}
-            onOpenPassbook={setPassbookAccount}
-            onOpenSwipeConvert={setSwipeConvertRequest}
-            onRequestMainPush={setPushModalRequest}
-            onSaveKycCustomer={handleSaveKycCustomer}
-            onDeleteKycCustomer={handleDeleteKycCustomer}
-            onUseKycInCurrentEntry={handleUseKycInEntry}
-            onOpenBalanceHistory={(acc) => openBalanceHistoryModal(acc || null)}
-          />
-        )}
+          {(activeOption === 'aeps_withdrawal' ||
+            activeOption === 'upi_transfer' ||
+            activeOption === 'dmt_transfer' ||
+            activeOption === 'credit_debit_card' ||
+            activeOption === 'cross_person' ||
+            activeOption === 'photo_sign' ||
+            activeOption === 'gov_docs') && (
+            <QuickEntryPanel
+              accounts={accounts}
+              transactions={transactions}
+              scanners={scanners}
+              walkInCustomers={walkInCustomers}
+              staff={staff}
+              focusedOption={activeOption}
+              draftCacheRef={quickEntryDraftRef}
+              activePresetRequest={kioskPresetReq}
+              prefilledKyc={prefilledKyc}
+              onOpenVoiceAi={() => {
+                setVoiceModalMode('live');
+                setVoiceModalOpen(true);
+              }}
+              onOpenScannersModal={() => setScannersModalOpen(true)}
+              onOpenKycVault={() => selectLeftOption('customer_kyc')}
+              onNavigateOption={selectLeftOption}
+              onSaveKycDraft={handleSaveKycDraft}
+              onTriggerScannerConfirm={enqueueConfirmPopup}
+              onRequestPostSectionUpdate={setPostSectionRequest}
+              onAttachKycToExistingTx={handleAttachKycToExistingTx}
+              onPostEntry={handlePostEntry}
+            />
+          )}
 
-        {activeTab === 'khatabook' && (
-          <StandaloneKhatabookSection
-            entries={standaloneKhatabookEntries}
-            accountModes={khatabookAccountModes}
-            onChangeAccountMode={handleChangeKhatabookAccountMode}
-            activeStaff={staff}
-            onAddEntry={handleAddStandaloneKhatabookEntry}
-            onDeleteEntry={handleDeleteStandaloneKhatabookEntry}
-            onDeleteEntriesBatch={handleDeleteStandaloneKhatabookEntriesBatch}
-            onMergePartiesToSingleTarget={handleMergeKhatabookVaultPartiesToSingleTarget}
-            onRequestMainPush={setPushModalRequest}
-            onRequestBatchPush={setBatchBucketPushRequest}
-            onOpenKhatabookImporter={() =>
-              navigateToTab('scanner', { scannerMode: 'khatabook' })
-            }
-          />
-        )}
+          {activeOption === 'assets_24x7' && (
+            <AccountsDirectory
+              accounts={hydratedAccounts}
+              transactions={transactions}
+              walkInCustomers={walkInCustomers}
+              accountMobiles={accountMobiles}
+              loadingAccounts={loading || bgSyncing}
+              staff={staff}
+              lockedBucket="bucket1"
+              initialSubTab="buckets"
+              categoryFilterReq={accountsCategoryReq}
+              bucketFilterReq={accountsBucketReq}
+              kycFocusTrigger={kycFocusTrigger}
+              prefillNewAccount={prefillNewAccount}
+              onForceReload={() => fetchAllData(true, false)}
+              onQuickAdjust={handleQuickAdjust}
+              onBulkUpdateAccounts={handleBulkUpdateAccounts}
+              onRequestTxAction={requestTxAction}
+              onSwitchBucket={handleSwitchBucket}
+              onCreateAccount={handleCreateAccount}
+              onEditAccount={handleEditAccount}
+              onUpdateAccountMobile={handleUpdateAccountMobile}
+              onDeleteAccount={handleDeleteAccount}
+              onOpenPassbook={setPassbookAccount}
+              onOpenSwipeConvert={setSwipeConvertRequest}
+              onRequestMainPush={setPushModalRequest}
+              onSaveKycCustomer={handleSaveKycCustomer}
+              onDeleteKycCustomer={handleDeleteKycCustomer}
+              onUseKycInCurrentEntry={handleUseKycInEntry}
+              onOpenBalanceHistory={(acc) => openBalanceHistoryModal(acc || null)}
+            />
+          )}
 
-        {activeTab === 'customer_register' && (
-          <CustomerRegisterSection
-            entries={customerRegisterEntries}
-            walkInCustomers={walkInCustomers}
-            staff={staff}
-            onSaveEntry={handleSaveCustomerRegisterEntry}
-            onDeleteEntry={handleDeleteCustomerRegisterEntry}
-            onOpenQuickEntry={() => navigateToTab('overview')}
-          />
-        )}
+          {activeOption === 'udhari_market' && (
+            <AccountsDirectory
+              accounts={hydratedAccounts}
+              transactions={transactions}
+              walkInCustomers={walkInCustomers}
+              accountMobiles={accountMobiles}
+              loadingAccounts={loading || bgSyncing}
+              staff={staff}
+              lockedBucket="bucket2"
+              initialSubTab="buckets"
+              categoryFilterReq={accountsCategoryReq}
+              bucketFilterReq={accountsBucketReq}
+              kycFocusTrigger={kycFocusTrigger}
+              prefillNewAccount={prefillNewAccount}
+              onForceReload={() => fetchAllData(true, false)}
+              onQuickAdjust={handleQuickAdjust}
+              onBulkUpdateAccounts={handleBulkUpdateAccounts}
+              onRequestTxAction={requestTxAction}
+              onSwitchBucket={handleSwitchBucket}
+              onCreateAccount={handleCreateAccount}
+              onEditAccount={handleEditAccount}
+              onUpdateAccountMobile={handleUpdateAccountMobile}
+              onDeleteAccount={handleDeleteAccount}
+              onOpenPassbook={setPassbookAccount}
+              onOpenSwipeConvert={setSwipeConvertRequest}
+              onRequestMainPush={setPushModalRequest}
+              onSaveKycCustomer={handleSaveKycCustomer}
+              onDeleteKycCustomer={handleDeleteKycCustomer}
+              onUseKycInCurrentEntry={handleUseKycInEntry}
+              onOpenBalanceHistory={(acc) => openBalanceHistoryModal(acc || null)}
+            />
+          )}
 
-        {activeTab === 'alerts' && (
-          <AlertsPanel
-            alerts={alerts}
-            accounts={accounts}
-            scanners={scanners}
-            staff={staff}
-            autoPostEnabled={autoPostEnabled}
-            onToggleAutoPost={toggleAutoPost}
-            trustedApps={trustedApps}
-            onToggleTrustedApp={toggleTrustedApp}
-            soundAlertEnabled={soundAlertEnabled}
-            onToggleSoundAlert={toggleSoundAlert}
-            voiceAlertEnabled={voiceAlertEnabled}
-            onToggleVoiceAlert={toggleVoiceAlert}
-            browserNotifEnabled={browserNotifEnabled}
-            onToggleBrowserNotif={toggleBrowserNotif}
-            onOpenScannersModal={() => setScannersModalOpen(true)}
-            onReviewConfirmAlert={enqueueConfirmPopup}
-            onApproveAlert={handleApproveAlert}
-            onDismissAlert={handleDismissAlert}
-            onSettleUdhaar={handleSettleUdhaar}
-          />
-        )}
+          {activeOption === 'loans_dena' && (
+            <AccountsDirectory
+              accounts={hydratedAccounts}
+              transactions={transactions}
+              walkInCustomers={walkInCustomers}
+              accountMobiles={accountMobiles}
+              loadingAccounts={loading || bgSyncing}
+              staff={staff}
+              lockedBucket="bucket3"
+              initialSubTab="buckets"
+              categoryFilterReq={accountsCategoryReq}
+              bucketFilterReq={accountsBucketReq}
+              kycFocusTrigger={kycFocusTrigger}
+              prefillNewAccount={prefillNewAccount}
+              onForceReload={() => fetchAllData(true, false)}
+              onQuickAdjust={handleQuickAdjust}
+              onBulkUpdateAccounts={handleBulkUpdateAccounts}
+              onRequestTxAction={requestTxAction}
+              onSwitchBucket={handleSwitchBucket}
+              onCreateAccount={handleCreateAccount}
+              onEditAccount={handleEditAccount}
+              onUpdateAccountMobile={handleUpdateAccountMobile}
+              onDeleteAccount={handleDeleteAccount}
+              onOpenPassbook={setPassbookAccount}
+              onOpenSwipeConvert={setSwipeConvertRequest}
+              onRequestMainPush={setPushModalRequest}
+              onSaveKycCustomer={handleSaveKycCustomer}
+              onDeleteKycCustomer={handleDeleteKycCustomer}
+              onUseKycInCurrentEntry={handleUseKycInEntry}
+              onOpenBalanceHistory={(acc) => openBalanceHistoryModal(acc || null)}
+            />
+          )}
 
-        {activeTab === 'ledger' && (
-          <LedgerFeed
-            transactions={periodTransactions}
-            accounts={accounts}
-            periodLabel={dateRange.label}
-            onRequestTxAction={requestTxAction}
-            onRequestBatchPush={setBatchBucketPushRequest}
-            onEditTx={setEditingTx}
-            onOpenPassbook={setPassbookAccount}
-            onOpenSwipeConvert={setSwipeConvertRequest}
-            onOpenScanner={() => navigateToTab('scanner', { scannerMode: 'universal' })}
-            onOpenExport={() => setReportsModalOpen(true)}
-            onQuickKioskChip={(preset) =>
-              navigateToTab('overview', { kioskPreset: preset })
-            }
-          />
-        )}
+          {activeOption === 'vyapar_comm' && (
+            <FocusedVyaparView
+              accounts={hydratedAccounts}
+              transactions={transactions}
+              onQuickAdjust={handleQuickAdjust}
+              onOpenPassbook={setPassbookAccount}
+              onOpenAccountsVyapar={() =>
+                selectLeftOption('assets_24x7', { accountsCategory: 'Vyapar Khata' })
+              }
+            />
+          )}
 
-        {activeTab === 'closing' && (
-          <NightClosing
-            accounts={accounts}
-            periodTransactions={periodTransactions}
-            allTransactions={transactions}
-            periodLabel={dateRange.label}
-            staff={staff}
-            initialSubTab={closingSubTab}
-            targetRegisterTotal={parsedTargetRegister}
-            onOpenExport={() => setReportsModalOpen(true)}
-            onOpenBalanceHistory={() => openBalanceHistoryModal(null)}
-            onLogZeroImpactVerify={handleLogZeroImpactVerify}
-            onAdjustCashGallaClosing={handleAdjustCashGallaClosing}
-          />
-        )}
+          {activeOption === 'cash_galla' && (
+            <FocusedCashGallaView
+              accounts={hydratedAccounts}
+              transactions={transactions}
+              staff={staff}
+              onQuickAdjust={handleQuickAdjust}
+              onOpenPassbook={setPassbookAccount}
+              onOpenClosing={() => selectLeftOption('closing', { closingSub: 'daily' })}
+              onRequestTxAction={(mode, txs) => requestTxAction(mode, txs)}
+            />
+          )}
 
-        {activeTab === 'scanner' && (
-          <div className="space-y-4">
-            <button
-              type="button"
-              onClick={() => navigateToTab('overview')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back to Overview
-            </button>
+          {activeOption === 'customer_kyc' && (
+            <AccountsDirectory
+              accounts={hydratedAccounts}
+              transactions={transactions}
+              walkInCustomers={walkInCustomers}
+              accountMobiles={accountMobiles}
+              loadingAccounts={loading || bgSyncing}
+              staff={staff}
+              lockedKycOnly
+              initialSubTab="kyc"
+              categoryFilterReq={accountsCategoryReq}
+              bucketFilterReq={accountsBucketReq}
+              kycFocusTrigger={kycFocusTrigger}
+              prefillNewAccount={prefillNewAccount}
+              onForceReload={() => fetchAllData(true, false)}
+              onQuickAdjust={handleQuickAdjust}
+              onBulkUpdateAccounts={handleBulkUpdateAccounts}
+              onRequestTxAction={requestTxAction}
+              onSwitchBucket={handleSwitchBucket}
+              onCreateAccount={handleCreateAccount}
+              onEditAccount={handleEditAccount}
+              onUpdateAccountMobile={handleUpdateAccountMobile}
+              onDeleteAccount={handleDeleteAccount}
+              onOpenPassbook={setPassbookAccount}
+              onOpenSwipeConvert={setSwipeConvertRequest}
+              onRequestMainPush={setPushModalRequest}
+              onSaveKycCustomer={handleSaveKycCustomer}
+              onDeleteKycCustomer={handleDeleteKycCustomer}
+              onUseKycInCurrentEntry={handleUseKycInEntry}
+              onOpenBalanceHistory={(acc) => openBalanceHistoryModal(acc || null)}
+            />
+          )}
+
+          {activeOption === 'customer_register' && (
+            <CustomerRegisterSection
+              entries={customerRegisterEntries}
+              walkInCustomers={walkInCustomers}
+              staff={staff}
+              onSaveEntry={handleSaveCustomerRegisterEntry}
+              onDeleteEntry={handleDeleteCustomerRegisterEntry}
+              onOpenQuickEntry={() => selectLeftOption('aeps_withdrawal')}
+            />
+          )}
+
+          {activeOption === 'rozamel_scan' && (
             <UniversalScanner
               accounts={accounts}
               transactions={transactions}
               khatabookEntries={standaloneKhatabookEntries}
               staff={staff}
               initialMode={scannerInitialMode}
+              scannerCacheRef={scannerCacheRef}
               hasApiKey={hasApiKey}
               onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
               onImportOption1SetBalance={handleImportOption1}
@@ -7667,57 +7966,208 @@ Period: ${dateRange.label} | Staff: ${staff}
               onMergeKhatabookVaultAccounts={handleMergeKhatabookVaultPartiesToSingleTarget}
               onOpenPrefilledNewAccount={(draft) => {
                 setPrefillNewAccount({ ...draft, nonce: Date.now() });
-                navigateToTab('accounts', { accountsSub: 'buckets' });
+                selectLeftOption('assets_24x7');
               }}
               onRequestPostSectionUpdate={setPostSectionRequest}
               onRequestBatchPush={setBatchBucketPushRequest}
             />
-          </div>
-        )}
+          )}
 
-        {activeTab === 'upi_hub' && (
-          <div className="space-y-4">
-            <button
-              type="button"
-              onClick={() => navigateToTab('overview')}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back to Overview
-            </button>
-            <UpiScannerHub
-              accounts={accounts}
-              scanners={scanners}
-              initialSubTab={upiHubSubTab}
-              onSaveScanners={handleSaveScanners}
-              onTriggerConfirm={enqueueConfirmPopup}
-              onOpenBulkPortals={() =>
-                navigateToTab('accounts', { accountsSub: 'buckets', accountsCategory: 'Portal' })
+          {activeOption === 'khatabook_pdf' && (
+            <StandaloneKhatabookSection
+              entries={standaloneKhatabookEntries}
+              accountModes={khatabookAccountModes}
+              onChangeAccountMode={handleChangeKhatabookAccountMode}
+              activeStaff={staff}
+              onAddEntry={handleAddStandaloneKhatabookEntry}
+              onDeleteEntry={handleDeleteStandaloneKhatabookEntry}
+              onDeleteEntriesBatch={handleDeleteStandaloneKhatabookEntriesBatch}
+              onMergePartiesToSingleTarget={handleMergeKhatabookVaultPartiesToSingleTarget}
+              onRequestMainPush={setPushModalRequest}
+              onRequestBatchPush={setBatchBucketPushRequest}
+              onOpenKhatabookImporter={() =>
+                selectLeftOption('rozamel_scan', { scannerMode: 'khatabook' })
               }
             />
-          </div>
-        )}
-      </main>
+          )}
 
-      {/* Clean 5-Tab Mobile Bottom Navigation Bar + More Sheet */}
+          {activeOption === 'undo_redo' && (
+            <FocusedUndoRedoView
+              undoStack={undoStack}
+              redoStack={redoStack}
+              latestBatchUndoAction={latestBatchUndoAction}
+              recentReversibleTxs={reversibleTxs.slice(0, 25)}
+              accounts={accounts}
+              onTriggerUndoRedo={(direction, action, scopeLabel) =>
+                setPendingUndoRedo({ direction, action, scopeLabel })
+              }
+              onRequestTxUndo={(tx) => requestTxAction('undo', [tx])}
+              onOpenBalanceHistory={() => selectLeftOption('balance_history')}
+            />
+          )}
+
+          {activeOption === 'balance_history' && (
+            <BalanceHistoryModal
+              open
+              inline
+              checkpoints={balanceHistory}
+              accounts={accounts}
+              recoverableAccounts={recoverableAccounts}
+              canUndoLast={Boolean(latestUndoAny || overallLatestReversibleTx)}
+              focusAccount={null}
+              restoring={restoringCheckpoint}
+              onSaveSnapshotNow={(customLabel) => {
+                recordBalanceCheckpoint(
+                  customLabel || 'Manual Balance Checkpoint',
+                  'manual',
+                  accountsRef.current,
+                  { force: true }
+                );
+                showToast('Saved current Date & Time balance snapshot cleanly.');
+              }}
+              onRestoreCheckpoint={handleRestoreBalanceCheckpoint}
+              onRecoverMissingAccounts={handleRecoverMissingAccounts}
+              onUndoLast={() => {
+                if (latestUndoAny) {
+                  setPendingUndoRedo({
+                    direction: 'undo',
+                    action: latestUndoAny,
+                    scopeLabel: latestUndoAny.isBatchImport ? 'Full Batch' : 'Last Action',
+                  });
+                } else if (overallLatestReversibleTx) {
+                  requestTxAction('undo', [overallLatestReversibleTx]);
+                }
+              }}
+              onClose={() => selectLeftOption('dashboard_overview')}
+            />
+          )}
+
+          {activeOption === 'live_sync' && (
+            <FocusedLiveSyncView
+              syncSource={syncSource}
+              realtimeStatus={realtimeStatus}
+              bgSyncing={bgSyncing}
+              loading={loading}
+              pushingToCloud={pushingToCloud}
+              downloadingZip={downloadingZip}
+              cloudAccountCount={cloudAccountCount}
+              accountsCount={accounts.length}
+              lastSyncedAt={lastSyncedAt}
+              dbError={dbError}
+              hasApiKey={hasApiKey}
+              onSyncCloud={handleSyncLatestFromCloud}
+              onPushCloud={handlePushCurrentStateToCloud}
+              onOpenReports={() => setReportsModalOpen(true)}
+              onSendWhatsApp={sendWhatsAppOverviewReport}
+              onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
+              onDownloadZip={async () => {
+                if (downloadingZip) return;
+                setDownloadingZip(true);
+                try {
+                  await downloadVerifiedZip();
+                  showToast('Full App Source ZIP downloaded cleanly!');
+                } catch (err) {
+                  setDbError(
+                    err instanceof Error ? `ZIP download failed: ${err.message}` : 'ZIP download failed.'
+                  );
+                } finally {
+                  setDownloadingZip(false);
+                }
+              }}
+              alertsProps={{
+                alerts,
+                accounts,
+                scanners,
+                staff,
+                autoPostEnabled,
+                onToggleAutoPost: toggleAutoPost,
+                trustedApps,
+                onToggleTrustedApp: toggleTrustedApp,
+                soundAlertEnabled,
+                onToggleSoundAlert: toggleSoundAlert,
+                voiceAlertEnabled,
+                onToggleVoiceAlert: toggleVoiceAlert,
+                browserNotifEnabled,
+                onToggleBrowserNotif: toggleBrowserNotif,
+                onOpenScannersModal: () => setScannersModalOpen(true),
+                onReviewConfirmAlert: enqueueConfirmPopup,
+                onApproveAlert: handleApproveAlert,
+                onDismissAlert: handleDismissAlert,
+                onSettleUdhaar: handleSettleUdhaar,
+              }}
+            />
+          )}
+
+          {activeOption === 'ledger' && (
+            <LedgerFeed
+              transactions={periodTransactions}
+              accounts={accounts}
+              periodLabel={dateRange.label}
+              onRequestTxAction={requestTxAction}
+              onRequestBatchPush={setBatchBucketPushRequest}
+              onEditTx={setEditingTx}
+              onOpenPassbook={setPassbookAccount}
+              onOpenSwipeConvert={setSwipeConvertRequest}
+              onOpenScanner={() =>
+                selectLeftOption('rozamel_scan', { scannerMode: 'universal' })
+              }
+              onOpenExport={() => setReportsModalOpen(true)}
+              onQuickKioskChip={(preset) =>
+                navigateToTab('overview', { kioskPreset: preset })
+              }
+            />
+          )}
+
+          {activeOption === 'closing' && (
+            <NightClosing
+              accounts={accounts}
+              periodTransactions={periodTransactions}
+              allTransactions={transactions}
+              periodLabel={dateRange.label}
+              staff={staff}
+              initialSubTab={closingSubTab}
+              targetRegisterTotal={parsedTargetRegister}
+              onOpenExport={() => setReportsModalOpen(true)}
+              onOpenBalanceHistory={() => selectLeftOption('balance_history')}
+              onLogZeroImpactVerify={handleLogZeroImpactVerify}
+              onAdjustCashGallaClosing={handleAdjustCashGallaClosing}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Clean 5-Tab Mobile Bottom Navigation Bar + Left Menu / More Drawer */}
       <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden h-16 pb-[env(safe-area-inset-bottom)] no-print">
         {(
           [
-            { id: 'overview' as const, label: 'Overview', icon: <LayoutDashboard className="h-5 w-5" /> },
-            { id: 'accounts' as const, label: 'Accounts', icon: <Wallet className="h-5 w-5" /> },
-            { id: 'customer_register' as const, label: 'Register', icon: <Users className="h-5 w-5" /> },
-            { id: 'khatabook' as const, label: 'Khatabook', icon: <BookOpenCheck className="h-5 w-5" /> },
+            {
+              id: 'dashboard_overview' as const,
+              label: 'Overview',
+              icon: <LayoutDashboard className="h-5 w-5" />,
+            },
+            {
+              id: 'assets_24x7' as const,
+              label: 'Accounts',
+              icon: <Wallet className="h-5 w-5" />,
+            },
+            {
+              id: 'customer_register' as const,
+              label: 'Register',
+              icon: <Users className="h-5 w-5" />,
+            },
+            {
+              id: 'khatabook_pdf' as const,
+              label: 'Khatabook',
+              icon: <BookOpenCheck className="h-5 w-5" />,
+            },
           ] as const
         ).map((item) => {
-          const active = !mobileMoreOpen && activeTab === item.id;
+          const active = !leftMenuMobileOpen && activeOption === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => {
-                setMobileMoreOpen(false);
-                navigateToTab(item.id);
-              }}
+              onClick={() => selectLeftOption(item.id)}
               className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold px-1 transition-colors ${
                 active ? 'text-blue-700' : 'text-slate-500'
               }`}
@@ -7729,21 +8179,20 @@ Period: ${dateRange.label} | Staff: ${staff}
         })}
         <button
           type="button"
-          onClick={() => setMobileMoreOpen(true)}
+          onClick={() => setLeftMenuMobileOpen(true)}
           className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold px-1 transition-colors ${
-            mobileMoreOpen ||
-            activeTab === 'alerts' ||
-            activeTab === 'ledger' ||
-            activeTab === 'closing' ||
-            activeTab === 'scanner' ||
-            activeTab === 'upi_hub'
+            leftMenuMobileOpen ||
+            (activeOption !== 'dashboard_overview' &&
+              activeOption !== 'assets_24x7' &&
+              activeOption !== 'customer_register' &&
+              activeOption !== 'khatabook_pdf')
               ? 'text-blue-700'
               : 'text-slate-500'
           }`}
         >
-          <LayoutGrid className="h-5 w-5" />
+          <Menu className="h-5 w-5" />
           <span className="truncate max-w-[64px]">
-            {pendingAlertsCount > 0 ? `More (${pendingAlertsCount})` : 'More'}
+            {pendingAlertsCount > 0 ? `Menu (${pendingAlertsCount})` : 'Menu'}
           </span>
         </button>
       </nav>
