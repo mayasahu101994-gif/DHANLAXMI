@@ -1215,13 +1215,13 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
   return (
     <div className="space-y-5">
       {/* 4 Summary Cards at top */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-2xl border border-blue-200 bg-blue-50/25 p-4">
-          <p className="text-xs font-semibold text-blue-800">🔵 24×7 Apne Assets</p>
-          <div className="mt-1.5 font-mono text-xl font-bold text-blue-700 tabular-nums">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+        <div className="rounded-2xl border border-blue-200 bg-blue-50/25 p-3 sm:p-4">
+          <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">🔵 24×7 Apne Assets</p>
+          <div className="mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold text-blue-700 tabular-nums truncate">
             +{formatINR(totals.bucket1Assets)} <span className="text-xs">Dr.</span>
           </div>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1 text-[11px] sm:text-xs text-slate-500">
             {totals.b1Count} accounts
             {totals.bucket1CrCount > 0 && (
               <span className="text-rose-700 font-semibold">
@@ -1231,9 +1231,9 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
           </p>
         </div>
 
-        <div className="rounded-2xl border border-rose-300 bg-rose-50/35 p-4">
-          <p className="text-xs font-semibold text-rose-800">🔴 Udhari (Market)</p>
-          <div className="mt-1.5 font-mono text-xl font-bold text-rose-700 tabular-nums">
+        <div className="rounded-2xl border border-rose-300 bg-rose-50/35 p-3 sm:p-4">
+          <p className="text-[11px] sm:text-xs font-semibold text-rose-800 truncate">🔴 Udhari (Market)</p>
+          <div className="mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold text-rose-700 tabular-nums truncate">
             {formatINR(Math.abs(totals.bucket2Udhari))}{' '}
             <span className="text-xs">
               {Math.abs(totals.bucket2Udhari) < 0.01
@@ -1243,27 +1243,27 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 : 'Cr. (Jama)'}
             </span>
           </div>
-          <p className="mt-1 text-xs text-rose-700/80">{totals.b2Count} accounts</p>
+          <p className="mt-1 text-[11px] sm:text-xs text-rose-700/80">{totals.b2Count} accounts</p>
         </div>
 
-        <div className="rounded-2xl border border-emerald-300 bg-emerald-50/35 p-4">
-          <p className="text-xs font-semibold text-emerald-800">🟢 Finance &amp; Loans (Dena)</p>
-          <div className="mt-1.5 font-mono text-xl font-bold text-emerald-700 tabular-nums">
+        <div className="rounded-2xl border border-emerald-300 bg-emerald-50/35 p-3 sm:p-4">
+          <p className="text-[11px] sm:text-xs font-semibold text-emerald-800 truncate">🟢 Finance &amp; Loans (Dena)</p>
+          <div className="mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold text-emerald-700 tabular-nums truncate">
             {formatINR(totals.bucket3Liabilities)} <span className="text-xs">Cr.</span>
           </div>
-          <p className="mt-1 text-xs text-emerald-700/80">{totals.b3Count} accounts</p>
+          <p className="mt-1 text-[11px] sm:text-xs text-emerald-700/80">{totals.b3Count} accounts</p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-4">
-          <p className="text-xs font-semibold text-blue-800">⚖️ Net Shuddh Hisab</p>
+        <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
+          <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">⚖️ Net Shuddh Hisab</p>
           <div
-            className={`mt-1.5 font-mono text-xl font-bold tabular-nums ${
+            className={`mt-1 sm:mt-1.5 font-mono text-lg sm:text-xl font-bold tabular-nums truncate ${
               totals.netShuddhHisab >= 0 ? 'text-blue-700' : 'text-rose-700'
             }`}
           >
             {formatINR(totals.netShuddhHisab)}
           </div>
-          <p className="mt-1 text-xs text-slate-500">Assets + Udhari − Dena</p>
+          <p className="mt-1 text-[11px] sm:text-xs text-slate-500">Assets + Udhari − Dena</p>
         </div>
       </div>
 
@@ -1350,13 +1350,13 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
       )}
 
       {/* Sub-navigation, Bucket Filter Pills, Category Chips & Search */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-2.5 sm:gap-3">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1 rounded-xl bg-slate-100 p-1 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setSubTab('buckets')}
-              className={`min-h-[38px] rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[38px] rounded-lg px-2.5 sm:px-4 py-1.5 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap truncate ${
                 subTab === 'buckets' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
@@ -1365,27 +1365,27 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
             <button
               type="button"
               onClick={() => setSubTab('kyc')}
-              className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 sm:px-4 py-1.5 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap truncate ${
                 subTab === 'kyc' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
-              <Users className="h-3.5 w-3.5" />
-              Customer Len-Den &amp; KYC ({walkInCustomers.length})
+              <Users className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Customer Len-Den &amp; KYC ({walkInCustomers.length})</span>
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full lg:w-auto">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 searchInputRef.current?.focus();
               }}
-              className="flex flex-wrap items-center gap-2"
+              className="flex flex-wrap items-center gap-2 w-full sm:w-auto"
             >
-              <span className="text-xs font-extrabold text-slate-800 whitespace-nowrap">
+              <span className="hidden sm:inline text-xs font-extrabold text-slate-800 whitespace-nowrap">
                 Search Accounts
               </span>
-              <div className="relative">
+              <div className="relative flex-1 sm:flex-initial min-w-0">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   ref={searchInputRef}
@@ -1394,7 +1394,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Name, mobile (+91), or type..."
                   aria-label="Search Accounts by Name, Mobile Number, or Account Type"
-                  className="h-10 w-60 sm:w-64 rounded-xl border border-slate-300 pl-9 pr-8 text-sm focus:border-blue-600 focus:outline-none"
+                  className="h-10 w-full sm:w-64 rounded-xl border border-slate-300 pl-9 pr-8 text-sm focus:border-blue-600 focus:outline-none"
                 />
                 {search && (
                   <button
@@ -1413,7 +1413,7 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
               </div>
               <button
                 type="submit"
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
               >
                 <Search className="h-3.5 w-3.5" />
                 Search
@@ -1516,8 +1516,8 @@ export const AccountsDirectory: React.FC<AccountsDirectoryProps> = ({
                 )}
               </div>
             </div>
-            {/* Bucket Filter Pills */}
-            <div className="flex flex-wrap items-center gap-1.5">
+            {/* Bucket Filter Pills (Horizontal scroll on mobile, wrap on desktop) */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap">
               {(
                 [
                   { id: 'all' as const, label: `All Accounts (${safeAccounts.length} total)` },

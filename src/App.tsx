@@ -34,6 +34,7 @@ import {
   Cloud,
   CloudUpload,
   CloudOff,
+  LayoutGrid,
 } from 'lucide-react';
 import type {
   AccountImportBatch,
@@ -244,6 +245,11 @@ import {
   upsertCustomerRegisterEntryToSupabase,
 } from './lib/customerRegisterVault';
 import { CustomerRegisterSection } from './components/CustomerRegisterSection';
+import {
+  MobileMoreDrawer,
+  MobileServiceHub,
+  type MobileHubProps,
+} from './components/MobileServiceHub';
 
 type WorkspaceTab =
   | 'overview'
@@ -363,6 +369,7 @@ export default function App() {
   const [scanners, setScanners] = useState<ShopQrScanner[]>(() => loadStoredScanners([]));
   const [scannersModalOpen, setScannersModalOpen] = useState(false);
   const [upiPaymentModalOpen, setUpiPaymentModalOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [pendingConfirmQueue, setPendingConfirmQueue] = useState<PendingScannerConfirm[]>([]);
   const [todaySelectedIds, setTodaySelectedIds] = useState<Record<number, boolean>>({});
   const [showAllToday, setShowAllToday] = useState(false);
@@ -6106,15 +6113,102 @@ Period: ${dateRange.label} | Staff: ${staff}
     }
   };
 
+  const mobileHubProps: MobileHubProps = {
+    activeTab,
+    staff,
+    onChangeStaff: setStaff,
+    accountsCount: accounts.length,
+    khatabookCount: standaloneKhatabookEntries.length,
+    customerRegisterCount: customerRegisterEntries.length,
+    walkInKycCount: walkInCustomers.length,
+    pendingAlertsCount,
+    scannersCount: scanners.length,
+    recoverableCount: recoverableAccounts.length,
+    undoCount: undoStack.length,
+    redoCount: redoStack.length,
+    hasBatchUndo: Boolean(latestBatchUndoAction),
+    hasApiKey,
+    syncSource,
+    bgSyncing,
+    loading,
+    pushingToCloud,
+    downloadingZip,
+    cloudAccountCount,
+    lastSyncedAt,
+    dbError,
+    onOpenKioskPreset: (preset) => navigateToTab('overview', { kioskPreset: preset }),
+    onOpenUpiHub: (sub) => navigateToTab('upi_hub', { upiSub: sub }),
+    onOpenAccounts: (opts) =>
+      navigateToTab('accounts', {
+        accountsSub: opts?.sub || 'buckets',
+        accountsBucket: opts?.bucket,
+      }),
+    onOpenLedger: () => navigateToTab('ledger'),
+    onOpenKhatabook: () => navigateToTab('khatabook'),
+    onOpenClosing: (sub) => navigateToTab('closing', { closingSub: sub || 'daily' }),
+    onOpenCustomerRegister: () => navigateToTab('customer_register'),
+    onOpenAlerts: () => navigateToTab('alerts'),
+    onOpenScanner: (mode) => navigateToTab('scanner', { scannerMode: mode }),
+    onOpenBalanceHistory: () => openBalanceHistoryModal(null),
+    onOpenUndo: () => {
+      if (!latestUndoAny) return;
+      setPendingUndoRedo({
+        direction: 'undo',
+        action: latestUndoAny,
+        scopeLabel: 'Last Action',
+      });
+    },
+    onOpenRedo: () => {
+      if (!latestRedoAny) return;
+      setPendingUndoRedo({
+        direction: 'redo',
+        action: latestRedoAny,
+        scopeLabel: 'Redo Last Undone',
+      });
+    },
+    onOpenBatchUndo: () => {
+      if (!latestBatchUndoAction) return;
+      setPendingUndoRedo({
+        direction: 'undo',
+        action: latestBatchUndoAction,
+        scopeLabel: 'Full Import Batch',
+      });
+    },
+    onSyncCloud: handleSyncLatestFromCloud,
+    onPushCloud: handlePushCurrentStateToCloud,
+    onOpenReports: () => setReportsModalOpen(true),
+    onSendWhatsApp: sendWhatsAppOverviewReport,
+    onOpenAssistant: () => setAssistantOpen(true),
+    onOpenVoice: (mode) => {
+      setVoiceModalMode(mode);
+      setVoiceModalOpen(true);
+    },
+    onOpenApiKeyModal: () => setApiKeyModalOpen(true),
+    onDownloadZip: async () => {
+      if (downloadingZip) return;
+      setDownloadingZip(true);
+      try {
+        await downloadVerifiedZip();
+        showToast('Full App Source ZIP downloaded cleanly!');
+      } catch (err) {
+        setDbError(
+          err instanceof Error ? `ZIP download failed: ${err.message}` : 'ZIP download failed.'
+        );
+      } finally {
+        setDownloadingZip(false);
+      }
+    },
+  };
+
   return (
-    <div className="min-h-screen overflow-x-hidden bg-slate-50 pb-20 md:pb-8">
-      {/* 1. Top Header: Brand, 5 Nav Items, PWA Install & Primary "Voice AI" Button */}
+    <div className="min-h-screen overflow-x-hidden bg-slate-50 pb-24 md:pb-8">
+      {/* 1. Top Header: Brand, 5+ Nav Items on Desktop, PWA Install & Primary "Voice AI" Button */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm no-print">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 sm:gap-4 lg:gap-8 px-3 sm:px-6 py-3">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 sm:gap-4 lg:gap-8 px-3 sm:px-6 py-2.5 sm:py-3">
           <button
             type="button"
             onClick={() => navigateToTab('overview')}
-            className="font-display text-base sm:text-lg font-extrabold tracking-tight text-slate-900 truncate min-w-0 text-left"
+            className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-slate-900 truncate min-w-0 text-left"
           >
             Dhanlaxmi Smart Hisab AI
           </button>
@@ -6136,7 +6230,7 @@ Period: ${dateRange.label} | Staff: ${staff}
             ))}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton />
             <button
               type="button"
@@ -6152,8 +6246,8 @@ Period: ${dateRange.label} | Staff: ${staff}
         </div>
       </header>
 
-      {/* 2. Workspace Toolbar: Active Staff + Exact Action Controls */}
-      <div className="border-b border-slate-200 bg-white no-print">
+      {/* 2. Desktop Workspace Toolbar (Mobile uses clean grouped MobileServiceHub inside <main>) */}
+      <div className="hidden md:block border-b border-slate-200 bg-white no-print">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-4 sm:px-6 py-2.5">
           {/* Active Staff Switcher */}
           <div className="flex items-center gap-2">
@@ -6413,9 +6507,12 @@ Period: ${dateRange.label} | Staff: ${staff}
       </div>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-5 space-y-5">
+      <main className="mx-auto max-w-7xl px-3 sm:px-6 py-3.5 sm:py-5 space-y-4 sm:space-y-5">
+        {/* Clean Mobile Grouped Service Hub & Staff Bar */}
+        <MobileServiceHub {...mobileHubProps} />
+
         {toastMsg && (
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 sm:px-4 py-2.5 text-xs font-semibold text-emerald-900">
             <span className="flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
               {toastMsg}
@@ -6430,22 +6527,22 @@ Period: ${dateRange.label} | Staff: ${staff}
           </div>
         )}
         {dbError && (
-          <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 sm:px-4 py-3 text-xs sm:text-sm text-rose-800">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>Supabase sync error: {dbError}</span>
           </div>
         )}
 
         {/* 3. Date-Period Filter Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-bold tracking-wide text-slate-500 mr-1">PERIOD:</span>
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3 rounded-2xl border border-slate-200 bg-white px-3 sm:px-4 py-2.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 sm:flex-wrap">
+            <span className="text-[11px] font-bold tracking-wide text-slate-500 mr-1 shrink-0">PERIOD:</span>
             {periodOptions.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => setPeriod(p.id)}
-                className={`min-h-[36px] rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] rounded-xl px-3 sm:px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   period === p.id
                     ? 'bg-blue-700 text-white'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -6612,17 +6709,17 @@ Period: ${dateRange.label} | Staff: ${staff}
         )}
 
         {/* 3b. Top 5 Live KPI Cards (Blue Assets · Red Udhari · Green Finance/Loans · Net · Profit) */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-          <div className="rounded-2xl border border-blue-200 bg-blue-50/20 p-4 flex flex-col justify-between">
+        <section className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3.5">
+          <div className="rounded-2xl border border-blue-200 bg-blue-50/20 p-3 sm:p-4 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-blue-800">🔵 24×7 Apne Assets</p>
-                <span className="font-mono text-[11px] font-bold text-blue-700">Dr.</span>
+              <div className="flex items-center justify-between gap-1.5">
+                <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">🔵 24×7 Apne Assets</p>
+                <span className="font-mono text-[11px] font-bold text-blue-700 shrink-0">Dr.</span>
               </div>
-              <div className="mt-2 font-mono text-2xl font-bold text-blue-700 tabular-nums">
+              <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold text-blue-700 tabular-nums truncate">
                 {loading ? '...' : `+${formatINR(totals.bucket1Assets)}`}
               </div>
-              <p className="mt-1 text-xs text-slate-600">
+              <p className="mt-1 text-[11px] sm:text-xs text-slate-600 leading-snug">
                 {totals.b1Count} a/c · Cash {formatINR(totals.cashTotal)} · Banks {formatINR(totals.bankTotal)} · Portals {formatINR(totals.portalTotal)}
                 {totals.vyaparCount > 0 ? ` · Vyapar ${formatINR(Math.max(0, totals.vyaparKhataTotal))}` : ''}
               </p>
@@ -6724,19 +6821,19 @@ Period: ${dateRange.label} | Staff: ${staff}
                 navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket2' });
               }
             }}
-            className="rounded-2xl border border-rose-300 bg-rose-50/40 p-4 text-left transition-colors hover:border-rose-400 hover:bg-rose-50/75 cursor-pointer flex flex-col justify-between"
+            className="rounded-2xl border border-rose-300 bg-rose-50/40 p-3 sm:p-4 text-left transition-colors hover:border-rose-400 hover:bg-rose-50/75 cursor-pointer flex flex-col justify-between"
           >
             <div>
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-rose-800">🔴 Udhari (Market)</p>
-                <span className="font-mono text-[11px] font-bold text-rose-700">
+              <div className="flex items-center justify-between gap-1.5">
+                <p className="text-[11px] sm:text-xs font-semibold text-rose-800 truncate">🔴 Udhari (Market)</p>
+                <span className="font-mono text-[11px] font-bold text-rose-700 shrink-0">
                   {totals.bucket2Udhari >= 0 ? 'Dr.' : 'Cr.'}
                 </span>
               </div>
-              <div className="mt-2 font-mono text-2xl font-bold text-rose-700 tabular-nums">
+              <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold text-rose-700 tabular-nums truncate">
                 {loading ? '...' : formatINR(totals.bucket2Udhari)}
               </div>
-              <p className="mt-1 text-xs text-rose-800/80">
+              <p className="mt-1 text-[11px] sm:text-xs text-rose-800/80">
                 {totals.b2Count} a/c · Customer Len-Den (Red)
               </p>
             </div>
@@ -6807,17 +6904,17 @@ Period: ${dateRange.label} | Staff: ${staff}
                 navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket3' });
               }
             }}
-            className="rounded-2xl border border-emerald-300 bg-emerald-50/40 p-4 text-left transition-colors hover:border-emerald-400 hover:bg-emerald-50/75 cursor-pointer flex flex-col justify-between"
+            className="rounded-2xl border border-emerald-300 bg-emerald-50/40 p-3 sm:p-4 text-left transition-colors hover:border-emerald-400 hover:bg-emerald-50/75 cursor-pointer flex flex-col justify-between"
           >
             <div>
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-emerald-800">🟢 Finance &amp; Loans (Dena)</p>
-                <span className="font-mono text-[11px] font-bold text-emerald-700">Cr.</span>
+              <div className="flex items-center justify-between gap-1.5">
+                <p className="text-[11px] sm:text-xs font-semibold text-emerald-800 truncate">🟢 Finance &amp; Loans (Dena)</p>
+                <span className="font-mono text-[11px] font-bold text-emerald-700 shrink-0">Cr.</span>
               </div>
-              <div className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+              <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold text-emerald-700 tabular-nums truncate">
                 {loading ? '...' : formatINR(totals.bucket3Liabilities)}
               </div>
-              <p className="mt-1 text-xs text-emerald-800/80">
+              <p className="mt-1 text-[11px] sm:text-xs text-emerald-800/80 leading-snug">
                 {totals.b3Count} a/c · Cards {formatINR(totals.cardsTotal)} · Loans {formatINR(totals.loansTotal)}
               </p>
             </div>
@@ -6876,17 +6973,17 @@ Period: ${dateRange.label} | Staff: ${staff}
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 flex flex-col justify-between">
+          <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 flex flex-col justify-between">
             <div>
-              <p className="text-xs font-semibold text-blue-800">⚖️ Net Shuddh Hisab</p>
+              <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">⚖️ Net Shuddh Hisab</p>
               <div
-                className={`mt-2 font-mono text-2xl font-bold tabular-nums ${
+                className={`mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums truncate ${
                   totals.netShuddhHisab >= 0 ? 'text-blue-700' : 'text-rose-700'
                 }`}
               >
                 {loading ? '...' : formatINR(totals.netShuddhHisab)}
               </div>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-[11px] sm:text-xs text-slate-500 leading-snug">
                 Assets + Udhari ({formatINR(totals.bucket2Udhari)}) − Dena
               </p>
             </div>
@@ -6946,14 +7043,16 @@ Period: ${dateRange.label} | Staff: ${staff}
             )}
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-4">
-            <p className="text-xs font-semibold text-emerald-800">
-              📈 {dateRange.label} Commission / Profit
-            </p>
-            <div className="mt-2 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
-              {loading ? '...' : formatINR(periodItrSummary.netShopProfit)}
+          <div className="col-span-2 lg:col-span-1 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 flex sm:block items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] sm:text-xs font-semibold text-emerald-800">
+                📈 {dateRange.label} Commission / Profit
+              </p>
+              <div className="mt-1 sm:mt-2 font-mono text-xl sm:text-2xl font-bold text-emerald-700 tabular-nums">
+                {loading ? '...' : formatINR(periodItrSummary.netShopProfit)}
+              </div>
             </div>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="sm:mt-1 text-[11px] sm:text-xs text-slate-500 text-right sm:text-left">
               Comm +{formatINR(periodItrSummary.totalCommissionEarned)} ·{' '}
               {periodTransactions.filter((t) => !isZeroImpactVerification(t)).length} tx
             </p>
@@ -7213,57 +7312,62 @@ Period: ${dateRange.label} | Staff: ${staff}
                     return (
                       <div
                         key={tx.id}
-                        className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3 hover:bg-slate-50/70 ${
+                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 px-3.5 sm:px-5 py-3 hover:bg-slate-50/70 ${
                           isChecked ? 'bg-amber-50/60' : ''
                         }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={(e) =>
-                            setTodaySelectedIds((prev) => ({
-                              ...prev,
-                              [tx.id]: e.target.checked,
-                            }))
-                          }
-                          aria-label={`Select today entry ${tx.id}`}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm font-semibold text-slate-900 truncate">
-                            {tx.from_account_id === tx.to_account_id ? (
-                              <span className={txVisual.toClass}>{fromName}</span>
-                            ) : (
-                              <>
-                                <span className={txVisual.fromClass}>{fromName}</span> →{' '}
-                                <span className={txVisual.toClass}>{toName}</span>
-                              </>
-                            )}
-                          </div>
-                          <div className="text-xs text-slate-500 truncate">
-                            {tx.note || tx.source} · {tx.staff} ·{' '}
-                            {new Date(tx.created_at).toLocaleTimeString('en-IN', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
+                        <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) =>
+                              setTodaySelectedIds((prev) => ({
+                                ...prev,
+                                [tx.id]: e.target.checked,
+                              }))
+                            }
+                            aria-label={`Select today entry ${tx.id}`}
+                            className="mt-1 sm:mt-0 h-4 w-4 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                              {tx.from_account_id === tx.to_account_id ? (
+                                <span className={txVisual.toClass}>{fromName}</span>
+                              ) : (
+                                <>
+                                  <span className={txVisual.fromClass}>{fromName}</span> →{' '}
+                                  <span className={txVisual.toClass}>{toName}</span>
+                                </>
+                              )}
+                            </div>
+                            <div className="text-[11px] sm:text-xs text-slate-500 truncate mt-0.5">
+                              {tx.note || tx.source} · {tx.staff} ·{' '}
+                              {new Date(tx.created_at).toLocaleTimeString('en-IN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <div className="text-right font-mono">
+                        <div className="flex items-center justify-between sm:justify-end gap-3 pl-6 sm:pl-0 shrink-0">
+                          <div className="sm:text-right font-mono">
                             <div className={`text-sm font-bold tabular-nums ${txVisual.amountClass}`}>
                               {formatINR(tx.amount)}
                             </div>
-                            <div
-                              className={`mt-0.5 inline-block rounded border px-1.5 py-0.5 font-sans text-[10px] font-semibold ${txVisual.badgeClass}`}
-                            >
-                              {txVisual.badgeText}
-                            </div>
-                            {tx.fee > 0 && (
-                              <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
-                                +{formatINR(tx.fee)} Comm
+                            <div className="flex sm:flex-col items-center sm:items-end gap-1.5 sm:gap-0.5 mt-0.5">
+                              <div
+                                className={`inline-block rounded border px-1.5 py-0.5 font-sans text-[10px] font-semibold ${txVisual.badgeClass}`}
+                              >
+                                {txVisual.badgeText}
                               </div>
-                            )}
+                              {tx.fee > 0 && (
+                                <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                                  +{formatINR(tx.fee)} Comm
+                                </div>
+                              )}
+                            </div>
                           </div>
-                          <div className="inline-flex items-center gap-1">
+                          <div className="inline-flex items-center gap-1 shrink-0">
                             {accMap[tx.to_account_id || tx.from_account_id] && (
                               <button
                                 type="button"
@@ -7279,7 +7383,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                                     prefillNote: `Swipe from Entry #${tx.id} (${tx.note || tx.source})`,
                                   });
                                 }}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-indigo-100 hover:text-indigo-700"
+                                className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-200 sm:border-transparent text-slate-500 hover:bg-indigo-100 hover:text-indigo-700"
                                 title="Swipe / Convert Type or Move Amount"
                               >
                                 <ArrowLeftRight className="h-3.5 w-3.5" />
@@ -7288,7 +7392,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                             <button
                               type="button"
                               onClick={() => setEditingTx(tx)}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-blue-100 hover:text-blue-700"
+                              className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-200 sm:border-transparent text-slate-500 hover:bg-blue-100 hover:text-blue-700"
                               title="Edit Entry & Recalculate Balance"
                             >
                               <Pencil className="h-3.5 w-3.5" />
@@ -7296,7 +7400,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                             <button
                               type="button"
                               onClick={() => requestTxAction('undo', [tx])}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-amber-100 hover:text-amber-800"
+                              className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-200 sm:border-transparent text-slate-500 hover:bg-amber-100 hover:text-amber-800"
                               title="Undo & Revert Balance"
                             >
                               <Undo2 className="h-3.5 w-3.5" />
@@ -7304,7 +7408,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                             <button
                               type="button"
                               onClick={() => requestTxAction('delete', [tx])}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-100 hover:text-rose-700"
+                              className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-200 sm:border-transparent text-slate-500 hover:bg-rose-100 hover:text-rose-700"
                               title="Delete Entry"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -7318,15 +7422,79 @@ Period: ${dateRange.label} | Staff: ${staff}
               )}
             </section>
 
-            {/* 5b. Shop Modules & Dedicated Pages (2-Column Grid of all 8 Tiles with Badges) */}
+            {/* 5b. Shop Modules & Dedicated Pages — Grouped into Dedicated Sections on Mobile, 2-Column Grid on Desktop */}
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-bold text-slate-900">
                   Shop Modules &amp; Dedicated Pages
                 </h2>
-                <span className="text-xs text-slate-500">Click any module to open</span>
+                <span className="text-xs text-slate-500">Tap any module to open</span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+
+              {/* Mobile: Grouped Section Cards */}
+              <div className="md:hidden space-y-2.5">
+                {[
+                  {
+                    title: 'Kiosk & Payments',
+                    indices: [10],
+                  },
+                  {
+                    title: 'Accounting & Buckets',
+                    indices: [3, 1, 6, 9],
+                  },
+                  {
+                    title: 'Customer & Register',
+                    indices: [0, 2, 5],
+                  },
+                  {
+                    title: 'Import, Sync & Reports',
+                    indices: [4, 7, 8],
+                  },
+                ].map((group) => (
+                  <div
+                    key={group.title}
+                    className="rounded-2xl border border-slate-200 bg-white overflow-hidden"
+                  >
+                    <div className="border-b border-slate-100 bg-slate-50/70 px-3.5 py-2 text-xs font-bold text-slate-800">
+                      {group.title}
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {group.indices.map((tileIdx) => {
+                        const tile = shopModuleTiles[tileIdx];
+                        if (!tile) return null;
+                        return (
+                          <button
+                            key={tile.title}
+                            type="button"
+                            onClick={tile.onClick}
+                            className="flex w-full min-h-[56px] items-center gap-3 px-3.5 py-2.5 text-left active:bg-slate-50"
+                          >
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100">
+                              {tile.icon}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-900 truncate">
+                                  {tile.title}
+                                </span>
+                                <span className="font-mono text-[10px] font-semibold text-slate-500 shrink-0">
+                                  {tile.badge}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-slate-500 truncate">
+                                {tile.desc}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop: Original 2-Column Grid */}
+              <div className="hidden md:grid md:grid-cols-2 gap-3.5">
                 {shopModuleTiles.map((tile) => (
                   <button
                     key={tile.title}
@@ -7531,25 +7699,60 @@ Period: ${dateRange.label} | Staff: ${staff}
         )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-7 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden h-14 no-print">
-        {navItems.map((item) => {
-          const active = activeTab === item.id;
+      {/* Clean 5-Tab Mobile Bottom Navigation Bar + More Sheet */}
+      <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden h-16 pb-[env(safe-area-inset-bottom)] no-print">
+        {(
+          [
+            { id: 'overview' as const, label: 'Overview', icon: <LayoutDashboard className="h-5 w-5" /> },
+            { id: 'accounts' as const, label: 'Accounts', icon: <Wallet className="h-5 w-5" /> },
+            { id: 'customer_register' as const, label: 'Register', icon: <Users className="h-5 w-5" /> },
+            { id: 'khatabook' as const, label: 'Khatabook', icon: <BookOpenCheck className="h-5 w-5" /> },
+          ] as const
+        ).map((item) => {
+          const active = !mobileMoreOpen && activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => navigateToTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[9.5px] font-semibold px-0.5 ${
+              onClick={() => {
+                setMobileMoreOpen(false);
+                navigateToTab(item.id);
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold px-1 transition-colors ${
                 active ? 'text-blue-700' : 'text-slate-500'
               }`}
             >
               {item.icon}
-              <span className="truncate max-w-[52px]">{item.label}</span>
+              <span className="truncate max-w-[64px]">{item.label}</span>
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setMobileMoreOpen(true)}
+          className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold px-1 transition-colors ${
+            mobileMoreOpen ||
+            activeTab === 'alerts' ||
+            activeTab === 'ledger' ||
+            activeTab === 'closing' ||
+            activeTab === 'scanner' ||
+            activeTab === 'upi_hub'
+              ? 'text-blue-700'
+              : 'text-slate-500'
+          }`}
+        >
+          <LayoutGrid className="h-5 w-5" />
+          <span className="truncate max-w-[64px]">
+            {pendingAlertsCount > 0 ? `More (${pendingAlertsCount})` : 'More'}
+          </span>
+        </button>
       </nav>
+
+      <MobileMoreDrawer
+        open={mobileMoreOpen}
+        onClose={() => setMobileMoreOpen(false)}
+        {...mobileHubProps}
+      />
 
       {/* Modals & Drawers */}
       <ApiKeyModal

@@ -377,12 +377,12 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
             {onOpenQuickEntry && (
               <button
                 type="button"
                 onClick={onOpenQuickEntry}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
               >
                 ⚡ Quick Entry
               </button>
@@ -390,7 +390,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
             <button
               type="button"
               onClick={openAddModal}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
+              className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
             >
               <Plus className="h-3.5 w-3.5" />
               Add Customer Entry
@@ -399,7 +399,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               type="button"
               onClick={() => printCustomerRegister(filteredEntries, periodLabel)}
               disabled={filteredEntries.length === 0}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+              className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
             >
               <Printer className="h-3.5 w-3.5 text-slate-700" />
               Print Register
@@ -408,7 +408,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               type="button"
               onClick={() => downloadCustomerRegisterPdf(filteredEntries, periodLabel)}
               disabled={filteredEntries.length === 0}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-rose-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+              className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-rose-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-50"
             >
               <FileText className="h-3.5 w-3.5" />
               Export PDF
@@ -417,7 +417,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               type="button"
               onClick={() => downloadCustomerRegisterExcel(filteredEntries, periodLabel, 'xlsx')}
               disabled={filteredEntries.length === 0}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+              className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               Export Excel
@@ -426,7 +426,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               type="button"
               onClick={() => downloadCustomerRegisterExcel(filteredEntries, periodLabel, 'csv')}
               disabled={filteredEntries.length === 0}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+              className="inline-flex min-h-[40px] sm:min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
             >
               <Download className="h-3.5 w-3.5" />
               CSV
@@ -435,8 +435,8 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         </div>
 
         {/* Period Filter Controls: Daily, Weekly, Monthly, Yearly, Custom */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center justify-between gap-3 border-t border-slate-100 pt-3.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap">
             {(
               [
                 { id: 'daily', label: 'Daily' },
@@ -450,7 +450,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                 key={opt.id}
                 type="button"
                 onClick={() => setPeriod(opt.id)}
-                className={`min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
+                className={`min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                   period === opt.id
                     ? 'border-blue-700 bg-blue-700 text-white'
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -541,14 +541,14 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
           </div>
 
           {/* Service Type Filter + Search + Sort */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+            <div className="flex items-center gap-1 overflow-x-auto max-w-full rounded-xl bg-slate-100 p-1">
               {(['ALL', 'AEPS', 'UPI', 'DMT', 'CREDIT_CARD', 'DEBIT_CARD'] as const).map((svc) => (
                 <button
                   key={svc}
                   type="button"
                   onClick={() => setServiceFilter(svc)}
-                  className={`min-h-[30px] rounded-lg px-2.5 text-xs font-bold transition-colors ${
+                  className={`min-h-[32px] rounded-lg px-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                     serviceFilter === svc
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -559,7 +559,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               ))}
             </div>
 
-            <div className="relative min-w-[200px]">
+            <div className="relative flex-1 sm:flex-initial min-w-0 sm:min-w-[200px]">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
@@ -573,7 +573,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
             <button
               type="button"
               onClick={() => setSortOrder((s) => (s === 'desc' ? 'asc' : 'desc'))}
-              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
             >
               <ArrowUpDown className="h-3.5 w-3.5" />
               {sortOrder === 'desc' ? 'Newest First' : 'Oldest First'}
@@ -582,31 +582,33 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         </div>
 
         {/* Summary KPI Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
-            <div className="text-[11px] font-semibold text-slate-500">{periodLabel}</div>
-            <div className="font-mono text-lg font-extrabold text-slate-900 tabular-nums">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 pt-1">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 sm:px-3.5 py-2.5">
+            <div className="text-[11px] font-semibold text-slate-500 truncate">{periodLabel}</div>
+            <div className="font-mono text-base sm:text-lg font-extrabold text-slate-900 tabular-nums">
               {summary.count} Entries
             </div>
-            <div className="text-[11px] text-slate-600">
+            <div className="text-[10px] sm:text-[11px] text-slate-600">
               AEPS: {summary.aepsCount} · UPI: {summary.upiCount} · DMT: {summary.dmtCount} · CC: {summary.creditCardCount} · DC: {summary.debitCardCount}
             </div>
           </div>
 
-          <div className="rounded-xl border border-blue-200 bg-blue-50/50 px-3.5 py-2.5">
-            <div className="text-[11px] font-semibold text-blue-800">Total Customer Volume</div>
-            <div className="font-mono text-lg font-extrabold text-blue-900 tabular-nums">
+          <div className="rounded-xl border border-blue-200 bg-blue-50/50 px-3 sm:px-3.5 py-2.5">
+            <div className="text-[11px] font-semibold text-blue-800 truncate">Total Customer Volume</div>
+            <div className="font-mono text-base sm:text-lg font-extrabold text-blue-900 tabular-nums">
               {formatINR(summary.totalAmount)}
             </div>
-            <div className="text-[11px] text-blue-700">Exact Principal Total</div>
+            <div className="text-[10px] sm:text-[11px] text-blue-700">Exact Principal Total</div>
           </div>
 
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-3.5 py-2.5">
-            <div className="text-[11px] font-semibold text-indigo-800">Visual &amp; KYC Proofs</div>
-            <div className="font-mono text-base sm:text-lg font-extrabold text-indigo-900 tabular-nums">
-              {summary.photoCount} Photos · {summary.signatureCount} Signs
+          <div className="col-span-2 sm:col-span-1 rounded-xl border border-indigo-200 bg-indigo-50/50 px-3 sm:px-3.5 py-2.5 flex sm:block items-center justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-semibold text-indigo-800">Visual &amp; KYC Proofs</div>
+              <div className="font-mono text-sm sm:text-lg font-extrabold text-indigo-900 tabular-nums">
+                {summary.photoCount} Photos · {summary.signatureCount} Signs
+              </div>
             </div>
-            <div className="text-[11px] text-indigo-700">
+            <div className="text-[11px] text-indigo-700 text-right sm:text-left">
               Gov Docs Attached: {summary.docCount} / {summary.count}
             </div>
           </div>
