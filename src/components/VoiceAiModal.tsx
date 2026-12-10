@@ -601,6 +601,8 @@ export const VoiceAiModal: React.FC<VoiceAiModalProps> = ({
                     <option value="debit">DEBIT (Dr. +Asset / Udhari / Jama In)</option>
                     <option value="aeps">AEPS Withdrawal</option>
                     <option value="dmt">DMT Money Transfer</option>
+                    <option value="credit_card">Credit Card Withdrawal / Transfer</option>
+                    <option value="debit_card">Debit Card Withdrawal / Transfer</option>
                   </select>
                 </div>
                 <div>

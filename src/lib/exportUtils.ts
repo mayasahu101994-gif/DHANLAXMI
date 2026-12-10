@@ -653,34 +653,79 @@ function detectJsPdfImageFormat(dataUrl: string): 'JPEG' | 'PNG' | 'WEBP' {
   return 'JPEG';
 }
 
+function formatRegisterRolesText(e: CustomerRegisterEntry): string {
+  return (
+    [
+      e.depositorName ? `Karwaya: ${e.depositorName}` : '',
+      e.requesterName ? `Mangwaya: ${e.requesterName}` : '',
+      e.transferReceiverName ? `Transfer To: ${e.transferReceiverName}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ') || '-'
+  );
+}
+
+function formatRegisterPayoutAndCardText(e: CustomerRegisterEntry): string {
+  const parts: string[] = [];
+  if (e.payoutType === 'cash_diya') parts.push('Cash Diya');
+  else if (e.payoutType === 'account_transfer') {
+    parts.push(
+      e.transferRecipientScope === 'other_person' ? 'A/c Transfer (Other Person)' : 'A/c Transfer'
+    );
+  }
+  if (e.cardInfo && !(e.portalOrMode || '').toLowerCase().includes(e.cardInfo.toLowerCase())) {
+    parts.push(e.cardInfo);
+  }
+  return parts.join(' · ');
+}
+
+function formatRegisterServiceLabel(svc: CustomerRegisterEntry['serviceType']): string {
+  if (svc === 'CREDIT_CARD') return 'Credit Card';
+  if (svc === 'DEBIT_CARD') return 'Debit Card';
+  return svc;
+}
+
 export function buildCustomerRegisterExcelRows(entries: CustomerRegisterEntry[]) {
   const summary = summarizeCustomerRegisterEntries(entries);
-  const rows: Array<Record<string, string | number>> = entries.map((e, idx) => ({
-    'S.No.': idx + 1,
-    Photo: e.customerPhotoDataUrl ? 'Attached' : 'No Photo',
-    'Date & Time': formatRegisterDateTime(e.createdAt),
-    Service: e.serviceType,
-    'Customer Name': e.customerName || '-',
-    'Mobile Number': e.customerPhone || '-',
-    'ID / Ref / UTR': e.idOrRef || '-',
-    'Amount (₹)': Number(e.amount || 0),
-    'Commission (₹)': Number(e.commission || 0),
-    'Portal / Mode': e.portalOrMode || e.serviceType,
-    Staff: e.staff || 'Suraj',
-    Note: e.note || '',
-  }));
+  const rows: Array<Record<string, string | number>> = entries.map((e, idx) => {
+    const payoutCard = formatRegisterPayoutAndCardText(e);
+    return {
+      'S.No.': idx + 1,
+      Photo: e.customerPhotoDataUrl ? 'Attached' : 'No Photo',
+      'Date & Time': formatRegisterDateTime(e.createdAt),
+      Service: formatRegisterServiceLabel(e.serviceType),
+      'Customer Name': e.customerName || '-',
+      'Karwaya (Depositor)': e.depositorName || '-',
+      'Mangwaya (Requester)': e.requesterName || '-',
+      'Transfer To (Beneficiary)': e.transferReceiverName || '-',
+      'Mobile Number': e.customerPhone || '-',
+      'ID / Ref / UTR': e.idOrRef || '-',
+      'Amount (₹)': Number(e.amount || 0),
+      'Commission (₹)': Number(e.commission || 0),
+      'Portal / Mode': [e.portalOrMode || formatRegisterServiceLabel(e.serviceType), payoutCard]
+        .filter(Boolean)
+        .join(' · '),
+      'Card Info': e.cardInfo || '-',
+      Staff: e.staff || 'Suraj',
+      Note: e.note || '',
+    };
+  });
 
   rows.push({
     'S.No.': 'TOTAL',
     Photo: `${summary.photoCount} Photos`,
     'Date & Time': `${summary.count} Txns`,
-    Service: `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount}`,
+    Service: `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount} CC:${summary.creditCardCount} DC:${summary.debitCardCount}`,
     'Customer Name': 'TOTAL SUMMARY',
+    'Karwaya (Depositor)': '-',
+    'Mangwaya (Requester)': '-',
+    'Transfer To (Beneficiary)': '-',
     'Mobile Number': '-',
     'ID / Ref / UTR': '-',
     'Amount (₹)': summary.totalAmount,
     'Commission (₹)': summary.totalCommission,
     'Portal / Mode': '-',
+    'Card Info': '-',
     Staff: '-',
     Note: '',
   });
@@ -717,31 +762,36 @@ export function buildCustomerRegisterPdf(
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(14);
   doc.text('DHANLAXMI SMART HISAB AI — CUSTOMER TRANSACTION REGISTER', 12, 10.5);
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   doc.text(
-    `${pdfSafeText(periodLabel)}  |  Entries: ${summary.count} (AEPS: ${summary.aepsCount}, UPI: ${summary.upiCount}, DMT: ${summary.dmtCount})  |  Total Amount: ${formatINR(summary.totalAmount)}  |  Total Comm: ${formatINR(summary.totalCommission)}  |  Generated: ${new Date().toLocaleString('en-IN')}`,
+    `${pdfSafeText(periodLabel)}  |  Entries: ${summary.count} (AEPS: ${summary.aepsCount}, UPI: ${summary.upiCount}, DMT: ${summary.dmtCount}, CC: ${summary.creditCardCount}, DC: ${summary.debitCardCount})  |  Total: ${formatINR(summary.totalAmount)}  |  Comm: ${formatINR(summary.totalCommission)}`,
     12,
     18
   );
 
-  const bodyRows: string[][] = entries.map((e) => [
-    e.customerPhotoDataUrl ? '' : 'No Photo',
-    formatRegisterDateTime(e.createdAt),
-    e.serviceType,
-    pdfSafeText(e.customerName),
-    e.customerPhone || '-',
-    pdfSafeText(e.idOrRef),
-    formatINR(Number(e.amount || 0)),
-    e.commission > 0 ? formatINR(Number(e.commission || 0)) : '-',
-    pdfSafeText(e.portalOrMode),
-  ]);
+  const bodyRows: string[][] = entries.map((e) => {
+    const payoutCard = formatRegisterPayoutAndCardText(e);
+    return [
+      e.customerPhotoDataUrl ? '' : 'No Photo',
+      formatRegisterDateTime(e.createdAt),
+      formatRegisterServiceLabel(e.serviceType),
+      pdfSafeText(e.customerName),
+      pdfSafeText(formatRegisterRolesText(e)),
+      e.customerPhone || '-',
+      pdfSafeText(e.idOrRef),
+      formatINR(Number(e.amount || 0)),
+      e.commission > 0 ? formatINR(Number(e.commission || 0)) : '-',
+      pdfSafeText([e.portalOrMode || formatRegisterServiceLabel(e.serviceType), payoutCard].filter(Boolean).join(' · ')),
+    ];
+  });
 
   bodyRows.push([
     '',
     'TOTAL',
     `${summary.count} Txns`,
-    `AEPS:${summary.aepsCount} · UPI:${summary.upiCount} · DMT:${summary.dmtCount}`,
+    `AEPS:${summary.aepsCount} UPI:${summary.upiCount} DMT:${summary.dmtCount} CC:${summary.creditCardCount} DC:${summary.debitCardCount}`,
     `${summary.photoCount} Photos`,
+    '-',
     '-',
     formatINR(summary.totalAmount),
     formatINR(summary.totalCommission),
@@ -757,6 +807,7 @@ export function buildCustomerRegisterPdf(
         'Date & Time',
         'Service',
         'Customer Name',
+        'Roles (Karwaya / Mangwaya / Transfer To)',
         'Mobile',
         'ID / Ref / UTR',
         'Amount (₹)',
@@ -769,25 +820,26 @@ export function buildCustomerRegisterPdf(
     headStyles: {
       fillColor: [30, 64, 175],
       textColor: [255, 255, 255],
-      fontSize: 8,
-      cellPadding: 2.2,
+      fontSize: 7.5,
+      cellPadding: 2,
     },
     styles: {
-      fontSize: 8,
-      cellPadding: 2,
+      fontSize: 7.5,
+      cellPadding: 1.8,
       valign: 'middle',
       overflow: 'ellipsize',
     },
     columnStyles: {
-      0: { cellWidth: 16, halign: 'center' },
-      1: { cellWidth: 34 },
-      2: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
-      3: { cellWidth: 46, fontStyle: 'bold' },
-      4: { cellWidth: 28 },
-      5: { cellWidth: 42 },
-      6: { cellWidth: 29, halign: 'right', fontStyle: 'bold' },
-      7: { cellWidth: 24, halign: 'right' },
-      8: { cellWidth: 42 },
+      0: { cellWidth: 15, halign: 'center' },
+      1: { cellWidth: 30 },
+      2: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+      3: { cellWidth: 33, fontStyle: 'bold' },
+      4: { cellWidth: 48, overflow: 'linebreak' },
+      5: { cellWidth: 23 },
+      6: { cellWidth: 30 },
+      7: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+      8: { cellWidth: 20, halign: 'right' },
+      9: { cellWidth: 36 },
     },
     didParseCell: (hookData) => {
       if (hookData.section === 'body') {
@@ -851,16 +903,24 @@ export function printCustomerRegister(
         e.customerPhotoDataUrl && e.customerPhotoDataUrl.startsWith('data:image')
           ? `<img class="thumb" src="${e.customerPhotoDataUrl}" alt="Customer" />`
           : `<div class="thumb-empty">No Photo</div>`;
+      const payoutCard = formatRegisterPayoutAndCardText(e);
+      const portalDisplay = [
+        e.portalOrMode || formatRegisterServiceLabel(e.serviceType),
+        payoutCard,
+      ]
+        .filter(Boolean)
+        .join(' · ');
       return `<tr>
         <td class="col-photo">${photoHtml}</td>
         <td>${escapeHtml(formatRegisterDateTime(e.createdAt))}</td>
-        <td class="svc svc-${e.serviceType.toLowerCase()}">${escapeHtml(e.serviceType)}</td>
+        <td class="svc svc-${e.serviceType.toLowerCase()}">${escapeHtml(formatRegisterServiceLabel(e.serviceType))}</td>
         <td class="name">${escapeHtml(e.customerName || '-')}</td>
+        <td class="roles">${escapeHtml(formatRegisterRolesText(e))}</td>
         <td class="mono">${escapeHtml(e.customerPhone || '-')}</td>
         <td class="mono">${escapeHtml(e.idOrRef || '-')}</td>
         <td class="num">${escapeHtml(formatINR(Number(e.amount || 0)))}</td>
         <td class="num comm">${e.commission > 0 ? escapeHtml(formatINR(Number(e.commission || 0))) : '-'}</td>
-        <td>${escapeHtml(e.portalOrMode || e.serviceType)}</td>
+        <td>${escapeHtml(portalDisplay)}</td>
       </tr>`;
     })
     .join('');
@@ -877,14 +937,15 @@ export function printCustomerRegister(
   .header h1 { margin: 0; font-size: 15px; }
   .header p { margin: 3px 0 0; font-size: 11px; color: #cbd5e1; }
   .stats { font-size: 11px; text-align: right; line-height: 1.5; }
-  table { width: 100%; border-collapse: collapse; font-size: 11px; }
-  th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left; white-space: nowrap; vertical-align: middle; }
-  th { background: #1e40af; color: #fff; font-size: 10.5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+  th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; white-space: nowrap; vertical-align: middle; }
+  th { background: #1e40af; color: #fff; font-size: 10px; }
   td.col-photo { width: 46px; text-align: center; padding: 3px; }
+  td.roles { white-space: normal; max-width: 210px; font-size: 10px; color: #1e293b; }
   .thumb { width: 38px; height: 38px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; display: block; margin: 0 auto; }
   .thumb-empty { width: 38px; height: 38px; border-radius: 4px; border: 1px dashed #cbd5e1; font-size: 8px; color: #94a3b8; display: flex; align-items: center; justify-content: center; margin: 0 auto; }
   .name { font-weight: 700; }
-  .mono { font-family: ui-monospace, monospace; font-size: 10.5px; }
+  .mono { font-family: ui-monospace, monospace; font-size: 10px; }
   .num { text-align: right; font-family: ui-monospace, monospace; font-weight: 700; }
   .comm { color: #047857; }
   .svc { font-weight: 700; text-align: center; }
@@ -895,10 +956,10 @@ export function printCustomerRegister(
   <div class="header">
     <div>
       <h1>DHANLAXMI SMART HISAB AI — DATE-WISE CUSTOMER TRANSACTION REGISTER</h1>
-      <p>${escapeHtml(periodLabel)} · Customer Transactions Only (AEPS / UPI / DMT)</p>
+      <p>${escapeHtml(periodLabel)} · Customer Transactions Only (AEPS / UPI / DMT / Card)</p>
     </div>
     <div class="stats">
-      <div><strong>Entries:</strong> ${summary.count} (AEPS: ${summary.aepsCount} · UPI: ${summary.upiCount} · DMT: ${summary.dmtCount})</div>
+      <div><strong>Entries:</strong> ${summary.count} (AEPS: ${summary.aepsCount} · UPI: ${summary.upiCount} · DMT: ${summary.dmtCount} · CC: ${summary.creditCardCount} · DC: ${summary.debitCardCount})</div>
       <div><strong>Total Amount:</strong> ${escapeHtml(formatINR(summary.totalAmount))} · <strong>Total Comm:</strong> ${escapeHtml(formatINR(summary.totalCommission))}</div>
     </div>
   </div>
@@ -909,6 +970,7 @@ export function printCustomerRegister(
         <th>Date &amp; Time</th>
         <th>Service</th>
         <th>Customer Name</th>
+        <th>Roles (Karwaya / Mangwaya / Transfer To)</th>
         <th>Mobile</th>
         <th>ID / Ref / UTR</th>
         <th style="text-align:right">Amount (₹)</th>
@@ -922,7 +984,7 @@ export function printCustomerRegister(
         <td></td>
         <td>TOTAL</td>
         <td>${summary.count} Txns</td>
-        <td colspan="3">Photos Attached: ${summary.photoCount}</td>
+        <td colspan="4">Photos Attached: ${summary.photoCount}</td>
         <td class="num">${escapeHtml(formatINR(summary.totalAmount))}</td>
         <td class="num comm">${escapeHtml(formatINR(summary.totalCommission))}</td>
         <td>-</td>

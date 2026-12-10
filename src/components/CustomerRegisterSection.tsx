@@ -15,6 +15,7 @@ import {
   ArrowUpDown,
 } from 'lucide-react';
 import type {
+  CardPayoutType,
   CustomerRegisterEntry,
   CustomerRegisterPeriod,
   CustomerRegisterServiceType,
@@ -49,6 +50,16 @@ const SERVICE_BADGE: Record<CustomerRegisterServiceType, string> = {
   AEPS: 'border-teal-300 bg-teal-50 text-teal-800',
   UPI: 'border-blue-300 bg-blue-50 text-blue-800',
   DMT: 'border-indigo-300 bg-indigo-50 text-indigo-800',
+  CREDIT_CARD: 'border-amber-300 bg-amber-50 text-amber-900',
+  DEBIT_CARD: 'border-purple-300 bg-purple-50 text-purple-800',
+};
+
+const SERVICE_LABEL: Record<CustomerRegisterServiceType, string> = {
+  AEPS: 'AEPS',
+  UPI: 'UPI',
+  DMT: 'DMT',
+  CREDIT_CARD: 'Credit Card',
+  DEBIT_CARD: 'Debit Card',
 };
 
 export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = ({
@@ -92,6 +103,11 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
   const [formAmount, setFormAmount] = useState('');
   const [formCommission, setFormCommission] = useState('0');
   const [formPortal, setFormPortal] = useState('SBI CSP');
+  const [formDepositor, setFormDepositor] = useState('');
+  const [formRequester, setFormRequester] = useState('');
+  const [formTransferReceiver, setFormTransferReceiver] = useState('');
+  const [formPayoutType, setFormPayoutType] = useState<'' | CardPayoutType>('');
+  const [formCardInfo, setFormCardInfo] = useState('');
   const [formNote, setFormNote] = useState('');
   const [formPhoto, setFormPhoto] = useState('');
   const [formKycSearch, setFormKycSearch] = useState('');
@@ -151,6 +167,11 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
     setFormAmount('');
     setFormCommission('0');
     setFormPortal('SBI CSP');
+    setFormDepositor('');
+    setFormRequester('');
+    setFormTransferReceiver('');
+    setFormPayoutType('');
+    setFormCardInfo('');
     setFormNote('');
     setFormPhoto('');
     setFormKycSearch('');
@@ -173,6 +194,11 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
     setFormAmount(String(entry.amount || ''));
     setFormCommission(String(entry.commission || 0));
     setFormPortal(entry.portalOrMode || entry.serviceType);
+    setFormDepositor(entry.depositorName || '');
+    setFormRequester(entry.requesterName || '');
+    setFormTransferReceiver(entry.transferReceiverName || '');
+    setFormPayoutType(entry.payoutType || '');
+    setFormCardInfo(entry.cardInfo || '');
     setFormNote(entry.note || '');
     setFormPhoto(entry.customerPhotoDataUrl || '');
     setFormKycSearch('');
@@ -220,8 +246,16 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
       setFormError('Please enter a valid positive Amount (₹).');
       return;
     }
-    if (!formName.trim() && !formPhone.trim() && !formIdRef.trim() && !formPhoto) {
-      setFormError('Please enter at least Customer Name, Mobile, ID/UTR, or Photo.');
+    if (
+      !formName.trim() &&
+      !formPhone.trim() &&
+      !formIdRef.trim() &&
+      !formPhoto &&
+      !formDepositor.trim() &&
+      !formRequester.trim() &&
+      !formTransferReceiver.trim()
+    ) {
+      setFormError('Please enter Customer Name, Mobile, ID/UTR, Photo, or Cross-Person role.');
       return;
     }
 
@@ -237,13 +271,21 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
         serviceType: formService,
         customerName:
           formName.trim() ||
+          formDepositor.trim() ||
+          formRequester.trim() ||
+          formTransferReceiver.trim() ||
           (formPhone.trim() ? `Customer (${formPhone.trim()})` : `Customer (${formIdRef.trim()})`),
         customerPhone: formPhone.trim(),
         customerPhotoDataUrl: formPhoto,
         idOrRef: formIdRef.trim() || '-',
         amount: amt,
         commission: comm,
-        portalOrMode: formPortal.trim() || formService,
+        portalOrMode: formPortal.trim() || SERVICE_LABEL[formService],
+        depositorName: formDepositor.trim() || undefined,
+        requesterName: formRequester.trim() || undefined,
+        transferReceiverName: formTransferReceiver.trim() || undefined,
+        payoutType: formPayoutType || undefined,
+        cardInfo: formCardInfo.trim() || undefined,
         note: formNote.trim() || undefined,
         staff: editingEntry?.staff || staff,
         txId: editingEntry?.txId,
@@ -280,11 +322,11 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                 Date-Wise Customer Transaction Register
               </h2>
               <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-bold text-blue-800">
-                AEPS / UPI / DMT Only · {filteredEntries.length} Shown ({entries.length} Total)
+                AEPS / UPI / DMT / Card Only · {filteredEntries.length} Shown ({entries.length} Total)
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Logs ONLY walk-in customer AEPS, UPI &amp; DMT transactions where customer details are entered — internal Vyapar, Assets, Cash Galla, Loans &amp; Khata entries are excluded.
+              Logs ONLY walk-in customer AEPS, UPI, DMT, Credit Card &amp; Debit Card transactions with customer / cross-person details — internal Vyapar, Assets, Cash Galla, Loans &amp; Khata entries are excluded.
             </p>
           </div>
 
@@ -453,8 +495,8 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
 
           {/* Service Type Filter + Search + Sort */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
-              {(['ALL', 'AEPS', 'UPI', 'DMT'] as const).map((svc) => (
+            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
+              {(['ALL', 'AEPS', 'UPI', 'DMT', 'CREDIT_CARD', 'DEBIT_CARD'] as const).map((svc) => (
                 <button
                   key={svc}
                   type="button"
@@ -465,7 +507,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {svc === 'ALL' ? 'All Services' : svc}
+                  {svc === 'ALL' ? 'All Services' : SERVICE_LABEL[svc]}
                 </button>
               ))}
             </div>
@@ -476,7 +518,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search customer, mobile, ID, UTR..."
+                placeholder="Search customer, role, card, mobile, UTR..."
                 className="h-9 w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 text-xs"
               />
             </div>
@@ -500,7 +542,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               {summary.count} Entries
             </div>
             <div className="text-[11px] text-slate-600">
-              AEPS: {summary.aepsCount} · UPI: {summary.upiCount} · DMT: {summary.dmtCount}
+              AEPS: {summary.aepsCount} · UPI: {summary.upiCount} · DMT: {summary.dmtCount} · CC: {summary.creditCardCount} · DC: {summary.debitCardCount}
             </div>
           </div>
 
@@ -538,7 +580,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               No customer register transactions found for {periodLabel}
             </p>
             <p className="text-xs text-slate-500 max-w-lg mx-auto">
-              Whenever Suraj bhai enters customer details (Name, Mobile, ID/UTR, or Photo) during an AEPS, UPI, or DMT entry, it appears here automatically in a single-line register row.
+              Whenever Suraj bhai enters customer or cross-person details during an AEPS, UPI, DMT, Credit Card, or Debit Card entry, it appears here automatically in a register row.
             </p>
           </div>
         ) : (
@@ -550,6 +592,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                   <th className="px-3 py-2.5 font-bold">Date &amp; Time</th>
                   <th className="px-3 py-2.5 font-bold text-center">Service</th>
                   <th className="px-3 py-2.5 font-bold">Customer Name</th>
+                  <th className="px-3 py-2.5 font-bold">Roles (Karwaya / Mangwaya / Transfer To)</th>
                   <th className="px-3 py-2.5 font-bold">Mobile Number</th>
                   <th className="px-3 py-2.5 font-bold">ID / Ref / UTR</th>
                   <th className="px-3 py-2.5 font-bold text-right">Amount (₹)</th>
@@ -571,6 +614,9 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                         minute: '2-digit',
                         hour12: true,
                       });
+                  const hasRoles = Boolean(
+                    entry.depositorName || entry.requesterName || entry.transferReceiverName
+                  );
                   return (
                     <tr
                       key={entry.id}
@@ -617,12 +663,36 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                             SERVICE_BADGE[entry.serviceType]
                           }`}
                         >
-                          {entry.serviceType}
+                          {SERVICE_LABEL[entry.serviceType]}
                         </span>
                       </td>
 
                       <td className="px-3 py-2 font-bold text-slate-900">
                         {entry.customerName || '-'}
+                      </td>
+
+                      <td className="px-3 py-2">
+                        {hasRoles ? (
+                          <div className="flex flex-wrap items-center gap-1 max-w-[300px] whitespace-normal">
+                            {entry.depositorName && (
+                              <span className="inline-block rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-900">
+                                Karwaya: {entry.depositorName}
+                              </span>
+                            )}
+                            {entry.requesterName && (
+                              <span className="inline-block rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                Mangwaya: {entry.requesterName}
+                              </span>
+                            )}
+                            {entry.transferReceiverName && (
+                              <span className="inline-block rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900">
+                                Transfer To: {entry.transferReceiverName}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
                       </td>
 
                       <td className="px-3 py-2 font-mono text-slate-700">
@@ -642,7 +712,26 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                       </td>
 
                       <td className="px-3 py-2 font-semibold text-slate-700">
-                        {entry.portalOrMode || entry.serviceType}
+                        <div>{entry.portalOrMode || SERVICE_LABEL[entry.serviceType]}</div>
+                        {(entry.payoutType || entry.cardInfo) && (
+                          <div className="text-[10px] font-medium text-slate-500">
+                            {[
+                              entry.payoutType === 'cash_diya'
+                                ? 'Cash Diya'
+                                : entry.payoutType === 'account_transfer'
+                                ? entry.transferRecipientScope === 'other_person'
+                                  ? 'A/c Transfer (Other Person)'
+                                  : 'A/c Transfer'
+                                : '',
+                              entry.cardInfo &&
+                              !(entry.portalOrMode || '').toLowerCase().includes(entry.cardInfo.toLowerCase())
+                                ? entry.cardInfo
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-3 py-2">
@@ -687,9 +776,9 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                   </td>
                   <td className="px-3 py-2.5">TOTAL ({summary.count})</td>
                   <td className="px-3 py-2.5 text-center font-mono text-[11px]">
-                    {summary.aepsCount}/{summary.upiCount}/{summary.dmtCount}
+                    {summary.aepsCount}/{summary.upiCount}/{summary.dmtCount}/{summary.creditCardCount}/{summary.debitCardCount}
                   </td>
-                  <td colSpan={3} className="px-3 py-2.5 text-xs text-slate-600">
+                  <td colSpan={4} className="px-3 py-2.5 text-xs text-slate-600">
                     {periodLabel}
                   </td>
                   <td className="px-3 py-2.5 text-right font-mono font-extrabold text-blue-900 tabular-nums">
@@ -753,7 +842,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
             <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  {editingEntry ? 'Edit Customer Register Entry' : 'Add Customer Register Entry (AEPS / UPI / DMT)'}
+                  {editingEntry ? 'Edit Customer Register Entry' : 'Add Customer Register Entry (AEPS / UPI / DMT / Card)'}
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   Synced across Mobile &amp; PC · Register metadata only (does not alter shop ledger balances)
@@ -851,21 +940,26 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
+                <div className="sm:col-span-2">
                   <label className="mb-1 block font-semibold text-slate-700">Service Type *</label>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['AEPS', 'UPI', 'DMT'] as const).map((svc) => (
+                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                    {(['AEPS', 'UPI', 'DMT', 'CREDIT_CARD', 'DEBIT_CARD'] as const).map((svc) => (
                       <button
                         key={svc}
                         type="button"
-                        onClick={() => setFormService(svc)}
-                        className={`h-9 rounded-lg border text-xs font-bold ${
+                        onClick={() => {
+                          setFormService(svc);
+                          if ((svc === 'CREDIT_CARD' || svc === 'DEBIT_CARD') && !formPayoutType) {
+                            setFormPayoutType('cash_diya');
+                          }
+                        }}
+                        className={`h-9 rounded-lg border px-2 text-xs font-bold ${
                           formService === svc
                             ? 'border-blue-700 bg-blue-700 text-white'
                             : 'border-slate-300 bg-white text-slate-700'
                         }`}
                       >
-                        {svc}
+                        {SERVICE_LABEL[svc]}
                       </button>
                     ))}
                   </div>
@@ -920,7 +1014,7 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                     type="text"
                     value={formPortal}
                     onChange={(e) => setFormPortal(e.target.value)}
-                    placeholder="SBI CSP / PayPoint / PhonePe QR"
+                    placeholder="SBI CSP / POS / PhonePe QR"
                     className="h-9 w-full rounded-lg border border-slate-300 px-2.5 text-xs"
                   />
                 </div>
@@ -949,6 +1043,79 @@ export const CustomerRegisterSection: React.FC<CustomerRegisterSectionProps> = (
                     placeholder="0"
                     className="h-9 w-full rounded-lg border border-emerald-300 px-2.5 font-mono text-xs font-bold text-emerald-900"
                   />
+                </div>
+              </div>
+
+              {/* Cross-Person Roles & Card Payout */}
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+                <div className="text-[11px] font-bold text-indigo-950">
+                  Cross-Person Roles &amp; Payout Mode (Optional)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Jisne Cash Diya / Karwaya
+                    </label>
+                    <input
+                      type="text"
+                      value={formDepositor}
+                      onChange={(e) => setFormDepositor(e.target.value)}
+                      placeholder="Depositor / Sender"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Jisne Mangwaya / Cash Liya
+                    </label>
+                    <input
+                      type="text"
+                      value={formRequester}
+                      onChange={(e) => setFormRequester(e.target.value)}
+                      placeholder="Requester / Cash Receiver"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-blue-800">
+                      Kisko Transfer Kiya
+                    </label>
+                    <input
+                      type="text"
+                      value={formTransferReceiver}
+                      onChange={(e) => setFormTransferReceiver(e.target.value)}
+                      placeholder="Beneficiary"
+                      className="h-9 w-full rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Payout Choice
+                    </label>
+                    <select
+                      value={formPayoutType}
+                      onChange={(e) => setFormPayoutType(e.target.value as '' | CardPayoutType)}
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    >
+                      <option value="">Standard / Auto</option>
+                      <option value="cash_diya">Cash Diya (Cash Out)</option>
+                      <option value="account_transfer">Account Transfer</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      Card Bank / Last 4 (if Card)
+                    </label>
+                    <input
+                      type="text"
+                      value={formCardInfo}
+                      onChange={(e) => setFormCardInfo(e.target.value)}
+                      placeholder="e.g. HDFC Visa *4321"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
                 </div>
               </div>
 

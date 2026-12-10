@@ -62,6 +62,9 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   const [kycPhone, setKycPhone] = useState('');
   const [custIdRef, setCustIdRef] = useState('');
   const [custPhoto, setCustPhoto] = useState('');
+  const [depositorName, setDepositorName] = useState('');
+  const [requesterName, setRequesterName] = useState('');
+  const [transferReceiverName, setTransferReceiverName] = useState('');
   const custPhotoInputRef = useRef<HTMLInputElement>(null);
   const submitLockRef = useRef(false);
 
@@ -104,6 +107,9 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
     setKycPhone(pending.customerRegisterMeta?.customerPhone || pending.kycCustomer?.phone || '');
     setCustIdRef(pending.customerRegisterMeta?.idOrRef || '');
     setCustPhoto(pending.customerRegisterMeta?.customerPhotoDataUrl || pending.kycCustomer?.photoDataUrl || '');
+    setDepositorName(pending.customerRegisterMeta?.depositorName || '');
+    setRequesterName(pending.customerRegisterMeta?.requesterName || '');
+    setTransferReceiverName(pending.customerRegisterMeta?.transferReceiverName || '');
   }, [pending]);
 
   const linkedAcc = accounts.find((a) => a.id === linkedAccountId);
@@ -160,8 +166,11 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
           : isMoneyTransfer
           ? 'money_transfer'
           : undefined;
+      const cleanDep = depositorName.trim();
+      const cleanReq = requesterName.trim();
+      const cleanRec = transferReceiverName.trim();
       const hasInlineKyc = Boolean(
-        kycName.trim() || kycPhone.trim() || custIdRef.trim() || custPhoto
+        kycName.trim() || kycPhone.trim() || custIdRef.trim() || custPhoto || cleanDep || cleanReq || cleanRec
       );
 
       await onConfirm({
@@ -181,17 +190,25 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
         customerRegisterMeta: hasInlineKyc
           ? {
               ...(pending.customerRegisterMeta || {}),
-              customerName: kycName.trim() || undefined,
+              customerName: kycName.trim() || cleanDep || cleanReq || cleanRec || undefined,
               customerPhone: kycPhone.trim() || undefined,
               idOrRef: custIdRef.trim() || undefined,
               customerPhotoDataUrl: custPhoto || undefined,
               serviceType: pending.customerRegisterMeta?.serviceType || 'UPI',
+              depositorName: cleanDep || undefined,
+              requesterName: cleanReq || undefined,
+              transferReceiverName: cleanRec || undefined,
             }
           : pending.customerRegisterMeta,
         kycCustomer: hasInlineKyc
           ? {
               ...(pending.kycCustomer || {}),
-              name: kycName.trim() || `Customer (${kycPhone.trim() || custIdRef.trim()})`,
+              name:
+                kycName.trim() ||
+                cleanDep ||
+                cleanReq ||
+                cleanRec ||
+                `Customer (${kycPhone.trim() || custIdRef.trim()})`,
               phone: kycPhone.trim(),
               aadhaarLast4: pending.kycCustomer?.aadhaarLast4 || '',
               pan: pending.kycCustomer?.pan || '',
@@ -510,7 +527,13 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                 </span>
               </div>
 
-              {(kycName.trim() || kycPhone.trim() || custIdRef.trim() || custPhoto) && (
+              {(kycName.trim() ||
+                kycPhone.trim() ||
+                custIdRef.trim() ||
+                custPhoto ||
+                depositorName.trim() ||
+                requesterName.trim() ||
+                transferReceiverName.trim()) && (
                 <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-indigo-50/40">
                   <div className="flex items-center gap-2.5 min-w-0">
                     {custPhoto && (
@@ -525,8 +548,19 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                         📒 Customer Register Entry
                       </div>
                       <div className="text-xs font-semibold text-slate-800 truncate">
-                        {[kycName.trim(), kycPhone.trim(), custIdRef.trim()].filter(Boolean).join(' · ')}
+                        {[kycName.trim(), kycPhone.trim(), custIdRef.trim()].filter(Boolean).join(' · ') || 'Walk-In Customer'}
                       </div>
+                      {(depositorName.trim() || requesterName.trim() || transferReceiverName.trim()) && (
+                        <div className="text-[11px] text-indigo-800 truncate mt-0.5">
+                          {[
+                            depositorName.trim() ? `Karwaya: ${depositorName.trim()}` : '',
+                            requesterName.trim() ? `Mangwaya: ${requesterName.trim()}` : '',
+                            transferReceiverName.trim() ? `Transfer To: ${transferReceiverName.trim()}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -796,6 +830,29 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                     />
                   )}
                 </div>
+                <input
+                  type="text"
+                  value={depositorName}
+                  onChange={(e) => setDepositorName(e.target.value)}
+                  placeholder="Jisne Karwaya / Cash Diya (Depositor)"
+                  className="h-9 rounded-lg border border-indigo-200 bg-white px-3 text-xs"
+                />
+                <input
+                  type="text"
+                  value={requesterName}
+                  onChange={(e) => setRequesterName(e.target.value)}
+                  placeholder="Jisne Mangwaya / Cash Liya (Requester)"
+                  className="h-9 rounded-lg border border-indigo-200 bg-white px-3 text-xs"
+                />
+                {!isIncoming && (
+                  <input
+                    type="text"
+                    value={transferReceiverName}
+                    onChange={(e) => setTransferReceiverName(e.target.value)}
+                    placeholder="Kisko Transfer Kiya (Beneficiary)"
+                    className="h-9 sm:col-span-2 rounded-lg border border-blue-200 bg-white px-3 text-xs"
+                  />
+                )}
               </div>
 
               <div>

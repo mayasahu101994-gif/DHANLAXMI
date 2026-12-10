@@ -128,12 +128,17 @@ export function evaluateCustomerRegisterEligibility(
     return { eligible: false, reason: 'Invalid non-positive amount' };
   }
 
-  // 1. Strictly allow ONLY AEPS, UPI (scanner_credit / upi_debit), or DMT
+  // 1. Strictly allow ONLY AEPS, UPI (scanner_credit / upi_debit), DMT, CREDIT_CARD, or DEBIT_CARD
+  //    (plus explicit customer-tagged Khata transfers ONLY when meaningful customer details are provided & not internal noise)
   let serviceType: CustomerRegisterServiceType | null = null;
   if (input.modeOrFlow === 'aeps') serviceType = 'AEPS';
   else if (input.modeOrFlow === 'dmt') serviceType = 'DMT';
+  else if (input.modeOrFlow === 'credit_card') serviceType = 'CREDIT_CARD';
+  else if (input.modeOrFlow === 'debit_card') serviceType = 'DEBIT_CARD';
   else if (input.modeOrFlow === 'scanner_credit' || input.modeOrFlow === 'upi_debit') {
     serviceType = input.customerRegisterMeta?.serviceType || 'UPI';
+  } else if (input.modeOrFlow === 'transfer' && input.customerRegisterMeta) {
+    serviceType = input.customerRegisterMeta.serviceType || 'UPI';
   } else {
     return {
       eligible: false,
@@ -144,11 +149,27 @@ export function evaluateCustomerRegisterEligibility(
   const quickParsed = parseQuickCustomerText(input.quickCustomerText);
   const kyc = input.kycCustomer;
   const meta = input.customerRegisterMeta;
+  const internalAccountNames = (input.accounts || []).map((a) => a.name);
+
+  const cleanDepositor = (meta?.depositorName || '').trim();
+  const cleanRequester = (meta?.requesterName || '').trim();
+  const cleanTransferReceiver = (meta?.transferReceiverName || '').trim();
+
+  const meaningfulDepositor =
+    Boolean(cleanDepositor) && !isInternalOrPlaceholderName(cleanDepositor, internalAccountNames);
+  const meaningfulRequester =
+    Boolean(cleanRequester) && !isInternalOrPlaceholderName(cleanRequester, internalAccountNames);
+  const meaningfulTransferReceiver =
+    Boolean(cleanTransferReceiver) &&
+    !isInternalOrPlaceholderName(cleanTransferReceiver, internalAccountNames);
 
   const rawName = (
     meta?.customerName ||
     kyc?.name ||
     quickParsed.name ||
+    (meaningfulDepositor ? cleanDepositor : '') ||
+    (meaningfulRequester ? cleanRequester : '') ||
+    (meaningfulTransferReceiver ? cleanTransferReceiver : '') ||
     ''
   ).trim();
   const rawPhone = (
@@ -170,20 +191,21 @@ export function evaluateCustomerRegisterEligibility(
     note: input.note,
   });
 
-  const internalAccountNames = (input.accounts || []).map((a) => a.name);
   const meaningfulName =
     Boolean(rawName) && !isInternalOrPlaceholderName(rawName, internalAccountNames);
   const meaningfulPhone = phoneDigits.length >= 4;
   const meaningfulPhoto = photo.startsWith('data:image');
   const meaningfulId = Boolean(idOrRef);
+  const meaningfulCrossPerson =
+    meaningfulDepositor || meaningfulRequester || meaningfulTransferReceiver;
   const hasExplicitCustomerDetails =
-    meaningfulName || meaningfulPhone || meaningfulPhoto || meaningfulId;
+    meaningfulName || meaningfulPhone || meaningfulPhoto || meaningfulId || meaningfulCrossPerson;
 
   // 2. Strictly require explicit customer details so internal shop / Vyapar / Assets / Cash Galla movements never enter
   if (!hasExplicitCustomerDetails) {
     return {
       eligible: false,
-      reason: 'Customer details (Name / Mobile / Photo / ID) were not provided',
+      reason: 'Customer details (Name / Mobile / Photo / ID / Cross-Person) were not provided',
     };
   }
 
@@ -210,7 +232,8 @@ export function evaluateCustomerRegisterEligibility(
     !meaningfulName &&
     !meaningfulPhone &&
     !meaningfulPhoto &&
-    !meaningfulId
+    !meaningfulId &&
+    !meaningfulCrossPerson
   ) {
     return {
       eligible: false,
@@ -240,6 +263,12 @@ export function evaluateCustomerRegisterEligibility(
     commission: Math.max(0, Number(input.commission || 0)),
     portalOrMode: (input.portalOrMode || serviceType).trim(),
     note: (input.note || '').trim() || undefined,
+    depositorName: cleanDepositor || undefined,
+    requesterName: cleanRequester || undefined,
+    transferReceiverName: cleanTransferReceiver || undefined,
+    payoutType: meta?.payoutType,
+    transferRecipientScope: meta?.transferRecipientScope,
+    cardInfo: (meta?.cardInfo || '').trim() || undefined,
     staff: input.staff,
     txId: input.txId,
     kycCustomerId: meta?.kycCustomerId || kyc?.id,
@@ -363,6 +392,11 @@ export function filterCustomerRegisterEntries(
         entry.idOrRef,
         entry.portalOrMode,
         entry.serviceType,
+        entry.depositorName || '',
+        entry.requesterName || '',
+        entry.transferReceiverName || '',
+        entry.cardInfo || '',
+        entry.payoutType || '',
         entry.staff,
         entry.note || '',
         String(entry.amount),
@@ -391,6 +425,8 @@ export interface CustomerRegisterSummary {
   aepsCount: number;
   upiCount: number;
   dmtCount: number;
+  creditCardCount: number;
+  debitCardCount: number;
   photoCount: number;
 }
 
@@ -402,6 +438,8 @@ export function summarizeCustomerRegisterEntries(
   let aepsCount = 0;
   let upiCount = 0;
   let dmtCount = 0;
+  let creditCardCount = 0;
+  let debitCardCount = 0;
   let photoCount = 0;
 
   for (const e of entries) {
@@ -410,6 +448,8 @@ export function summarizeCustomerRegisterEntries(
     if (e.serviceType === 'AEPS') aepsCount++;
     else if (e.serviceType === 'UPI') upiCount++;
     else if (e.serviceType === 'DMT') dmtCount++;
+    else if (e.serviceType === 'CREDIT_CARD') creditCardCount++;
+    else if (e.serviceType === 'DEBIT_CARD') debitCardCount++;
     if (e.customerPhotoDataUrl) photoCount++;
   }
 
@@ -420,6 +460,8 @@ export function summarizeCustomerRegisterEntries(
     aepsCount,
     upiCount,
     dmtCount,
+    creditCardCount,
+    debitCardCount,
     photoCount,
   };
 }
@@ -481,7 +523,11 @@ export function parseCustomerRegisterAlertRow(row: PendingAlert): CustomerRegist
     const parsed = JSON.parse(row.raw_text || '{}') as Partial<CustomerRegisterEntry>;
     if (!parsed || typeof parsed !== 'object') return null;
     const svc: CustomerRegisterServiceType =
-      parsed.serviceType === 'AEPS' || parsed.serviceType === 'DMT' || parsed.serviceType === 'UPI'
+      parsed.serviceType === 'AEPS' ||
+      parsed.serviceType === 'DMT' ||
+      parsed.serviceType === 'UPI' ||
+      parsed.serviceType === 'CREDIT_CARD' ||
+      parsed.serviceType === 'DEBIT_CARD'
         ? parsed.serviceType
         : 'UPI';
     const id = String(parsed.id || row.suggested_to_account || `CREG-SB-${row.id}`);
@@ -498,6 +544,19 @@ export function parseCustomerRegisterAlertRow(row: PendingAlert): CustomerRegist
       commission: Math.max(0, Number(parsed.commission || 0)),
       portalOrMode: String(parsed.portalOrMode || svc),
       note: parsed.note ? String(parsed.note) : undefined,
+      depositorName: parsed.depositorName ? String(parsed.depositorName) : undefined,
+      requesterName: parsed.requesterName ? String(parsed.requesterName) : undefined,
+      transferReceiverName: parsed.transferReceiverName ? String(parsed.transferReceiverName) : undefined,
+      payoutType:
+        parsed.payoutType === 'cash_diya' || parsed.payoutType === 'account_transfer'
+          ? parsed.payoutType
+          : undefined,
+      transferRecipientScope:
+        parsed.transferRecipientScope === 'same_customer' ||
+        parsed.transferRecipientScope === 'other_person'
+          ? parsed.transferRecipientScope
+          : undefined,
+      cardInfo: parsed.cardInfo ? String(parsed.cardInfo) : undefined,
       staff: (parsed.staff as StaffMember) || 'Suraj',
       txId: parsed.txId ? Number(parsed.txId) : undefined,
       kycCustomerId: parsed.kycCustomerId ? String(parsed.kycCustomerId) : undefined,

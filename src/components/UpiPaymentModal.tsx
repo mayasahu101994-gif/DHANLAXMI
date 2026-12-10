@@ -57,6 +57,9 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
   const [custPhone, setCustPhone] = useState('');
   const [custIdRef, setCustIdRef] = useState('');
   const [custPhoto, setCustPhoto] = useState('');
+  const [depositorName, setDepositorName] = useState('');
+  const [requesterName, setRequesterName] = useState('');
+  const [transferReceiverName, setTransferReceiverName] = useState('');
   const [errMsg, setErrMsg] = useState('');
   const custPhotoRef = useRef<HTMLInputElement>(null);
 
@@ -82,7 +85,20 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
     }
     setErrMsg('');
     const isCashTarget = Boolean(cashGallaAcc && toKhataId === cashGallaAcc.id);
-    const hasCust = Boolean(custName.trim() || custPhone.trim() || custIdRef.trim() || custPhoto);
+    const cleanDep = depositorName.trim();
+    const cleanReq = requesterName.trim();
+    const cleanRec = transferReceiverName.trim();
+    const hasCust = Boolean(
+      custName.trim() || custPhone.trim() || custIdRef.trim() || custPhoto || cleanDep || cleanReq || cleanRec
+    );
+    const crossParts = [
+      note.trim(),
+      cleanDep ? `Karwaya: ${cleanDep}` : '',
+      cleanReq ? `Mangwaya: ${cleanReq}` : '',
+      cleanRec ? `Transfer To: ${cleanRec}` : '',
+    ].filter(Boolean);
+    const combinedNote = crossParts.join(' · ') || 'UPI Payment Outgoing';
+
     onClose();
     onTriggerConfirm({
       id: `upi_pay_${Date.now()}`,
@@ -97,27 +113,35 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
       includeCommissionInCashGalla: parsedFee > 0 && includeCommInCashGalla,
       includeCommissionInVyapar: parsedFee > 0 && includeCommInVyapar,
       vyaparAccountId: vyaparAcc?.id,
-      note: note.trim() || 'UPI Payment Outgoing',
+      note: combinedNote,
       timestamp: new Date().toISOString(),
       customerRegisterMeta: hasCust
         ? {
-            customerName: custName.trim() || undefined,
+            customerName: custName.trim() || cleanDep || cleanReq || cleanRec || undefined,
             customerPhone: custPhone.trim() || undefined,
             idOrRef: custIdRef.trim() || undefined,
             customerPhotoDataUrl: custPhoto || undefined,
             serviceType: 'UPI',
+            depositorName: cleanDep || undefined,
+            requesterName: cleanReq || undefined,
+            transferReceiverName: cleanRec || undefined,
           }
         : undefined,
       kycCustomer: hasCust
         ? {
-            name: custName.trim() || `Customer (${custPhone.trim() || custIdRef.trim()})`,
+            name:
+              custName.trim() ||
+              cleanDep ||
+              cleanReq ||
+              cleanRec ||
+              `Customer (${custPhone.trim() || custIdRef.trim()})`,
             phone: custPhone.trim(),
             aadhaarLast4: '',
             pan: '',
             serviceType: 'UPI Payment',
             amount: amt,
             photoDataUrl: custPhoto || '',
-            note: note.trim(),
+            note: combinedNote,
             staff: 'Suraj',
             accountId: effectiveFrom,
           }
@@ -131,6 +155,9 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
     setCustPhone('');
     setCustIdRef('');
     setCustPhoto('');
+    setDepositorName('');
+    setRequesterName('');
+    setTransferReceiverName('');
     setManualExternal(false);
     setIncludeCommInCashGalla(true);
     setIncludeCommInVyapar(true);
@@ -315,7 +342,10 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
               className="flex w-full items-center justify-between text-[11px] font-bold text-slate-700"
             >
               <span>
-                📒 {custName || custPhone || custPhoto ? `Customer: ${custName || custPhone || 'Photo ✓'}` : '+ Add Customer Details for Register (Optional)'}
+                📒{' '}
+                {custName || custPhone || custPhoto || depositorName || requesterName || transferReceiverName
+                  ? `Customer: ${custName || depositorName || requesterName || transferReceiverName || custPhone || 'Photo ✓'}`
+                  : '+ Add Customer & Cross-Person Details (Optional)'}
               </span>
               <span className="text-blue-700">{custOpen ? 'Hide' : 'Expand'}</span>
             </button>
@@ -336,6 +366,29 @@ export const UpiPaymentModal: React.FC<UpiPaymentModalProps> = ({
                     onChange={(e) => setCustPhone(e.target.value)}
                     placeholder="Mobile Number"
                     className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={depositorName}
+                    onChange={(e) => setDepositorName(e.target.value)}
+                    placeholder="Jisne Karwaya / Cash Diya"
+                    className="h-9 rounded-lg border border-indigo-200 bg-white px-2.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={requesterName}
+                    onChange={(e) => setRequesterName(e.target.value)}
+                    placeholder="Jisne Mangwaya / Cash Liya"
+                    className="h-9 rounded-lg border border-indigo-200 bg-white px-2.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={transferReceiverName}
+                    onChange={(e) => setTransferReceiverName(e.target.value)}
+                    placeholder="Kisko Transfer Kiya"
+                    className="h-9 rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
                   />
                 </div>
                 <div className="flex items-center gap-2">

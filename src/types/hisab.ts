@@ -4,7 +4,14 @@ export type BucketType = 'bucket1' | 'bucket2' | 'bucket3';
 
 export type DatePeriod = 'today' | 'yesterday' | '7days' | '1month' | '1year' | 'custom';
 
-export type EntryMode = 'aeps' | 'dmt' | 'debit' | 'credit' | 'transfer';
+export type EntryMode =
+  | 'aeps'
+  | 'dmt'
+  | 'credit_card'
+  | 'debit_card'
+  | 'debit'
+  | 'credit'
+  | 'transfer';
 
 export type ItrClass = 'dukan_kharch' | 'loan_emi' | 'ghar_kharch' | 'party_other';
 
@@ -171,9 +178,13 @@ export interface ShopQrScanner {
   createdAt: string;
 }
 
-export type CustomerRegisterServiceType = 'AEPS' | 'UPI' | 'DMT';
+export type CustomerRegisterServiceType = 'AEPS' | 'UPI' | 'DMT' | 'CREDIT_CARD' | 'DEBIT_CARD';
 
 export type CustomerRegisterPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
+
+export type CardPayoutType = 'cash_diya' | 'account_transfer';
+
+export type TransferRecipientScope = 'same_customer' | 'other_person';
 
 export interface CustomerRegisterDraftMeta {
   customerName?: string;
@@ -182,6 +193,12 @@ export interface CustomerRegisterDraftMeta {
   customerPhotoDataUrl?: string;
   serviceType?: CustomerRegisterServiceType;
   kycCustomerId?: string;
+  depositorName?: string;
+  requesterName?: string;
+  transferReceiverName?: string;
+  payoutType?: CardPayoutType;
+  transferRecipientScope?: TransferRecipientScope;
+  cardInfo?: string;
 }
 
 export interface CustomerRegisterEntry {
@@ -197,6 +214,12 @@ export interface CustomerRegisterEntry {
   commission: number;
   portalOrMode: string;
   note?: string;
+  depositorName?: string;
+  requesterName?: string;
+  transferReceiverName?: string;
+  payoutType?: CardPayoutType;
+  transferRecipientScope?: TransferRecipientScope;
+  cardInfo?: string;
   staff: StaffMember;
   txId?: number;
   kycCustomerId?: string;

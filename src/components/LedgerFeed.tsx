@@ -102,6 +102,8 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
     { id: 'aeps_paypoint', label: '🏧 AEPS · PayPoint' },
     { id: 'aeps_spice', label: '🏧 AEPS · Spice Money' },
     { id: 'dmt_transfer', label: '💸 DMT Transfer' },
+    { id: 'credit_card', label: '💳 Credit Card' },
+    { id: 'debit_card', label: '💳 Debit Card' },
     { id: 'emitra_bill', label: '🏛️ e-Mitra / Bill Pay' },
   ];
 

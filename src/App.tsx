@@ -1637,6 +1637,7 @@ export default function App() {
     vyaparAccountId?: string;
     fromAccountId: string;
     toAccountId: string;
+    cardPayoutType?: 'cash_diya' | 'account_transfer';
     itrClass: ItrClass;
     loanPrincipal?: number;
     loanInterest?: number;
@@ -1658,6 +1659,7 @@ export default function App() {
     let insertTo = payload.toAccountId;
     let finalNote = (payload.note || '')
       .replace(/\s*\[Comm→(?:Cash|Vyapar):[^\]]+\]/gi, '')
+      .replace(/\s*\[SingleDir:(?:Cr|Dr)\]/gi, '')
       .trim();
     const changes: BalanceChangeRecord[] = [];
     const cashAcc = findCashGallaAccount(accountsRef.current);
@@ -1679,6 +1681,53 @@ export default function App() {
       }
       changes.push(await applyAccountDelta(payload.toAccountId, -amt));
       if (!finalNote) finalNote = 'AEPS Cash Withdrawal';
+    } else if (payload.mode === 'credit_card' || payload.mode === 'debit_card') {
+      const payout =
+        payload.cardPayoutType || payload.customerRegisterMeta?.payoutType || 'cash_diya';
+      const cardLabel = payload.mode === 'credit_card' ? 'Credit Card' : 'Debit Card';
+      if (payout === 'cash_diya') {
+        const fromIsCash = Boolean(cashAcc && payload.fromAccountId === cashAcc.id);
+        if (fromIsCash && addCommToCash) {
+          changes.push(await applyAccountDelta(payload.fromAccountId, amt - fee));
+          commCashAccId = payload.fromAccountId;
+        } else {
+          changes.push(await applyAccountDelta(payload.fromAccountId, amt));
+          if (addCommToCash && cashAcc) {
+            changes.push(await applyAccountDelta(cashAcc.id, -fee));
+            commCashAccId = cashAcc.id;
+          }
+        }
+        changes.push(await applyAccountDelta(payload.toAccountId, -amt));
+        if (!finalNote) finalNote = `${cardLabel} Withdrawal (Cash Diya)`;
+      } else {
+        const hasInternalTarget =
+          Boolean(payload.toAccountId) &&
+          payload.toAccountId !== '__external__' &&
+          payload.toAccountId !== payload.fromAccountId;
+        if (hasInternalTarget) {
+          const toIsCash = Boolean(cashAcc && payload.toAccountId === cashAcc.id);
+          changes.push(await applyAccountDelta(payload.fromAccountId, amt));
+          if (toIsCash && addCommToCash) {
+            changes.push(await applyAccountDelta(payload.toAccountId, -(amt + fee)));
+            commCashAccId = payload.toAccountId;
+          } else {
+            changes.push(await applyAccountDelta(payload.toAccountId, -amt));
+            if (addCommToCash && cashAcc) {
+              changes.push(await applyAccountDelta(cashAcc.id, -fee));
+              commCashAccId = cashAcc.id;
+            }
+          }
+        } else {
+          insertTo = insertFrom;
+          changes.push(await applyAccountDelta(insertFrom, amt));
+          if (addCommToCash && cashAcc) {
+            changes.push(await applyAccountDelta(cashAcc.id, -fee));
+            commCashAccId = cashAcc.id;
+          }
+          finalNote = `${finalNote || `${cardLabel} Account Transfer`} [SingleDir:Cr]`.trim();
+        }
+        if (!finalNote) finalNote = `${cardLabel} Account Transfer`;
+      }
     } else if (payload.mode === 'dmt') {
       const toIsCash = Boolean(cashAcc && payload.toAccountId === cashAcc.id);
       changes.push(await applyAccountDelta(payload.fromAccountId, amt));
@@ -1767,8 +1816,8 @@ export default function App() {
 
     if (fee > 0) {
       const tags = [
-        commCashAccId ? `[Comm→Cash:${commCashAccId}]` : '',
-        commVyaparAccId ? `[Comm→Vyapar:${commVyaparAccId}]` : '',
+        commCashAccId ? `[Comm→Cash:${commCashAccId}]` : '[Comm→Cash:NONE]',
+        commVyaparAccId ? `[Comm→Vyapar:${commVyaparAccId}]` : '[Comm→Vyapar:NONE]',
       ]
         .filter(Boolean)
         .join(' ');
@@ -1886,11 +1935,28 @@ export default function App() {
         })
         .catch(() => {});
 
-      const portalName =
-        (payload.mode === 'aeps'
+      const isCardCashDiya =
+        (payload.mode === 'credit_card' || payload.mode === 'debit_card') &&
+        (payload.cardPayoutType || payload.customerRegisterMeta?.payoutType || 'cash_diya') ===
+          'cash_diya';
+      const basePortalName =
+        (payload.mode === 'aeps' || isCardCashDiya
           ? accountsRef.current.find((a) => a.id === payload.toAccountId)?.name
           : accountsRef.current.find((a) => a.id === payload.fromAccountId)?.name) ||
         payload.source;
+      const portalSuffix =
+        payload.mode === 'credit_card' || payload.mode === 'debit_card'
+          ? isCardCashDiya
+            ? 'Cash Diya'
+            : 'A/c Transfer'
+          : '';
+      const portalName = [
+        basePortalName,
+        portalSuffix,
+        payload.customerRegisterMeta?.cardInfo,
+      ]
+        .filter(Boolean)
+        .join(' · ');
       const regEval = evaluateCustomerRegisterEligibility({
         modeOrFlow: payload.mode,
         itrClass: payload.itrClass,
@@ -1927,11 +1993,28 @@ export default function App() {
     }
 
     if (payload.customerRegisterMeta) {
-      const portalName =
-        (payload.mode === 'aeps'
+      const isCardCashDiya =
+        (payload.mode === 'credit_card' || payload.mode === 'debit_card') &&
+        (payload.cardPayoutType || payload.customerRegisterMeta?.payoutType || 'cash_diya') ===
+          'cash_diya';
+      const basePortalName =
+        (payload.mode === 'aeps' || isCardCashDiya
           ? accountsRef.current.find((a) => a.id === payload.toAccountId)?.name
           : accountsRef.current.find((a) => a.id === payload.fromAccountId)?.name) ||
         payload.source;
+      const portalSuffix =
+        payload.mode === 'credit_card' || payload.mode === 'debit_card'
+          ? isCardCashDiya
+            ? 'Cash Diya'
+            : 'A/c Transfer'
+          : '';
+      const portalName = [
+        basePortalName,
+        portalSuffix,
+        payload.customerRegisterMeta?.cardInfo,
+      ]
+        .filter(Boolean)
+        .join(' · ');
       const regEval = evaluateCustomerRegisterEligibility({
         modeOrFlow: payload.mode,
         itrClass: payload.itrClass,

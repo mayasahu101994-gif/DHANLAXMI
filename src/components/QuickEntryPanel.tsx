@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type {
   BalanceChangeRecord,
+  CardPayoutType,
   CustomerRegisterDraftMeta,
   EntryMode,
   ItrClass,
@@ -28,6 +29,7 @@ import type {
   ShopQrScanner,
   ShopTransaction,
   StaffMember,
+  TransferRecipientScope,
   WalkInCustomer,
 } from '../types/hisab';
 import { callGeminiExtract } from '../lib/geminiClient';
@@ -57,6 +59,8 @@ export type KioskPresetId =
   | 'aeps_paypoint'
   | 'aeps_spice'
   | 'dmt_transfer'
+  | 'credit_card'
+  | 'debit_card'
   | 'emitra_bill';
 
 interface QuickEntryPanelProps {
@@ -85,6 +89,7 @@ interface QuickEntryPanelProps {
     vyaparAccountId?: string;
     fromAccountId: string;
     toAccountId: string;
+    cardPayoutType?: CardPayoutType;
     itrClass: ItrClass;
     loanPrincipal?: number;
     loanInterest?: number;
@@ -153,6 +158,16 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [note, setNote] = useState('');
   const [customerQuickInfo, setCustomerQuickInfo] = useState('');
 
+  // Card Withdrawal / Transfer + Cross-Person Role State
+  const [cardPayoutType, setCardPayoutType] = useState<CardPayoutType>('cash_diya');
+  const [transferRecipientScope, setTransferRecipientScope] =
+    useState<TransferRecipientScope>('same_customer');
+  const [cardInfoText, setCardInfoText] = useState('');
+  const [depositorName, setDepositorName] = useState('');
+  const [requesterName, setRequesterName] = useState('');
+  const [transferReceiverName, setTransferReceiverName] = useState('');
+  const [crossPersonOpen, setCrossPersonOpen] = useState(false);
+
   // Optional Customer KYC Drawer + Quick Lookup
   const [kycOpen, setKycOpen] = useState(false);
   const [loadedKycId, setLoadedKycId] = useState<string | undefined>(undefined);
@@ -197,6 +212,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [upiQuickCustPhone, setUpiQuickCustPhone] = useState('');
   const [upiQuickCustIdRef, setUpiQuickCustIdRef] = useState('');
   const [upiQuickCustPhoto, setUpiQuickCustPhoto] = useState('');
+  const [upiQuickDepositor, setUpiQuickDepositor] = useState('');
+  const [upiQuickRequester, setUpiQuickRequester] = useState('');
+  const [upiQuickTransferReceiver, setUpiQuickTransferReceiver] = useState('');
 
   const receiptInputRef = useRef<HTMLInputElement>(null);
   const kycPhotoRef = useRef<HTMLInputElement>(null);
@@ -208,9 +226,36 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     [accounts]
   );
 
+  const defaultCardPortal = useMemo(
+    () =>
+      accounts.find((a) =>
+        ['pos', 'swipe', 'bharatpe', 'paypoint', 'sbi bank', 'upi bank'].some((kw) =>
+          a.name.toLowerCase().includes(kw)
+        )
+      )?.id || defaultPortal,
+    [accounts, defaultPortal]
+  );
+
+  const isCardMode = mode === 'credit_card' || mode === 'debit_card';
   const effectiveFrom =
-    fromAcc || (mode === 'aeps' || mode === 'debit' || mode === 'credit' ? defaultCash : defaultPortal);
-  const effectiveTo = toAcc || (mode === 'aeps' ? defaultPortal : defaultCash);
+    fromAcc ||
+    (mode === 'aeps' ||
+    mode === 'debit' ||
+    mode === 'credit' ||
+    (isCardMode && cardPayoutType === 'cash_diya')
+      ? defaultCash
+      : isCardMode
+      ? defaultCardPortal
+      : defaultPortal);
+  const effectiveTo =
+    toAcc ||
+    (mode === 'aeps'
+      ? defaultPortal
+      : isCardMode && cardPayoutType === 'cash_diya'
+      ? defaultCardPortal
+      : isCardMode && cardPayoutType === 'account_transfer'
+      ? '__external__'
+      : defaultCash);
   const effectivePaidFrom = paidFromAcc || defaultCash;
   const effectiveLoanLiability = loanLiabilityAcc || defaultLoanAcc;
   const activeScanner =
@@ -265,6 +310,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       !note ||
       note.startsWith('AEPS · ') ||
       note === 'DMT Money Transfer' ||
+      note === 'Credit Card Withdrawal' ||
+      note === 'Debit Card Withdrawal' ||
       note === 'e-Mitra / Bill Pay';
     if (preset === 'aeps_sbi') {
       setMode('aeps');
@@ -290,6 +337,20 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       setToAcc(defaultCash);
       setCustService('DMT Money Transfer');
       if (isDefaultPresetNote) setNote('DMT Money Transfer');
+    } else if (preset === 'credit_card') {
+      setMode('credit_card');
+      setCardPayoutType('cash_diya');
+      setFromAcc(defaultCash);
+      setToAcc(defaultCardPortal);
+      setCustService('Credit Card Withdrawal');
+      if (isDefaultPresetNote) setNote('Credit Card Withdrawal');
+    } else if (preset === 'debit_card') {
+      setMode('debit_card');
+      setCardPayoutType('cash_diya');
+      setFromAcc(defaultCash);
+      setToAcc(defaultCardPortal);
+      setCustService('Debit Card Withdrawal');
+      if (isDefaultPresetNote) setNote('Debit Card Withdrawal');
     } else if (preset === 'emitra_bill') {
       setMode('dmt');
       setFromAcc(findAccountByKeywords(['e-mitra', 'emitra', 'cms']));
@@ -356,6 +417,16 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       setFromAcc(defaultPortal);
       setToAcc(defaultCash);
       setCustService('DMT Money Transfer');
+    } else if (nextMode === 'credit_card' || nextMode === 'debit_card') {
+      const lbl = nextMode === 'credit_card' ? 'Credit Card' : 'Debit Card';
+      if (cardPayoutType === 'cash_diya') {
+        setFromAcc(defaultCash);
+        setToAcc(defaultCardPortal);
+      } else {
+        setFromAcc(defaultCardPortal);
+        setToAcc('__external__');
+      }
+      setCustService(`${lbl} ${cardPayoutType === 'cash_diya' ? 'Cash Withdrawal' : 'Account Transfer'}`);
     } else if (nextMode === 'debit') {
       setFromAcc(defaultCash);
       setToAcc(accounts.find((a) => getAccountBucket(a) === 'bucket2')?.id || defaultCash);
@@ -367,6 +438,20 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     } else {
       setFromAcc(defaultPortal);
       setToAcc(defaultCash);
+    }
+  };
+
+  const handleCardPayoutSwitch = (nextPayout: CardPayoutType) => {
+    setCardPayoutType(nextPayout);
+    const lbl = mode === 'credit_card' ? 'Credit Card' : 'Debit Card';
+    if (nextPayout === 'cash_diya') {
+      setFromAcc(defaultCash);
+      setToAcc(defaultCardPortal);
+      setCustService(`${lbl} Cash Withdrawal`);
+    } else {
+      setFromAcc(defaultCardPortal);
+      setToAcc('__external__');
+      setCustService(`${lbl} Account Transfer`);
     }
   };
 
@@ -509,6 +594,10 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     setLoanInterest('');
     setNote('');
     setCustomerQuickInfo('');
+    setCardInfoText('');
+    setDepositorName('');
+    setRequesterName('');
+    setTransferReceiverName('');
     setLoadedKycId(undefined);
     setLoadedKycSupabaseId(undefined);
     setCustName('');
@@ -539,9 +628,19 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     submitLockRef.current = true;
     setSubmitting(true);
     try {
+      const isCardEntry = resolvedMode === 'credit_card' || resolvedMode === 'debit_card';
+      const resolvedCardLabel = resolvedMode === 'credit_card' ? 'Credit Card' : 'Debit Card';
       const sourceMap: Record<EntryMode, string> = {
         aeps: 'AEPS Cash Withdrawal',
         dmt: 'DMT Money Transfer',
+        credit_card:
+          cardPayoutType === 'cash_diya'
+            ? 'Credit Card Withdrawal (Cash Diya)'
+            : 'Credit Card Account Transfer',
+        debit_card:
+          cardPayoutType === 'cash_diya'
+            ? 'Debit Card Withdrawal (Cash Diya)'
+            : 'Debit Card Account Transfer',
         debit:
           itrClass === 'loan_emi'
             ? 'DEBIT (Dr.) — Loan EMI & Byaj'
@@ -554,6 +653,11 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         transfer: 'Account Transfer',
       };
 
+      const cleanDepositor = depositorName.trim();
+      const cleanRequester = requesterName.trim();
+      const cleanTransferReceiver = transferReceiverName.trim();
+      const cleanCardInfo = cardInfoText.trim();
+
       const hasRegisterMeta = Boolean(
         custName.trim() ||
           custPhone.trim() ||
@@ -563,12 +667,43 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           cleanFullAadhaar ||
           custJanAadhaar.trim() ||
           custPan.trim() ||
+          cleanDepositor ||
+          cleanRequester ||
+          cleanTransferReceiver ||
           loadedKycId
       );
 
       const quickParsed = parseQuickCustomerText(customerQuickInfo);
-      const regName = custName.trim() || quickParsed.name || undefined;
+      const regName =
+        custName.trim() ||
+        quickParsed.name ||
+        cleanDepositor ||
+        cleanRequester ||
+        cleanTransferReceiver ||
+        undefined;
       const regPhone = custPhone.trim() || quickParsed.phone || undefined;
+
+      const isCustomerServiceMode =
+        resolvedMode === 'aeps' ||
+        resolvedMode === 'dmt' ||
+        resolvedMode === 'credit_card' ||
+        resolvedMode === 'debit_card';
+
+      const regServiceType =
+        resolvedMode === 'aeps'
+          ? 'AEPS'
+          : resolvedMode === 'dmt'
+          ? 'DMT'
+          : resolvedMode === 'credit_card'
+          ? 'CREDIT_CARD'
+          : resolvedMode === 'debit_card'
+          ? 'DEBIT_CARD'
+          : undefined;
+
+      const showTransferReceiver =
+        resolvedMode === 'dmt' ||
+        (isCardEntry && cardPayoutType === 'account_transfer') ||
+        Boolean(cleanTransferReceiver);
 
       const postResult = await onPostEntry({
         mode: resolvedMode,
@@ -578,7 +713,13 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         includeCommissionInVyapar: parsedFee > 0 ? includeCommInVyapar : false,
         vyaparAccountId: vyaparAcc?.id,
         fromAccountId: effectiveFrom,
-        toAccountId: resolvedMode === 'debit' || resolvedMode === 'credit' ? effectiveFrom : effectiveTo,
+        toAccountId:
+          resolvedMode === 'debit' || resolvedMode === 'credit'
+            ? effectiveFrom
+            : isCardEntry && cardPayoutType === 'account_transfer' && effectiveTo === '__external__'
+            ? effectiveFrom
+            : effectiveTo,
+        cardPayoutType: isCardEntry ? cardPayoutType : undefined,
         itrClass,
         loanPrincipal: pPrincipal,
         loanInterest: pInterest,
@@ -588,7 +729,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         source: sourceMap[resolvedMode],
         kycCustomer: hasKyc ? buildKycPayload(finalAmt, combinedNote, cleanFullAadhaar) : undefined,
         customerRegisterMeta:
-          hasRegisterMeta && (resolvedMode === 'aeps' || resolvedMode === 'dmt')
+          hasRegisterMeta && isCustomerServiceMode
             ? {
                 customerName: regName,
                 customerPhone: regPhone,
@@ -602,8 +743,23 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     ? `PAN:${custPan.trim().toUpperCase()}`
                     : undefined),
                 customerPhotoDataUrl: custPhoto || undefined,
-                serviceType: resolvedMode === 'aeps' ? 'AEPS' : 'DMT',
+                serviceType: regServiceType,
                 kycCustomerId: loadedKycId,
+                depositorName: cleanDepositor || undefined,
+                requesterName: cleanRequester || undefined,
+                transferReceiverName: showTransferReceiver ? cleanTransferReceiver || undefined : undefined,
+                payoutType: isCardEntry
+                  ? cardPayoutType
+                  : resolvedMode === 'aeps'
+                  ? 'cash_diya'
+                  : resolvedMode === 'dmt'
+                  ? 'account_transfer'
+                  : undefined,
+                transferRecipientScope:
+                  isCardEntry && cardPayoutType === 'account_transfer'
+                    ? transferRecipientScope
+                    : undefined,
+                cardInfo: isCardEntry ? cleanCardInfo || resolvedCardLabel : undefined,
               }
             : undefined,
       });
@@ -644,13 +800,19 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         const partyLabel =
           custName.trim() ||
           customerQuickInfo.trim() ||
+          cleanDepositor ||
+          cleanRequester ||
           (resolvedMode === 'debit' || resolvedMode === 'credit'
             ? fromAccObj?.name
             : toAccObj?.name) ||
           'Shop Entry';
         const fromBucket = fromAccObj ? getAccountBucket(fromAccObj) : 'bucket1';
         const dir: 'outgoing' | 'incoming' | 'transfer' =
-          resolvedMode === 'aeps' || resolvedMode === 'dmt' || resolvedMode === 'transfer'
+          resolvedMode === 'aeps' ||
+          resolvedMode === 'dmt' ||
+          resolvedMode === 'transfer' ||
+          resolvedMode === 'credit_card' ||
+          resolvedMode === 'debit_card'
             ? 'transfer'
             : resolvedMode === 'debit'
             ? itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch' || itrClass === 'loan_emi'
@@ -756,8 +918,31 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       return;
     }
 
-    const combinedNote = [customerQuickInfo.trim(), note.trim()].filter(Boolean).join(' · ');
-    const hasKyc = Boolean(custName.trim() || custPhone.trim() || custPhoto || loadedKycId);
+    const roleNoteParts = [
+      cardInfoText.trim() ? `Card: ${cardInfoText.trim()}` : '',
+      depositorName.trim() ? `Karwaya/Cash Diya: ${depositorName.trim()}` : '',
+      requesterName.trim() ? `Mangwaya/Cash Liya: ${requesterName.trim()}` : '',
+      transferReceiverName.trim() ? `Transfer To: ${transferReceiverName.trim()}` : '',
+      mode === 'credit_card' || mode === 'debit_card'
+        ? cardPayoutType === 'cash_diya'
+          ? 'Payout: Cash Diya'
+          : `Payout: Account Transfer (${
+              transferRecipientScope === 'same_customer' ? 'Same Customer' : 'Other Person'
+            })`
+        : '',
+    ].filter(Boolean);
+    const combinedNote = [customerQuickInfo.trim(), ...roleNoteParts, note.trim()]
+      .filter(Boolean)
+      .join(' · ');
+    const hasKyc = Boolean(
+      custName.trim() ||
+        custPhone.trim() ||
+        custPhoto ||
+        loadedKycId ||
+        depositorName.trim() ||
+        requesterName.trim() ||
+        transferReceiverName.trim()
+    );
     const cleanFullAadhaar = custAadhaarFull.replace(/\D/g, '').slice(0, 12);
 
     if ((mode === 'debit' || mode === 'credit') && !(mode === 'debit' && itrClass === 'loan_emi')) {
@@ -779,7 +964,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       return;
     }
 
-    // Whenever Commission > 0 on AEPS / DMT / Transfer, confirm with "क्या यह सही है?" preview for Cash Galla + Vyapar
+    // Whenever Commission > 0 on AEPS / DMT / Credit Card / Debit Card / Transfer, confirm with "क्या यह सही है?" preview for Cash Galla + Vyapar
     if (parsedFee > 0) {
       setPendingCommissionFormConfirm({
         resolvedMode: mode,
@@ -847,6 +1032,16 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     if (submitting) return 'Saving to Live Supabase...';
     if (mode === 'aeps') return 'Save Cash Withdrawal (AEPS / UPI)';
     if (mode === 'dmt') return 'Save Money Transfer (DMT / UPI)';
+    if (mode === 'credit_card') {
+      return cardPayoutType === 'cash_diya'
+        ? 'Save Credit Card Withdrawal (Cash Diya)'
+        : 'Save Credit Card Account Transfer';
+    }
+    if (mode === 'debit_card') {
+      return cardPayoutType === 'cash_diya'
+        ? 'Save Debit Card Withdrawal (Cash Diya)'
+        : 'Save Debit Card Account Transfer';
+    }
     if (mode === 'debit') return 'Save DEBIT (Diya / Kharch)';
     if (mode === 'credit') return 'Save CREDIT (Aaya / Jama)';
     return 'Save TRANSFER (Khate Se Khate)';
@@ -857,6 +1052,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     { id: 'aeps_paypoint', label: '🏧 AEPS · PayPoint' },
     { id: 'aeps_spice', label: '🏧 AEPS · Spice Money' },
     { id: 'dmt_transfer', label: '💸 DMT Transfer' },
+    { id: 'credit_card', label: '💳 Credit Card' },
+    { id: 'debit_card', label: '💳 Debit Card' },
     { id: 'emitra_bill', label: '🏛️ e-Mitra / Bill Pay' },
   ];
 
@@ -1004,13 +1201,13 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         </div>
       )}
 
-      {/* 5-Mode Selector (Exact 2-Row Layout) */}
+      {/* Mode Selector (Customer Kiosk Row: AEPS, DMT, Credit Card, Debit Card + Direct Ledger Row) */}
       <div className="mt-4 space-y-2">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
           <button
             type="button"
             onClick={() => handleModeSwitch('aeps')}
-            className={`min-h-[42px] rounded-xl px-4 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
+            className={`min-h-[42px] rounded-xl px-3 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
               upiQuickMode === 'none' && mode === 'aeps'
                 ? 'border-teal-700 bg-teal-700 text-white'
                 : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -1021,13 +1218,35 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           <button
             type="button"
             onClick={() => handleModeSwitch('dmt')}
-            className={`min-h-[42px] rounded-xl px-4 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
+            className={`min-h-[42px] rounded-xl px-3 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
               upiQuickMode === 'none' && mode === 'dmt'
                 ? 'border-blue-700 bg-blue-700 text-white'
                 : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
             }`}
           >
             💸 Money Transfer (DMT / UPI)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('credit_card')}
+            className={`min-h-[42px] rounded-xl px-3 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
+              upiQuickMode === 'none' && mode === 'credit_card'
+                ? 'border-amber-700 bg-amber-700 text-white'
+                : 'border-amber-200 bg-amber-50/50 text-amber-900 hover:bg-amber-100/70'
+            }`}
+          >
+            💳 Credit Card (Cash / Transfer)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('debit_card')}
+            className={`min-h-[42px] rounded-xl px-3 py-2 text-xs font-bold transition-colors border whitespace-nowrap ${
+              upiQuickMode === 'none' && mode === 'debit_card'
+                ? 'border-cyan-700 bg-cyan-700 text-white'
+                : 'border-cyan-200 bg-cyan-50/50 text-cyan-900 hover:bg-cyan-100/70'
+            }`}
+          >
+            💳 Debit Card (Cash / Transfer)
           </button>
         </div>
 
@@ -1523,6 +1742,32 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
               />
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <input
+                type="text"
+                value={upiQuickDepositor}
+                onChange={(e) => setUpiQuickDepositor(e.target.value)}
+                placeholder="Jisne Cash Diya / Karwaya (Depositor)"
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+              />
+              <input
+                type="text"
+                value={upiQuickRequester}
+                onChange={(e) => setUpiQuickRequester(e.target.value)}
+                placeholder="Jisne Mangwaya / Cash Liya (Requester)"
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+              />
+              {upiQuickMode === 'upi_debit' && (
+                <input
+                  type="text"
+                  value={upiQuickTransferReceiver}
+                  onChange={(e) => setUpiQuickTransferReceiver(e.target.value)}
+                  placeholder="Kisko Transfer Kiya (Beneficiary)"
+                  className="h-9 rounded-lg border border-blue-200 bg-blue-50/30 px-2.5 text-xs"
+                />
+              )}
+            </div>
           </div>
 
           <div className="flex justify-end">
@@ -1538,17 +1783,42 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   upiQuickCustName.trim() ||
                     upiQuickCustPhone.trim() ||
                     upiQuickCustIdRef.trim() ||
-                    upiQuickCustPhoto
+                    upiQuickCustPhoto ||
+                    upiQuickDepositor.trim() ||
+                    upiQuickRequester.trim() ||
+                    upiQuickTransferReceiver.trim()
                 );
-                const regMeta = hasRegCust
+                const regMeta: CustomerRegisterDraftMeta | undefined = hasRegCust
                   ? {
-                      customerName: upiQuickCustName.trim() || undefined,
+                      customerName:
+                        upiQuickCustName.trim() ||
+                        upiQuickDepositor.trim() ||
+                        upiQuickRequester.trim() ||
+                        upiQuickTransferReceiver.trim() ||
+                        undefined,
                       customerPhone: upiQuickCustPhone.trim() || undefined,
                       idOrRef: upiQuickCustIdRef.trim() || undefined,
                       customerPhotoDataUrl: upiQuickCustPhoto || undefined,
                       serviceType: 'UPI' as const,
+                      depositorName: upiQuickDepositor.trim() || undefined,
+                      requesterName: upiQuickRequester.trim() || undefined,
+                      transferReceiverName:
+                        upiQuickMode === 'upi_debit'
+                          ? upiQuickTransferReceiver.trim() || undefined
+                          : undefined,
                     }
                   : undefined;
+
+                const upiCrossNote = [
+                  upiQuickNote.trim(),
+                  upiQuickDepositor.trim() ? `Karwaya: ${upiQuickDepositor.trim()}` : '',
+                  upiQuickRequester.trim() ? `Mangwaya: ${upiQuickRequester.trim()}` : '',
+                  upiQuickMode === 'upi_debit' && upiQuickTransferReceiver.trim()
+                    ? `Transfer To: ${upiQuickTransferReceiver.trim()}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
 
                 if (upiQuickMode === 'scanner_credit') {
                   const targetAccId = effectiveScannerCreditDest;
@@ -1567,20 +1837,24 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     purposeType: gallaId ? 'scanner_galla_deduct' : undefined,
                     amount: amt,
                     note:
-                      upiQuickNote.trim() ||
+                      upiCrossNote ||
                       `QR Payment received → ${destName}${gallaId ? ` (Cash Galla Deducted −₹${amt})` : ''}`,
                     timestamp: new Date().toISOString(),
                     customerRegisterMeta: regMeta,
                     kycCustomer: hasRegCust
                       ? {
-                          name: upiQuickCustName.trim() || `Customer (${upiQuickCustPhone.trim() || upiQuickCustIdRef.trim()})`,
+                          name:
+                            upiQuickCustName.trim() ||
+                            upiQuickDepositor.trim() ||
+                            upiQuickRequester.trim() ||
+                            `Customer (${upiQuickCustPhone.trim() || upiQuickCustIdRef.trim()})`,
                           phone: upiQuickCustPhone.trim(),
                           aadhaarLast4: '',
                           pan: '',
                           serviceType: 'UPI Scanner Receipt',
                           amount: amt,
                           photoDataUrl: upiQuickCustPhoto || '',
-                          note: upiQuickNote.trim(),
+                          note: upiCrossNote,
                           staff,
                           accountId: targetAccId,
                         }
@@ -1605,19 +1879,24 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     includeCommissionInCashGalla: quickFee > 0 && upiQuickIncludeCashComm,
                     includeCommissionInVyapar: quickFee > 0 && upiQuickIncludeVyaparComm,
                     vyaparAccountId: vyaparAcc?.id,
-                    note: upiQuickNote.trim() || (cashTarget ? 'Money Transfer / UPI Out' : 'Outgoing UPI Transfer'),
+                    note: upiCrossNote || (cashTarget ? 'Money Transfer / UPI Out' : 'Outgoing UPI Transfer'),
                     timestamp: new Date().toISOString(),
                     customerRegisterMeta: regMeta,
                     kycCustomer: hasRegCust
                       ? {
-                          name: upiQuickCustName.trim() || `Customer (${upiQuickCustPhone.trim() || upiQuickCustIdRef.trim()})`,
+                          name:
+                            upiQuickCustName.trim() ||
+                            upiQuickDepositor.trim() ||
+                            upiQuickRequester.trim() ||
+                            upiQuickTransferReceiver.trim() ||
+                            `Customer (${upiQuickCustPhone.trim() || upiQuickCustIdRef.trim()})`,
                           phone: upiQuickCustPhone.trim(),
                           aadhaarLast4: '',
                           pan: '',
                           serviceType: 'UPI Transfer',
                           amount: amt,
                           photoDataUrl: upiQuickCustPhoto || '',
-                          note: upiQuickNote.trim(),
+                          note: upiCrossNote,
                           staff,
                           accountId: effectiveUpiDebitFrom,
                         }
@@ -1631,6 +1910,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 setUpiQuickCustPhone('');
                 setUpiQuickCustIdRef('');
                 setUpiQuickCustPhoto('');
+                setUpiQuickDepositor('');
+                setUpiQuickRequester('');
+                setUpiQuickTransferReceiver('');
                 setUpiQuickManualExternal(false);
                 setUpiQuickIncludeCashComm(true);
                 setUpiQuickIncludeVyaparComm(true);
@@ -1784,7 +2066,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     type="text"
                     value={custJanAadhaar}
                     onChange={(e) => setCustJanAadhaar(e.target.value)}
-                    placeholder="ID / Aadhaar last 4 / UTR"
+                    placeholder="ID / Aadhaar / UTR Ref"
                     className="h-8 flex-1 rounded-lg border border-slate-300 px-2.5 font-mono text-[11px]"
                   />
                   <button
@@ -1813,20 +2095,20 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             <div>
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-slate-700">
-                  Select Portal / App (DMT / UPI) — CREDIT (Cr.) Portal − · DEBIT (Dr.) Cash Galla +
+                  1. From Portal / UPI / Bank (Cr. − Money Out) · 2. Cash Received In (Dr. +)
                 </label>
                 <span
-                  className={`font-mono text-xs font-bold tabular-nums ${
-                    cashGallaVisual ? cashGallaVisual.textClass : 'text-slate-600'
+                  className={`inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                    cashGallaVisual ? cashGallaVisual.textClass : 'text-slate-700'
                   }`}
                 >
-                  Cash Galla: {cashGallaVisual ? formatRawBalance(cashGallaVisual.raw) : '₹0'}
+                  💵 Cash Galla: {cashGallaVisual ? formatRawBalance(cashGallaVisual.raw) : '₹0'}
                 </span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div className="md:col-span-2">
-                  <label className="mb-1 block text-[11px] font-bold text-slate-700">
-                    1. From Portal / UPI / Bank Account (Cr. −)
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-rose-800">
+                    1. From Portal / UPI / Bank (Cr. −)
                   </label>
                   <select
                     value={effectiveFrom}
@@ -1839,7 +2121,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 <div>
                   <div className="mb-1 flex items-center justify-between gap-1">
                     <label className="text-[11px] font-bold text-blue-800">
-                      2. To Cash Galla / Account (+Dr.)
+                      2. Cash Received In / Target A/c (+Dr.)
                     </label>
                     {defaultCashAcc && effectiveTo !== defaultCashAcc.id && (
                       <button
@@ -1847,18 +2129,17 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                         onClick={() => setToAcc(defaultCashAcc.id)}
                         className="rounded border border-blue-300 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-900 hover:bg-blue-100"
                       >
-                        💵 Cash Galla
+                        Reset Cash Galla
                       </button>
                     )}
                   </div>
                   <select
                     value={effectiveTo}
                     onChange={(e) => setToAcc(e.target.value)}
-                    aria-label="Cash Received In Account"
-                    className={`h-11 w-full rounded-xl border px-3 text-xs font-semibold ${
+                    className={`h-11 w-full rounded-xl border px-3 text-sm font-semibold ${
                       defaultCashAcc && effectiveTo === defaultCashAcc.id
-                        ? 'border-blue-400 bg-blue-50/60 text-blue-950'
-                        : 'border-slate-300 bg-slate-50 text-slate-700'
+                        ? 'border-blue-400 bg-blue-50/50 text-blue-950'
+                        : 'border-slate-300 bg-white text-slate-900'
                     }`}
                   >
                     {accounts.map(renderAccountOption)}
@@ -1870,15 +2151,21 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Amount (₹)
+                  Transfer Amount (₹)
                 </label>
                 <input
                   type="number"
                   min="1"
                   step="any"
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="e.g. 10000"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAmount(val);
+                    if (Number(val || 0) > 0 && !toAcc && defaultCashAcc && effectiveFrom !== defaultCashAcc.id) {
+                      setToAcc(defaultCashAcc.id);
+                    }
+                  }}
+                  placeholder="e.g. 5000"
                   className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm font-semibold text-slate-900"
                 />
               </div>
@@ -1893,7 +2180,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   step="any"
                   value={fee}
                   onChange={(e) => setFee(e.target.value)}
-                  placeholder="e.g. 100"
+                  placeholder="e.g. 50"
                   className="h-11 w-full rounded-xl border border-slate-300 px-3 font-mono text-sm text-slate-900"
                 />
                 <div className="mt-1.5 flex flex-wrap gap-1">
@@ -1904,7 +2191,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                       onClick={() => setFee(String(val))}
                       className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
                         Number(fee) === val && fee !== ''
-                          ? 'border-blue-600 bg-blue-50 text-blue-800'
+                          ? 'border-indigo-700 bg-indigo-50 text-indigo-800'
                           : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                       }`}
                     >
@@ -1939,7 +2226,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                     type="text"
                     value={custJanAadhaar}
                     onChange={(e) => setCustJanAadhaar(e.target.value)}
-                    placeholder="ID / Aadhaar / UTR Ref"
+                    placeholder="ID / A/c No. / UTR Ref"
                     className="h-8 flex-1 rounded-lg border border-slate-300 px-2.5 font-mono text-[11px]"
                   />
                   <button
@@ -1960,6 +2247,342 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {(mode === 'credit_card' || mode === 'debit_card') && (
+          <div className="space-y-3 rounded-xl border border-amber-200/80 bg-amber-50/30 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-900">
+                  {mode === 'credit_card'
+                    ? '💳 Credit Card Withdrawal / Account Transfer'
+                    : '💳 Debit Card Withdrawal / Account Transfer'}
+                </span>
+                <span
+                  className={`font-mono text-xs font-bold tabular-nums ${
+                    cashGallaVisual ? cashGallaVisual.textClass : 'text-slate-600'
+                  }`}
+                >
+                  Cash Galla: {cashGallaVisual ? formatRawBalance(cashGallaVisual.raw) : '₹0'}
+                </span>
+              </div>
+
+              {/* Payout Choice: Cash Diya vs Account Transfer */}
+              <div className="flex items-center gap-1 rounded-xl bg-white p-1 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => handleCardPayoutSwitch('cash_diya')}
+                  className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold transition-colors ${
+                    cardPayoutType === 'cash_diya'
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  💵 Cash Diya (Cash Out)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCardPayoutSwitch('account_transfer')}
+                  className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-bold transition-colors ${
+                    cardPayoutType === 'account_transfer'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  🏦 Account Transfer
+                </button>
+              </div>
+            </div>
+
+            {cardPayoutType === 'cash_diya' ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="md:col-span-2">
+                  <label className="mb-1 block text-[11px] font-bold text-teal-800">
+                    1. Settlement Portal / Bank / Card Account (+Dr. Balance Aaya)
+                  </label>
+                  <select
+                    value={effectiveTo}
+                    onChange={(e) => setToAcc(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-teal-300 bg-white px-3 text-sm font-semibold text-slate-900"
+                  >
+                    {accounts.map(renderAccountOption)}
+                  </select>
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-1">
+                    <label className="text-[11px] font-bold text-rose-800">
+                      2. Cash Diya From (Cash Galla −)
+                    </label>
+                    {defaultCashAcc && effectiveFrom !== defaultCashAcc.id && (
+                      <button
+                        type="button"
+                        onClick={() => setFromAcc(defaultCashAcc.id)}
+                        className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        Reset Cash Galla
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    value={effectiveFrom}
+                    onChange={(e) => setFromAcc(e.target.value)}
+                    className={`h-11 w-full rounded-xl border px-3 text-xs font-semibold ${
+                      defaultCashAcc && effectiveFrom === defaultCashAcc.id
+                        ? 'border-amber-400 bg-amber-50/70 text-amber-950'
+                        : 'border-slate-300 bg-white text-slate-800'
+                    }`}
+                  >
+                    {accounts.map(renderAccountOption)}
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold text-slate-700">Transfer To Whose Account?</span>
+                  <button
+                    type="button"
+                    onClick={() => setTransferRecipientScope('same_customer')}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                      transferRecipientScope === 'same_customer'
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-300 bg-white text-slate-700'
+                    }`}
+                  >
+                    👤 Same Customer Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTransferRecipientScope('other_person')}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                      transferRecipientScope === 'other_person'
+                        ? 'border-indigo-700 bg-indigo-700 text-white'
+                        : 'border-slate-300 bg-white text-slate-700'
+                    }`}
+                  >
+                    👥 Another Person&apos;s Account
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                      1. Paid From Card / Bank / Portal (Cr. −)
+                    </label>
+                    <select
+                      value={effectiveFrom}
+                      onChange={(e) => setFromAcc(e.target.value)}
+                      className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900"
+                    >
+                      {accounts.map(renderAccountOption)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-blue-800">
+                      2. Destination (External Bank/UPI OR Shop Khata +Dr.)
+                    </label>
+                    <select
+                      value={effectiveTo}
+                      onChange={(e) => setToAcc(e.target.value)}
+                      className="h-11 w-full rounded-xl border border-blue-300 bg-white px-3 text-sm font-semibold text-slate-900"
+                    >
+                      <option value="__external__">
+                        🏦 External {transferRecipientScope === 'same_customer' ? "Customer's" : "Other Person's"} Bank / UPI Account (Cr. − Only)
+                      </option>
+                      {accounts
+                        .filter((a) => a.id !== effectiveFrom)
+                        .map(renderAccountOption)}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-start">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  Amount (₹) *
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder="e.g. 5000"
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm font-semibold text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  Commission / Fee (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={fee}
+                  onChange={(e) => setFee(e.target.value)}
+                  placeholder="e.g. 100"
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900"
+                />
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {FEE_CHIPS.map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setFee(String(val))}
+                      className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
+                        Number(fee) === val && fee !== ''
+                          ? 'border-amber-700 bg-amber-100 text-amber-900'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      ₹{val}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  Card Bank / Last 4 (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={cardInfoText}
+                  onChange={(e) => setCardInfoText(e.target.value)}
+                  placeholder="e.g. HDFC Visa *4321"
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-900"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-600">
+                    Customer Name / Mobile (Register)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setKycLookupOpen(true)}
+                    className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                  >
+                    🔍 Lookup KYC
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={customerQuickInfo}
+                  onChange={(e) => setCustomerQuickInfo(e.target.value)}
+                  placeholder="Name / Mobile (logs to Register)"
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
+                />
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={custJanAadhaar}
+                    onChange={(e) => setCustJanAadhaar(e.target.value)}
+                    placeholder="ID / Aadhaar / UTR Ref"
+                    className="h-8 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => kycPhotoRef.current?.click()}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    {custPhoto ? 'Photo ✓' : 'Photo'}
+                  </button>
+                  {custPhoto && (
+                    <img
+                      src={custPhoto}
+                      alt="Customer"
+                      className="h-8 w-8 rounded border border-slate-300 object-cover shrink-0"
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {(mode === 'aeps' || mode === 'dmt' || mode === 'credit_card' || mode === 'debit_card') && (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setCrossPersonOpen((v) => !v)}
+                className="flex items-center gap-1.5 text-xs font-bold text-indigo-950"
+              >
+                <span>
+                  👥 Cross-Person Entry (Kisne Karwaya / Mangwaya
+                  {mode === 'dmt' || (isCardMode && cardPayoutType === 'account_transfer')
+                    ? ' / Kisko Transfer Kiya'
+                    : ''}
+                  )
+                </span>
+                <span className="text-[11px] font-semibold text-indigo-700">
+                  {crossPersonOpen ? 'Hide' : 'Optional'}
+                </span>
+              </button>
+              {(depositorName.trim() || requesterName.trim() || transferReceiverName.trim()) && (
+                <span className="text-[11px] font-semibold text-emerald-700">
+                  ✓ Roles Recorded for Customer Register
+                </span>
+              )}
+            </div>
+
+            {(crossPersonOpen ||
+              depositorName ||
+              requesterName ||
+              transferReceiverName ||
+              isCardMode ||
+              mode === 'dmt') && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    Jisne Cash Diya / Karwaya (Depositor / Sender)
+                  </label>
+                  <input
+                    type="text"
+                    value={depositorName}
+                    onChange={(e) => setDepositorName(e.target.value)}
+                    placeholder="e.g. Ramesh (Jo aaya / karwaya)"
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    Jisne Mangwaya / Cash Liya (Requester / Receiver)
+                  </label>
+                  <input
+                    type="text"
+                    value={requesterName}
+                    onChange={(e) => setRequesterName(e.target.value)}
+                    placeholder="e.g. Suresh (Jisne mangwaya / cash liya)"
+                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                  />
+                </div>
+                {(mode === 'dmt' ||
+                  (isCardMode && cardPayoutType === 'account_transfer') ||
+                  crossPersonOpen) && (
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-blue-800">
+                      Kisko Transfer Kiya (Beneficiary / A/c Holder)
+                    </label>
+                    <input
+                      type="text"
+                      value={transferReceiverName}
+                      onChange={(e) => setTransferReceiverName(e.target.value)}
+                      placeholder="e.g. Mahesh (Jiske account me gaya)"
+                      className="h-9 w-full rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -2264,19 +2887,34 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
           const pInt = Number(loanInterest || 0);
           const byId = (id: string) => accounts.find((a) => a.id === id);
 
-          if (mode === 'aeps') {
+          if (mode === 'aeps' || ((mode === 'credit_card' || mode === 'debit_card') && cardPayoutType === 'cash_diya')) {
             const portal = byId(effectiveTo);
             const cash = byId(effectiveFrom);
-            if (portal) previewItems.push({ acc: portal, delta: pAmt > 0 ? -pAmt : 0, role: 'Portal (Dr.+)' });
+            if (portal) previewItems.push({ acc: portal, delta: pAmt > 0 ? -pAmt : 0, role: 'Portal / Card Pool (Dr.+)' });
             if (cash && cash.id !== portal?.id) {
               const cashIsDefault = defaultCashAcc?.id === cash.id;
               previewItems.push({
                 acc: cash,
                 delta: pAmt > 0 ? (cashIsDefault ? pAmt - pFee : pAmt) : 0,
-                role: 'Cash Galla se gaya (Cr.−)',
+                role: 'Cash Diya (Cr.−)',
               });
             }
             if (pFee > 0 && defaultCashAcc && defaultCashAcc.id !== effectiveFrom) {
+              previewItems.push({ acc: defaultCashAcc, delta: -pFee, role: 'Comm → Cash Galla (+Dr.)' });
+            }
+          } else if (mode === 'credit_card' || mode === 'debit_card') {
+            const fromA = byId(effectiveFrom);
+            const toA = effectiveTo && effectiveTo !== '__external__' ? byId(effectiveTo) : undefined;
+            if (fromA) previewItems.push({ acc: fromA, delta: pAmt > 0 ? pAmt : 0, role: 'Paid From (Cr.−)' });
+            if (toA && toA.id !== fromA?.id) {
+              const cashIsTo = defaultCashAcc?.id === toA.id;
+              previewItems.push({
+                acc: toA,
+                delta: pAmt > 0 ? (cashIsTo ? -(pAmt + pFee) : -pAmt) : 0,
+                role: 'Target A/c (+Dr.)',
+              });
+            }
+            if (pFee > 0 && defaultCashAcc && defaultCashAcc.id !== toA?.id) {
               previewItems.push({ acc: defaultCashAcc, delta: -pFee, role: 'Comm → Cash Galla (+Dr.)' });
             }
           } else if (mode === 'dmt') {

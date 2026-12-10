@@ -146,6 +146,8 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   const [receiveCustPhoneById, setReceiveCustPhoneById] = useState<Record<string, string>>({});
   const [receiveCustIdRefById, setReceiveCustIdRefById] = useState<Record<string, string>>({});
   const [receiveCustPhotoById, setReceiveCustPhotoById] = useState<Record<string, string>>({});
+  const [receiveDepositorById, setReceiveDepositorById] = useState<Record<string, string>>({});
+  const [receiveRequesterById, setReceiveRequesterById] = useState<Record<string, string>>({});
   const [scannerPhotoTargetId, setScannerPhotoTargetId] = useState<string | null>(null);
   const scannerCustPhotoInputRef = useRef<HTMLInputElement>(null);
   const [displayQrScanner, setDisplayQrScanner] = useState<ShopQrScanner | null>(null);
@@ -217,6 +219,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
   const [payNote, setPayNote] = useState('');
   const [payCustIdRef, setPayCustIdRef] = useState('');
   const [payCustPhoto, setPayCustPhoto] = useState('');
+  const [payDepositor, setPayDepositor] = useState('');
+  const [payRequester, setPayRequester] = useState('');
+  const [payTransferReceiver, setPayTransferReceiver] = useState('');
   const payCustPhotoRef = useRef<HTMLInputElement>(null);
   const [scanningReceiverQr, setScanningReceiverQr] = useState(false);
   const [payError, setPayError] = useState('');
@@ -381,7 +386,16 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     const cPhone = (receiveCustPhoneById[scanner.id] || '').trim();
     const cIdRef = (receiveCustIdRefById[scanner.id] || '').trim();
     const cPhoto = receiveCustPhotoById[scanner.id] || '';
-    const hasCust = Boolean(cName || cPhone || cIdRef || cPhoto);
+    const cDep = (receiveDepositorById[scanner.id] || '').trim();
+    const cReq = (receiveRequesterById[scanner.id] || '').trim();
+    const hasCust = Boolean(cName || cPhone || cIdRef || cPhoto || cDep || cReq);
+    const crossNote = [
+      customNote,
+      cDep ? `Karwaya: ${cDep}` : '',
+      cReq ? `Mangwaya: ${cReq}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
 
     onTriggerConfirm({
       id: `hub_scan_credit_${Date.now()}`,
@@ -396,7 +410,7 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
         : 'Direct QR Receipt (+Portal Dr. Only)',
       amount: amt,
       note:
-        customNote ||
+        crossNote ||
         `Scanner Payment Received on ${scanner.label} → Credit To ${
           creditToAcc?.name || creditToId
         }${gallaId ? ` (Cash Galla Deducted −₹${amt})` : ''}${
@@ -405,23 +419,25 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       timestamp: new Date().toISOString(),
       customerRegisterMeta: hasCust
         ? {
-            customerName: cName || undefined,
+            customerName: cName || cDep || cReq || undefined,
             customerPhone: cPhone || undefined,
             idOrRef: cIdRef || undefined,
             customerPhotoDataUrl: cPhoto || undefined,
             serviceType: 'UPI',
+            depositorName: cDep || undefined,
+            requesterName: cReq || undefined,
           }
         : undefined,
       kycCustomer: hasCust
         ? {
-            name: cName || `Customer (${cPhone || cIdRef})`,
+            name: cName || cDep || cReq || `Customer (${cPhone || cIdRef})`,
             phone: cPhone,
             aadhaarLast4: '',
             pan: '',
             serviceType: 'Scanner QR Receipt',
             amount: amt,
             photoDataUrl: cPhoto,
-            note: customNote,
+            note: crossNote,
             staff: 'Suraj',
             accountId: creditToId,
           }
@@ -433,6 +449,8 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     setReceiveCustPhoneById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveCustIdRefById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveCustPhotoById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveDepositorById((prev) => ({ ...prev, [scanner.id]: '' }));
+    setReceiveRequesterById((prev) => ({ ...prev, [scanner.id]: '' }));
     setReceiveCustOpenById((prev) => ({ ...prev, [scanner.id]: false }));
   };
 
@@ -566,6 +584,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       comm > 0 && includeCommInVyapar
         ? `[Comm→Vyapar:${vyaparAcc?.id || 'AUTO'}]`
         : '';
+    const cleanPayDep = payDepositor.trim();
+    const cleanPayReq = payRequester.trim();
+    const cleanPayRec = payTransferReceiver.trim();
     const finalNote = [
       purposeMeta.label,
       isMoneyTransfer && cashGallaAcc
@@ -575,6 +596,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
         : receiverSummary
         ? `To: ${receiverSummary}`
         : '',
+      cleanPayDep ? `Karwaya: ${cleanPayDep}` : '',
+      cleanPayReq ? `Mangwaya: ${cleanPayReq}` : '',
+      cleanPayRec ? `Transfer To: ${cleanPayRec}` : '',
       comm > 0 ? `Commission: ${formatINR(comm)}` : '',
       commGallaTag,
       commVyaparTag,
@@ -589,7 +613,13 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       payCustIdRef.trim() ||
       (receiverUpiOrPhone.trim() && !phoneMatch ? receiverUpiOrPhone.trim() : '');
     const hasCust = Boolean(
-      receiverName.trim() || derivedPhone || payCustIdRef.trim() || payCustPhoto
+      receiverName.trim() ||
+        derivedPhone ||
+        payCustIdRef.trim() ||
+        payCustPhoto ||
+        cleanPayDep ||
+        cleanPayReq ||
+        cleanPayRec
     );
 
     onTriggerConfirm({
@@ -615,16 +645,25 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
       timestamp: new Date().toISOString(),
       customerRegisterMeta: hasCust
         ? {
-            customerName: receiverName.trim() || undefined,
+            customerName:
+              receiverName.trim() || cleanPayDep || cleanPayReq || cleanPayRec || undefined,
             customerPhone: derivedPhone || undefined,
             idOrRef: derivedRef || undefined,
             customerPhotoDataUrl: payCustPhoto || undefined,
             serviceType: 'UPI',
+            depositorName: cleanPayDep || undefined,
+            requesterName: cleanPayReq || undefined,
+            transferReceiverName: cleanPayRec || receiverName.trim() || undefined,
           }
         : undefined,
       kycCustomer: hasCust
         ? {
-            name: receiverName.trim() || `Customer (${derivedPhone || derivedRef})`,
+            name:
+              receiverName.trim() ||
+              cleanPayDep ||
+              cleanPayReq ||
+              cleanPayRec ||
+              `Customer (${derivedPhone || derivedRef})`,
             phone: derivedPhone,
             aadhaarLast4: '',
             pan: '',
@@ -643,6 +682,9 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
     setPayNote('');
     setPayCustIdRef('');
     setPayCustPhoto('');
+    setPayDepositor('');
+    setPayRequester('');
+    setPayTransferReceiver('');
     setReceiverManualExternal(false);
   };
 
@@ -1187,46 +1229,68 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
                     </div>
 
                     {receiveCustOpenById[sc.id] && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
-                        <input
-                          type="text"
-                          value={receiveCustNameById[sc.id] || ''}
-                          onChange={(e) =>
-                            setReceiveCustNameById((prev) => ({ ...prev, [sc.id]: e.target.value }))
-                          }
-                          placeholder="Customer Name"
-                          className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px]"
-                        />
-                        <input
-                          type="tel"
-                          value={receiveCustPhoneById[sc.id] || ''}
-                          onChange={(e) =>
-                            setReceiveCustPhoneById((prev) => ({ ...prev, [sc.id]: e.target.value }))
-                          }
-                          placeholder="Mobile No."
-                          className="h-8 rounded-md border border-slate-300 bg-white px-2 font-mono text-[11px]"
-                        />
-                        <div className="flex items-center gap-1">
+                      <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                           <input
                             type="text"
-                            value={receiveCustIdRefById[sc.id] || ''}
+                            value={receiveCustNameById[sc.id] || ''}
                             onChange={(e) =>
-                              setReceiveCustIdRefById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                              setReceiveCustNameById((prev) => ({ ...prev, [sc.id]: e.target.value }))
                             }
-                            placeholder="ID / UTR"
-                            className="h-8 flex-1 min-w-0 rounded-md border border-slate-300 bg-white px-2 font-mono text-[11px]"
+                            placeholder="Customer Name"
+                            className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px]"
                           />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setScannerPhotoTargetId(sc.id);
-                              scannerCustPhotoInputRef.current?.click();
-                            }}
-                            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-[10px] font-semibold text-slate-700 shrink-0"
-                          >
-                            <Camera className="h-3 w-3" />
-                            {receiveCustPhotoById[sc.id] ? '✓' : 'Photo'}
-                          </button>
+                          <input
+                            type="tel"
+                            value={receiveCustPhoneById[sc.id] || ''}
+                            onChange={(e) =>
+                              setReceiveCustPhoneById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                            }
+                            placeholder="Mobile No."
+                            className="h-8 rounded-md border border-slate-300 bg-white px-2 font-mono text-[11px]"
+                          />
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={receiveCustIdRefById[sc.id] || ''}
+                              onChange={(e) =>
+                                setReceiveCustIdRefById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                              }
+                              placeholder="ID / UTR"
+                              className="h-8 flex-1 min-w-0 rounded-md border border-slate-300 bg-white px-2 font-mono text-[11px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setScannerPhotoTargetId(sc.id);
+                                scannerCustPhotoInputRef.current?.click();
+                              }}
+                              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-[10px] font-semibold text-slate-700 shrink-0"
+                            >
+                              <Camera className="h-3 w-3" />
+                              {receiveCustPhotoById[sc.id] ? '✓' : 'Photo'}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          <input
+                            type="text"
+                            value={receiveDepositorById[sc.id] || ''}
+                            onChange={(e) =>
+                              setReceiveDepositorById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                            }
+                            placeholder="Jisne Dalwaya / Karwaya (Sender)"
+                            className="h-8 rounded-md border border-indigo-200 bg-white px-2 text-[11px]"
+                          />
+                          <input
+                            type="text"
+                            value={receiveRequesterById[sc.id] || ''}
+                            onChange={(e) =>
+                              setReceiveRequesterById((prev) => ({ ...prev, [sc.id]: e.target.value }))
+                            }
+                            placeholder="Jisne Mangwaya / Cash Liya (Requester)"
+                            className="h-8 rounded-md border border-indigo-200 bg-white px-2 text-[11px]"
+                          />
                         </div>
                       </div>
                     )}
@@ -1443,47 +1507,72 @@ export const UpiScannerHub: React.FC<UpiScannerHubProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-            <span className="font-semibold text-slate-700">📒 Customer Register (Optional):</span>
-            <input
-              type="text"
-              value={payCustIdRef}
-              onChange={(e) => setPayCustIdRef(e.target.value)}
-              placeholder="Customer ID / Aadhaar / UTR Ref"
-              className="h-8 flex-1 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
-            />
-            <input
-              ref={payCustPhotoRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (!file) return;
-                try {
-                  setPayCustPhoto(await compressImageTo150KB(file));
-                } catch {
-                  // ignore
-                }
-              }}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => payCustPhotoRef.current?.click()}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              <Camera className="h-3.5 w-3.5" />
-              {payCustPhoto ? 'Change Photo' : '📷 Customer Photo'}
-            </button>
-            {payCustPhoto && (
-              <img
-                src={payCustPhoto}
-                alt="Customer"
-                className="h-8 w-8 rounded border border-slate-300 object-cover"
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-slate-700">📒 Customer Register (Optional):</span>
+              <input
+                type="text"
+                value={payCustIdRef}
+                onChange={(e) => setPayCustIdRef(e.target.value)}
+                placeholder="Customer ID / Aadhaar / UTR Ref"
+                className="h-8 flex-1 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
               />
-            )}
+              <input
+                ref={payCustPhotoRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  try {
+                    setPayCustPhoto(await compressImageTo150KB(file));
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => payCustPhotoRef.current?.click()}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                {payCustPhoto ? 'Change Photo' : '📷 Customer Photo'}
+              </button>
+              {payCustPhoto && (
+                <img
+                  src={payCustPhoto}
+                  alt="Customer"
+                  className="h-8 w-8 rounded border border-slate-300 object-cover"
+                />
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                type="text"
+                value={payDepositor}
+                onChange={(e) => setPayDepositor(e.target.value)}
+                placeholder="Jisne Cash Diya / Karwaya (Depositor)"
+                className="h-8 rounded-lg border border-indigo-200 bg-white px-2.5 text-xs"
+              />
+              <input
+                type="text"
+                value={payRequester}
+                onChange={(e) => setPayRequester(e.target.value)}
+                placeholder="Jisne Mangwaya / Cash Liya (Requester)"
+                className="h-8 rounded-lg border border-indigo-200 bg-white px-2.5 text-xs"
+              />
+              <input
+                type="text"
+                value={payTransferReceiver}
+                onChange={(e) => setPayTransferReceiver(e.target.value)}
+                placeholder="Kisko Transfer Kiya (Beneficiary)"
+                className="h-8 rounded-lg border border-blue-200 bg-white px-2.5 text-xs"
+              />
+            </div>
           </div>
 
           {/* Step 3: Amount, Commission & Purpose */}

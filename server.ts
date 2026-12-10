@@ -10,7 +10,7 @@ import { createClient } from '@supabase/supabase-js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.PORT) || 3000;
 const SUPABASE_URL = 'https://mwixxkbszlzrqjvwhdri.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_xB7oO6xsbQKI8uvz-RPcuw_28lcEkBr';
 const DEFAULT_SHOP_ID = 'DHANLAXMI-SHOP';

@@ -431,8 +431,11 @@ export function isSingleAccountDebit(tx: Pick<ShopTransaction, 'from_account_id'
   if (isZeroImpactVerification(tx)) return false;
   const src = (tx.source || '').toLowerCase();
   const note = (tx.note || '').toLowerCase();
+  if (note.includes('[singledir:cr]')) return false;
+  if (note.includes('[singledir:dr]')) return true;
+  const srcSanitized = src.replace(/debit\s*card/g, '').replace(/credit\s*card/g, '');
   if (
-    src.includes('debit') ||
+    srcSanitized.includes('debit') ||
     src.includes('dr. +asset') ||
     src.includes('scanner auto credit') ||
     note.startsWith('[direct debit]') ||
@@ -468,14 +471,14 @@ export function getTransactionRawDeltas(tx: ShopTransaction): Record<string, num
   const applyCommissionLegs = (isTwoAccount: boolean) => {
     if (fee <= 0) return;
 
-    // 1. Explicit Cash Galla commission tag [Comm→Cash:accountId]
+    // 1. Explicit Cash Galla commission tag [Comm→Cash:accountId] or [Comm→Cash:NONE]
     const explicitCashMatch = rawNote.match(/\[Comm→Cash:([^\s\]₹]+)\]/i);
     if (explicitCashMatch) {
       const cashId = explicitCashMatch[1].trim();
-      if (cashId) {
+      if (cashId && cashId.toUpperCase() !== 'NONE') {
         deltas[cashId] = (deltas[cashId] || 0) - fee;
       }
-    } else if (isTwoAccount) {
+    } else if (isTwoAccount && !noteLower.includes('[comm→cash:none]')) {
       // Legacy AEPS/DMT/Money Transfer Cash Galla leg
       const includesCommInCash =
         src.includes('aeps') ||
@@ -492,7 +495,7 @@ export function getTransactionRawDeltas(tx: ShopTransaction): Record<string, num
     const explicitVyaparMatch = rawNote.match(/\[Comm→Vyapar:([^\s\]]+)\]/i);
     if (explicitVyaparMatch) {
       const vyaparId = explicitVyaparMatch[1].trim();
-      if (vyaparId) {
+      if (vyaparId && vyaparId.toUpperCase() !== 'NONE') {
         deltas[vyaparId] = (deltas[vyaparId] || 0) - fee;
       }
     }
