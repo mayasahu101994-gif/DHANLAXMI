@@ -10,6 +10,8 @@ export type LeftMenuOptionId =
   | 'udhari_market'
   | 'loans_dena'
   | 'vyapar_comm'
+  | 'vyapar_aeps_dmt'
+  | 'vyapar_photocopy'
   | 'cash_galla'
   | 'customer_kyc'
   | 'cross_person'

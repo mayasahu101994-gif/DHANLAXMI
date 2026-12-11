@@ -37,6 +37,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { KioskDeskIllustrations } from './components/KioskDeskIllustration';
+import { DashboardEveningTallyCard } from './components/DashboardEveningTallyCard';
 import type {
   AccountImportBatch,
   BalanceChangeRecord,
@@ -632,6 +633,8 @@ export default function App() {
       opt === 'udhari_market' ||
       opt === 'loans_dena' ||
       opt === 'vyapar_comm' ||
+      opt === 'vyapar_aeps_dmt' ||
+      opt === 'vyapar_photocopy' ||
       opt === 'cash_galla'
     ) {
       setAccountsSubTab('buckets');
@@ -674,6 +677,8 @@ export default function App() {
           opt === 'udhari_market' ||
           opt === 'loans_dena' ||
           opt === 'vyapar_comm' ||
+          opt === 'vyapar_aeps_dmt' ||
+          opt === 'vyapar_photocopy' ||
           opt === 'cash_galla' ||
           opt === 'customer_kyc'
         ? 'accounts'
@@ -6772,18 +6777,22 @@ Period: ${dateRange.label} | Staff: ${staff}
                         }`}
                   </span>
                 </button>
-                <div className="flex items-center gap-1 text-[11px] font-medium text-slate-500 pl-0.5">
-                  <span>Operator:</span>
-                  <select
-                    aria-label="Operator Staff"
-                    value={staff}
-                    onChange={(e) => setStaff(e.target.value as StaffMember)}
-                    className="bg-transparent font-bold text-slate-700 focus:outline-none cursor-pointer"
-                  >
-                    <option value="Suraj">Suraj Kumar</option>
-                    <option value="Sanjay">Sanjay</option>
-                    <option value="Bhai">Bhai</option>
-                  </select>
+                <div className="flex items-center gap-2.5 text-[11px] font-medium text-slate-500 pl-0.5">
+                  <span className="inline-flex items-center gap-1">
+                    <span>Operator:</span>
+                    <select
+                      aria-label="Operator Staff"
+                      value={staff}
+                      onChange={(e) => setStaff(e.target.value as StaffMember)}
+                      className="bg-transparent font-bold text-slate-700 focus:outline-none cursor-pointer"
+                    >
+                      <option value="Suraj">Suraj Kumar</option>
+                      <option value="Sanjay">Sanjay</option>
+                      <option value="Bhai">Bhai</option>
+                    </select>
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="font-semibold text-slate-600">Shop ID: {SHOP_ID}</span>
                 </div>
               </div>
             </div>
@@ -7022,7 +7031,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                 </div>
               )}
 
-              {/* MOBILE DASHBOARD (Exact Visual Blueprint from Image 2) */}
+              {/* MOBILE DASHBOARD (SBI YONO & HDFC Colorful Banking Style) */}
               <div className="md:hidden space-y-3">
                 {/* Top 3 Vibrant Gradient Balance Pills */}
                 <div className="grid grid-cols-3 gap-1.5">
@@ -7064,336 +7073,456 @@ Period: ${dateRange.label} | Staff: ${staff}
 
                 {/* Dashboard Overview Greeting */}
                 <div className="px-0.5">
-                  <div className="text-[11px] font-bold text-slate-600">Dashboard Overview</div>
-                  <h1 className="font-display text-base font-extrabold text-slate-900 mt-0.5">
-                    Welcome, {staff === 'Suraj' ? 'Suraj Kumar' : staff}! 👋
-                  </h1>
-                  <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
-                    Dhanlaxmi Digital Kiosk Dashboard — Choose a service from the left menu to start work
-                  </p>
-                </div>
-
-                {/* TODAY'S BUSINESS COUNTERS Card */}
-                <div className="rounded-2xl border border-rose-300/85 bg-gradient-to-br from-amber-50/90 via-rose-50/75 to-white p-2.5 shadow-xs space-y-2">
-                  <div className="text-[10px] font-extrabold tracking-wide text-slate-800 uppercase">
-                    TODAY&apos;S BUSINESS COUNTERS (
-                    {new Date().toLocaleDateString('en-IN', {
-                      day: '2-digit',
-                      month: 'short',
-                      year: 'numeric',
-                    })}
-                    )
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => selectLeftOption('aeps_withdrawal')}
-                      className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-teal-600 to-emerald-600 px-2.5 py-1 text-[10px] font-bold text-white shadow-2xs tabular-nums"
-                    >
-                      <span>
-                        AEPS: {todayKioskCounters.aeps.count} Txn •{' '}
-                        {formatINR(todayKioskCounters.aeps.amount)}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => selectLeftOption('upi_transfer')}
-                      className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 px-2.5 py-1 text-[10px] font-bold text-white shadow-2xs tabular-nums"
-                    >
-                      <span>UPI: {todayKioskCounters.upi.count} Txns</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => selectLeftOption('dmt_transfer')}
-                      className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 px-2.5 py-1 text-[10px] font-bold text-white shadow-2xs tabular-nums"
-                    >
-                      <span>DMT: {todayKioskCounters.dmt.count} Txns</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => selectLeftOption('credit_debit_card')}
-                      className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-rose-500 to-red-500 px-2.5 py-1 text-[10px] font-bold text-white shadow-2xs tabular-nums"
-                    >
-                      <span>Card: {todayKioskCounters.card.count} Txns</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Kiosk Cash & Flow Monitor Card */}
-                <div className="rounded-2xl border border-violet-300/85 bg-gradient-to-br from-emerald-50/90 via-sky-50/85 to-purple-50/90 p-3 shadow-xs space-y-2.5">
-                  <div className="text-xs font-extrabold text-slate-900">
-                    Kiosk Cash &amp; Flow Monitor
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 border-b border-slate-200/70 pb-2">
-                    <div>
-                      <div className="text-[10px] font-semibold text-slate-600">
-                        Current Cash Galla:
-                      </div>
-                      <div className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
-                        {loading ? '...' : `${formatINR(cashGallaDisplay)} Dr.`}
-                      </div>
-                    </div>
-                    <svg viewBox="0 0 64 32" className="h-8 w-14 shrink-0" aria-hidden="true">
-                      <path
-                        d="M4 26 L20 18 L34 21 L56 6"
-                        fill="none"
-                        stroke="#0d9488"
-                        strokeWidth="3"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                      <path
-                        d="M48 6 L56 6 L56 14"
-                        fill="none"
-                        stroke="#f59e0b"
-                        strokeWidth="3"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </div>
-
-                  <div className="border-b border-slate-200/70 pb-2">
-                    <div className="text-[10px] font-semibold text-slate-600">
-                      Total Apne Assets:
-                    </div>
-                    <div className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
-                      {loading ? '...' : `${formatINR(totals.bucket1Assets)} Dr.`}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="text-[10px] font-semibold text-slate-600">Live Settlement:</div>
-                    <div className="text-[11px] font-bold text-slate-800">
-                      100% Secure • {syncSource === 'cloud_synced' ? 'Supabase Connected' : 'Local Cache Active'}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Selected A/c Live Status Footer Pill */}
-                <div className="rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 shadow-2xs">
-                  <div className="text-[10px] font-bold text-slate-800">
-                    Selected A/c Live Status:
-                  </div>
-                  <div className="mt-0.5 text-[10px] font-medium text-slate-600 tabular-nums">
-                    {mainUpiBankAccount
-                      ? `${mainUpiBankAccount.name} (${formatRawBalance(mainUpiBankAccount.balance)})`
-                      : `Assets (${formatINR(totals.bucket1Assets)} Dr.)`}{' '}
-                    • Cash Galla ({formatINR(cashGallaDisplay)} Dr.)
-                  </div>
-                </div>
-              </div>
-
-              {/* DESKTOP DASHBOARD (Exact Visual Blueprint from Image 1) */}
-              <div className="hidden md:block space-y-4">
-                {/* 1. Welcome Banner Card */}
-                <section className="rounded-2xl border border-slate-200/85 bg-white px-6 py-4 shadow-xs">
-                  <h1 className="font-display text-xl font-extrabold tracking-tight text-slate-900">
+                  <h1 className="font-display text-base font-extrabold text-slate-900">
                     Welcome back, {staff === 'Suraj' ? 'Suraj Kumar' : staff}! 👋
                   </h1>
-                  <p className="mt-0.5 text-xs font-medium text-slate-500">
-                    Dhanlaxmi Digital Kiosk Dashboard — Ready for daily transactions
+                  <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                    Dhanlaxmi Digital Kiosk &amp; Bank Seva Kendra
                   </p>
-                </section>
+                </div>
 
-                {/* 2. Four Vibrant Gradient Summary Cards in One Row */}
-                <section className="grid grid-cols-4 gap-4">
-                  {/* Card 1: Emerald Green — 24x7 Apne Assets */}
-                  <button
-                    type="button"
-                    onClick={() => selectLeftOption('assets_24x7')}
-                    className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-500 via-emerald-600 to-teal-600 p-4 text-left text-white shadow-sm transition-transform hover:-translate-y-0.5"
-                  >
-                    <div className="text-xs font-semibold text-emerald-50">
-                      24x7 Apne Assets
-                    </div>
-                    <div className="mt-2 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
-                      {loading ? '...' : `${formatINR(totals.bucket1Assets)} Dr.`}
-                    </div>
-                    <div className="mt-3 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-emerald-50">
-                        {totals.b1Count} a/c
-                      </span>
-                      <svg
-                        viewBox="0 0 64 28"
-                        className="h-7 w-16 opacity-60"
-                        aria-hidden="true"
+                {/* HERO BANKING BUCKETS CARD STACK (All 3 Buckets + Vyapar) */}
+                <div className="space-y-2">
+                  <div className="text-[10px] font-extrabold tracking-wide text-slate-700 uppercase px-0.5">
+                    HERO BANKING BUCKETS CARD STACK
+                  </div>
+
+                  {/* 1. 24x7 Apne Assets */}
+                  <div className="rounded-2xl bg-gradient-to-br from-emerald-600 via-emerald-500 to-teal-600 p-3.5 text-white shadow-sm space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => selectLeftOption('assets_24x7')}
+                      className="w-full text-left"
+                    >
+                      <div className="text-[11px] font-bold text-emerald-50">
+                        24x7 Apne Assets (कुल संपत्ति)
+                      </div>
+                      <div className="mt-0.5 font-display text-2xl font-extrabold tabular-nums tracking-tight">
+                        {loading ? '...' : `${formatINR(totals.bucket1Assets)} Dr.`}
+                      </div>
+                      <div className="text-[10px] font-medium text-emerald-50/95">
+                        {totals.b1Count} Accounts • Galla &amp; Banks • Verified Sync
+                      </div>
+                    </button>
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cashAcc = findCashGallaAccount(accounts);
+                          if (cashAcc) setPassbookAccount(cashAcc);
+                          else selectLeftOption('assets_24x7');
+                        }}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
                       >
-                        <path
-                          d="M2 24 L18 14 L34 18 L60 4"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                        <path
-                          d="M52 4 L60 4 L60 12"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
+                        Passbook
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('ledger')}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Statement
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('closing', { closingSub: 'daily' })}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Cash Tally
+                      </button>
                     </div>
-                  </button>
+                  </div>
 
-                  {/* Card 2: Warm Amber/Gold — Udhari (Market) */}
-                  <button
-                    type="button"
-                    onClick={() => selectLeftOption('udhari_market')}
-                    className="rounded-2xl bg-gradient-to-br from-amber-400 via-amber-500 to-yellow-600 p-4 text-left text-white shadow-sm transition-transform hover:-translate-y-0.5 flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-amber-50">
-                        Udhari (Market)
+                  {/* 2. Udhari (Market) */}
+                  <div className="rounded-2xl bg-gradient-to-br from-amber-500 via-amber-500 to-yellow-600 p-3.5 text-white shadow-sm space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => selectLeftOption('udhari_market')}
+                      className="w-full text-left"
+                    >
+                      <div className="text-[11px] font-bold text-amber-50">
+                        Udhari (Market) (मार्केट उधारी)
                       </div>
-                      <div className="mt-2 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
-                        {loading ? '...' : formatINR(totals.bucket2Udhari)}
+                      <div className="mt-0.5 font-display text-2xl font-extrabold tabular-nums tracking-tight">
+                        {loading ? '...' : `${formatINR(totals.bucket2Udhari)} Dr.`}
                       </div>
+                      <div className="text-[10px] font-medium text-amber-50/95">
+                        {totals.b2Count} Customers • Market Receivable
+                      </div>
+                    </button>
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('udhari_market')}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Khata List
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('udhari_market')}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Settle
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('khatabook_pdf')}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Remind
+                      </button>
                     </div>
-                    <div className="mt-3 text-xs font-semibold text-amber-50">
-                      {totals.b2Count} a/c
-                    </div>
-                  </button>
+                  </div>
 
-                  {/* Card 3: Royal Blue/Indigo — Finance & Loans (Dena) */}
-                  <button
-                    type="button"
-                    onClick={() => selectLeftOption('loans_dena')}
-                    className="rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-violet-600 p-4 text-left text-white shadow-sm transition-transform hover:-translate-y-0.5 flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-blue-100">
-                        Finance &amp; Loans (Dena)
+                  {/* 3. Loans / Dena */}
+                  <div className="rounded-2xl bg-gradient-to-br from-blue-600 via-blue-600 to-indigo-700 p-3.5 text-white shadow-sm space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => selectLeftOption('loans_dena')}
+                      className="w-full text-left"
+                    >
+                      <div className="text-[11px] font-bold text-blue-50">
+                        Loans / Dena (ऋण व देनदारी)
                       </div>
-                      <div className="mt-2 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                      <div className="mt-0.5 font-display text-2xl font-extrabold tabular-nums tracking-tight">
                         {loading ? '...' : `${formatINR(totals.bucket3Liabilities)} Cr.`}
                       </div>
+                      <div className="text-[10px] font-medium text-blue-100">
+                        {totals.b3Count} Loan Accounts • Active Finance
+                      </div>
+                    </button>
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('loans_dena')}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Repayments
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('closing', { closingSub: 'ca_itr' })}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Interest
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('loans_dena')}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Dues
+                      </button>
                     </div>
-                    <div className="mt-3 text-xs font-semibold text-blue-100">
-                      {totals.b3Count} a/c
-                    </div>
-                  </button>
+                  </div>
 
-                  {/* Card 4: Vibrant Orange — Today's Vyapar Commission */}
-                  <button
-                    type="button"
-                    onClick={() => selectLeftOption('vyapar_comm')}
-                    className="rounded-2xl bg-gradient-to-br from-orange-500 via-orange-600 to-amber-600 p-4 text-left text-white shadow-sm transition-transform hover:-translate-y-0.5 flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-orange-50">
+                  {/* 4. Today's Vyapar Commission (AEPS/DMT + Photocopy Split) */}
+                  <div className="rounded-2xl bg-gradient-to-br from-orange-500 via-orange-600 to-red-500 p-3.5 text-white shadow-sm space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => selectLeftOption('vyapar_comm')}
+                      className="w-full text-left"
+                    >
+                      <div className="text-[11px] font-bold text-orange-50">
                         Today&apos;s Vyapar Commission
                       </div>
-                      <div className="mt-2 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                      <div className="mt-0.5 font-display text-2xl font-extrabold tabular-nums tracking-tight">
                         {loading ? '...' : formatINR(todayItrSummary.totalCommissionEarned)}
                       </div>
+                      <div className="text-[10px] font-medium text-orange-50/95 tabular-nums">
+                        AEPS &amp; DMT: {formatINR(Math.max(0, totals.vyaparAepsTotal))} | Photocopy:{' '}
+                        {formatINR(Math.max(0, totals.vyaparPhotocopyTotal))} |{' '}
+                        {todayKioskCounters.commTxnCount} Txn
+                      </div>
+                    </button>
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('vyapar_comm')}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Vyapar Ledger
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('vyapar_photocopy')}
+                        className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
+                      >
+                        Post Photocopy
+                      </button>
                     </div>
-                    <div className="mt-3 text-xs font-semibold text-orange-50">
-                      {todayKioskCounters.commTxnCount} Txn
-                    </div>
-                  </button>
-                </section>
+                  </div>
+                </div>
 
-                {/* 3. Pastel Multi-Tone Gradient Transaction Desk Card */}
-                <section
-                  className="rounded-3xl border border-white/90 px-6 py-8 text-center shadow-sm space-y-5"
-                  style={{
-                    backgroundImage:
-                      'radial-gradient(at 10% 15%, rgba(254, 205, 211, 0.55) 0px, transparent 52%), radial-gradient(at 50% 45%, rgba(254, 243, 199, 0.72) 0px, transparent 58%), radial-gradient(at 92% 20%, rgba(191, 219, 254, 0.58) 0px, transparent 52%), radial-gradient(at 85% 90%, rgba(221, 214, 254, 0.62) 0px, transparent 55%), linear-gradient(135deg, #fff5f7 0%, #fffbeb 50%, #f5f3ff 100%)',
-                  }}
-                >
+                {/* QUICK BANKING ACTIONS */}
+                <div className="rounded-2xl border border-slate-200/90 bg-white/95 p-3 shadow-xs space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] font-extrabold text-slate-900">
+                      Quick Banking &amp; Kiosk Actions
+                    </div>
+                    <div className="text-[10px] font-semibold text-slate-500 tabular-nums">
+                      Today: {todayTransactions.length} Txn
+                    </div>
+                  </div>
+                  <KioskDeskIllustrations onSelectService={selectLeftOption} variant="mobile" />
+                </div>
+
+                {/* EVENING REGISTER CASH TALLY & RECONCILIATION */}
+                <DashboardEveningTallyCard
+                  compact
+                  cashGallaDisplay={cashGallaDisplay}
+                  assetsTotal={totals.bucket1Assets}
+                  vyaparPhotocopyTotal={totals.vyaparPhotocopyTotal}
+                  mainUpiBankLabel={
+                    mainUpiBankAccount
+                      ? `${mainUpiBankAccount.name} (${formatRawBalance(mainUpiBankAccount.balance)})`
+                      : `Assets (${formatINR(totals.bucket1Assets)} Dr.)`
+                  }
+                  onPostEveningDiffToVyaparPhotocopy={handlePostEveningDiffToVyaparPhotocopy}
+                  onOpenFullClosing={() => selectLeftOption('closing', { closingSub: 'daily' })}
+                />
+              </div>
+
+              {/* DESKTOP DASHBOARD (SBI YONO & HDFC Style Colorful Light-Mode) */}
+              <div className="hidden md:block space-y-4">
+                {/* 1. Welcome Banner Card */}
+                <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-white/95 px-6 py-4 shadow-xs">
                   <div>
-                    <h2 className="font-display text-xl font-extrabold tracking-tight text-slate-900">
-                      Dhanlaxmi Smart Kiosk — Transaction Desk
-                    </h2>
-                    <p className="mt-1 text-xs font-medium text-slate-600">
-                      Tap any module or service from the left menu to begin
+                    <h1 className="font-display text-xl font-extrabold tracking-tight text-slate-900">
+                      Welcome back, {staff === 'Suraj' ? 'Suraj Kumar' : staff}! 👋
+                    </h1>
+                    <p className="mt-0.5 text-xs font-medium text-slate-600">
+                      Dhanlaxmi Digital Kiosk &amp; Bank Seva Kendra — Full 3-Bucket Accounting Desk
                     </p>
                   </div>
-
-                  {/* Colorful Gradient Counter Pill */}
-                  <div className="flex justify-center">
-                    <div className="inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-full bg-gradient-to-r from-teal-500 via-blue-600 to-rose-500 px-5 py-2 text-xs font-bold text-white shadow-sm tabular-nums">
-                      <button
-                        type="button"
-                        onClick={() => selectLeftOption('aeps_withdrawal')}
-                        className="hover:underline"
-                      >
-                        AEPS: {todayKioskCounters.aeps.count} Txn •{' '}
-                        {formatINR(todayKioskCounters.aeps.amount)}
-                      </button>
-                      <span className="text-white/50">|</span>
-                      <button
-                        type="button"
-                        onClick={() => selectLeftOption('upi_transfer')}
-                        className="hover:underline"
-                      >
-                        UPI: {todayKioskCounters.upi.count}
-                      </button>
-                      <span className="text-white/50">|</span>
-                      <button
-                        type="button"
-                        onClick={() => selectLeftOption('dmt_transfer')}
-                        className="hover:underline"
-                      >
-                        DMT: {todayKioskCounters.dmt.count}
-                      </button>
-                      <span className="text-white/50">|</span>
-                      <button
-                        type="button"
-                        onClick={() => selectLeftOption('credit_debit_card')}
-                        className="hover:underline"
-                      >
-                        Card: {todayKioskCounters.card.count}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Clean Illustrated Kiosk Service Icons */}
-                  <KioskDeskIllustrations onSelectService={selectLeftOption} />
-
-                  {/* Opening Cash / Current Cash Galla / Profit & Commission White Pill Bar */}
-                  <div className="flex justify-center">
-                    <div className="inline-flex flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded-2xl border border-slate-200/80 bg-white/90 px-5 py-2.5 text-xs font-semibold text-slate-700 shadow-xs tabular-nums">
-                      <span>
-                        Opening Cash:{' '}
-                        <strong className="font-mono text-slate-900">
-                          {loading ? '...' : formatINR(cashGallaOpeningDisplay)}
-                        </strong>
-                      </span>
-                      <span className="text-slate-300">|</span>
-                      <span>
-                        Current Cash Galla:{' '}
-                        <strong className="font-mono text-slate-900">
-                          {loading ? '...' : `${formatINR(cashGallaDisplay)} Dr.`}
-                        </strong>
-                      </span>
-                      <span className="text-slate-300">|</span>
-                      <span>
-                        Profit &amp; Commission:{' '}
-                        <strong className="font-mono text-emerald-700">
-                          {loading ? '...' : formatINR(todayItrSummary.totalCommissionEarned)}
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Bottom Live Settlement Status Line */}
-                  <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-800 tabular-nums">
-                    <Check className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <div className="flex items-center gap-3 text-xs font-semibold text-slate-600 tabular-nums">
                     <span>
-                      Live Settlement Status:{' '}
-                      {mainUpiBankAccount
-                        ? `${mainUpiBankAccount.name} (${formatRawBalance(mainUpiBankAccount.balance)})`
-                        : `Assets (${formatINR(totals.bucket1Assets)} Dr.)`}{' '}
-                      • Cash Galla ({formatINR(cashGallaDisplay)} Dr.)
+                      Opening Cash:{' '}
+                      <strong className="font-mono text-slate-900">
+                        {loading ? '...' : formatINR(cashGallaOpeningDisplay)}
+                      </strong>
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span>
+                      Net Shuddh Hisab:{' '}
+                      <strong className="font-mono text-blue-700">
+                        {loading ? '...' : formatINR(totals.netShuddhHisab)}
+                      </strong>
                     </span>
                   </div>
                 </section>
+
+                {/* 2. TOP ROW — FOUR MAJOR BANKING HERO BUCKET CARDS */}
+                <section className="space-y-2">
+                  <div className="text-[11px] font-extrabold tracking-wide text-slate-600 uppercase px-0.5">
+                    TOP ROW — FOUR MAJOR BANKING HERO BUCKET CARDS (ALL 3 BUCKETS + VYAPAR)
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                    {/* Hero Card 1: Emerald Green — 24x7 Apne Assets */}
+                    <div className="rounded-2xl bg-gradient-to-br from-emerald-600 via-emerald-500 to-teal-600 p-4 text-white shadow-sm flex flex-col justify-between gap-3 transition-transform hover:-translate-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('assets_24x7')}
+                        className="text-left w-full"
+                      >
+                        <div className="text-xs font-bold text-emerald-50">
+                          24x7 Apne Assets (कुल संपत्ति)
+                        </div>
+                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                          {loading ? '...' : `${formatINR(totals.bucket1Assets)} Dr.`}
+                        </div>
+                        <div className="mt-1 text-[11px] font-medium text-emerald-50/95 truncate">
+                          {totals.b1Count} Accounts • Galla &amp; Banks • Verified Sync
+                        </div>
+                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cashAcc = findCashGallaAccount(accounts);
+                            if (cashAcc) setPassbookAccount(cashAcc);
+                            else selectLeftOption('assets_24x7');
+                          }}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          View Passbook
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('ledger')}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Statement
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('closing', { closingSub: 'daily' })}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Cash Tally
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Hero Card 2: Warm Amber/Gold — Udhari (Market) */}
+                    <div className="rounded-2xl bg-gradient-to-br from-amber-500 via-amber-500 to-yellow-600 p-4 text-white shadow-sm flex flex-col justify-between gap-3 transition-transform hover:-translate-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('udhari_market')}
+                        className="text-left w-full"
+                      >
+                        <div className="text-xs font-bold text-amber-50">
+                          Udhari (Market) (मार्केट उधारी)
+                        </div>
+                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                          {loading ? '...' : `${formatINR(totals.bucket2Udhari)} Dr.`}
+                        </div>
+                        <div className="mt-1 text-[11px] font-medium text-amber-50/95 truncate">
+                          {totals.b2Count} Customers •{' '}
+                          {sidebarPreviewMetrics.activeUdhariCount} Active Receivable
+                        </div>
+                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('udhari_market')}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Khata List
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('udhari_market')}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Settle
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('khatabook_pdf')}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Remind
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Hero Card 3: Royal Blue — Loans / Dena */}
+                    <div className="rounded-2xl bg-gradient-to-br from-blue-600 via-blue-600 to-indigo-700 p-4 text-white shadow-sm flex flex-col justify-between gap-3 transition-transform hover:-translate-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('loans_dena')}
+                        className="text-left w-full"
+                      >
+                        <div className="text-xs font-bold text-blue-50">
+                          Loans / Dena (ऋण व देनदारी)
+                        </div>
+                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                          {loading ? '...' : `${formatINR(totals.bucket3Liabilities)} Cr.`}
+                        </div>
+                        <div className="mt-1 text-[11px] font-medium text-blue-100 truncate">
+                          {totals.b3Count} Loan Accounts • Active Finance
+                        </div>
+                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('loans_dena')}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Repayments
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('closing', { closingSub: 'ca_itr' })}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Interest
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('loans_dena')}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Dues
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Hero Card 4: Vibrant Orange/Coral — Today's Vyapar Commission */}
+                    <div className="rounded-2xl bg-gradient-to-br from-orange-500 via-orange-600 to-red-500 p-4 text-white shadow-sm flex flex-col justify-between gap-3 transition-transform hover:-translate-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('vyapar_comm')}
+                        className="text-left w-full"
+                      >
+                        <div className="text-xs font-bold text-orange-50">
+                          Today&apos;s Vyapar Commission
+                        </div>
+                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                          {loading ? '...' : formatINR(todayItrSummary.totalCommissionEarned)}
+                        </div>
+                        <div className="mt-1 text-[11px] font-medium text-orange-50/95 tabular-nums truncate">
+                          AEPS &amp; DMT: {formatINR(Math.max(0, totals.vyaparAepsTotal))} | Photocopy:{' '}
+                          {formatINR(Math.max(0, totals.vyaparPhotocopyTotal))} |{' '}
+                          {todayKioskCounters.commTxnCount} Txn
+                        </div>
+                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('vyapar_comm')}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Vyapar Ledger
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('vyapar_photocopy')}
+                          className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
+                        >
+                          Post Cash
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 3. Quick Banking & Kiosk Actions (SBI YONO & HDFC Corporate Style) */}
+                <section className="rounded-2xl border border-slate-200/90 bg-white/95 p-5 shadow-xs space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="font-display text-base font-extrabold text-slate-900">
+                      Quick Banking &amp; Kiosk Actions (SBI YONO &amp; HDFC Style)
+                    </h2>
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600 tabular-nums">
+                      <span>
+                        AEPS: {todayKioskCounters.aeps.count} ({formatINR(todayKioskCounters.aeps.amount)})
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span>UPI: {todayKioskCounters.upi.count}</span>
+                      <span className="text-slate-300">·</span>
+                      <span>DMT: {todayKioskCounters.dmt.count}</span>
+                      <span className="text-slate-300">·</span>
+                      <span>Card: {todayKioskCounters.card.count}</span>
+                    </div>
+                  </div>
+                  <KioskDeskIllustrations onSelectService={selectLeftOption} variant="desktop" />
+                </section>
+
+                {/* 4. Evening Register Total Reconciliation & Cash Tally */}
+                <DashboardEveningTallyCard
+                  cashGallaDisplay={cashGallaDisplay}
+                  assetsTotal={totals.bucket1Assets}
+                  vyaparPhotocopyTotal={totals.vyaparPhotocopyTotal}
+                  mainUpiBankLabel={
+                    mainUpiBankAccount
+                      ? `${mainUpiBankAccount.name} (${formatRawBalance(mainUpiBankAccount.balance)})`
+                      : `Assets (${formatINR(totals.bucket1Assets)} Dr.)`
+                  }
+                  onPostEveningDiffToVyaparPhotocopy={handlePostEveningDiffToVyaparPhotocopy}
+                  onOpenFullClosing={() => selectLeftOption('closing', { closingSub: 'daily' })}
+                />
               </div>
             </>
           )}
@@ -8107,10 +8236,19 @@ Period: ${dateRange.label} | Staff: ${staff}
             />
           )}
 
-          {activeOption === 'vyapar_comm' && (
+          {(activeOption === 'vyapar_comm' ||
+            activeOption === 'vyapar_aeps_dmt' ||
+            activeOption === 'vyapar_photocopy') && (
             <FocusedVyaparView
               accounts={hydratedAccounts}
               transactions={transactions}
+              initialSection={
+                activeOption === 'vyapar_aeps_dmt'
+                  ? 'aeps_dmt'
+                  : activeOption === 'vyapar_photocopy'
+                  ? 'photocopy_other'
+                  : 'all'
+              }
               onQuickAdjust={handleQuickAdjust}
               onEnsureVyaparAccount={(subKind) =>
                 ensureOrFindVyaparAccount(undefined, subKind).then((r) => r.account)

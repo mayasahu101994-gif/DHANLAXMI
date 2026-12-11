@@ -10,6 +10,7 @@ import {
   History,
   Landmark,
   LayoutDashboard,
+  Printer,
   QrCode,
   Redo2,
   ScanLine,
@@ -33,7 +34,9 @@ export const LEFT_MENU_OPTION_LABELS: Record<LeftMenuOptionId, string> = {
   assets_24x7: '24x7 Assets',
   udhari_market: 'Udhari (Market)',
   loans_dena: 'Loans / Dena',
-  vyapar_comm: 'Vyapar (Comm)',
+  vyapar_comm: 'Vyapar (Comm & Shop)',
+  vyapar_aeps_dmt: 'Vyapar: AEPS & DMT',
+  vyapar_photocopy: 'Vyapar: Photocopy & Other',
   cash_galla: 'Cash Galla',
   customer_kyc: 'Customer KYC',
   cross_person: 'Cross-Person',
@@ -82,6 +85,7 @@ interface MenuItemDef {
   label: string;
   hindiLabel: string;
   shortLabel: string;
+  subNote?: string;
   icon: React.ReactNode;
   accent: AccentTone;
 }
@@ -218,7 +222,7 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
     cancelCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
       setPreviewState(null);
-    }, 170);
+    }, 220);
   };
 
   useEffect(() => {
@@ -247,7 +251,7 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
     {
       title: 'KIOSK & CARDS',
       shortTitle: 'KIOSK & CARDS',
-      headerGradient: 'bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-500 text-white',
+      headerGradient: 'bg-sky-50 text-sky-900 border border-sky-200/80',
       mobileGroupBorder: 'border-cyan-400/80 bg-white/95',
       items: [
         {
@@ -287,14 +291,15 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
     {
       title: 'HISAB & BUCKETS',
       shortTitle: 'HISAB & BUCKETS',
-      headerGradient: 'bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-500 text-white',
-      mobileGroupBorder: 'border-amber-400/80 bg-white/95',
+      headerGradient: 'bg-emerald-50 text-emerald-900 border border-emerald-200/80',
+      mobileGroupBorder: 'border-emerald-400/80 bg-white/95',
       items: [
         {
           id: 'assets_24x7',
           label: '24x7 Assets',
           hindiLabel: 'कुल संपत्ति',
           shortLabel: 'Assets',
+          subNote: '+ Vyapar Auto-add',
           icon: <Wallet className="h-3.5 w-3.5 shrink-0" />,
           accent: 'emerald',
         },
@@ -309,18 +314,28 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
         {
           id: 'loans_dena',
           label: 'Loans / Dena',
-          hindiLabel: 'ऋण / देना',
+          hindiLabel: 'ऋण / लोन',
           shortLabel: 'Loan',
           icon: <Landmark className="h-3.5 w-3.5 shrink-0" />,
           accent: 'indigo',
         },
         {
-          id: 'vyapar_comm',
-          label: 'Vyapar (Comm)',
-          hindiLabel: 'व्यापार कमीशन',
-          shortLabel: 'Vyapar',
+          id: 'vyapar_aeps_dmt',
+          label: 'Vyapar: AEPS & DMT',
+          hindiLabel: 'कमीशन खाता',
+          shortLabel: 'AEPS & DMT',
+          subNote: 'Auto-add to Assets',
           icon: <TrendingUp className="h-3.5 w-3.5 shrink-0" />,
           accent: 'amber',
+        },
+        {
+          id: 'vyapar_photocopy',
+          label: 'Vyapar: Photocopy & Other',
+          hindiLabel: 'फोटोकॉपी व अन्य',
+          shortLabel: 'Photocopy',
+          subNote: 'Auto-add to Assets',
+          icon: <Printer className="h-3.5 w-3.5 shrink-0" />,
+          accent: 'violet',
         },
         {
           id: 'cash_galla',
@@ -335,7 +350,7 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
     {
       title: 'CUSTOMER & KYC',
       shortTitle: 'CUSTOMER & KYC',
-      headerGradient: 'bg-gradient-to-r from-indigo-600 via-indigo-500 to-violet-500 text-white',
+      headerGradient: 'bg-indigo-50 text-indigo-900 border border-indigo-200/80',
       mobileGroupBorder: 'border-purple-400/80 bg-white/95',
       items: [
         {
@@ -359,7 +374,7 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
     {
       title: 'IMPORT & SYNC',
       shortTitle: 'IMPORT & SYNC',
-      headerGradient: 'bg-gradient-to-r from-teal-600 via-teal-500 to-cyan-500 text-white',
+      headerGradient: 'bg-teal-50 text-teal-900 border border-teal-200/80',
       mobileGroupBorder: 'border-teal-400/80 bg-white/95',
       items: [
         {
@@ -510,6 +525,62 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
             {
               label: 'Active Accounts',
               value: `${previewMetrics.b3Count} a/c`,
+            },
+          ],
+        };
+
+      case 'vyapar_aeps_dmt':
+        return {
+          id,
+          title: 'Vyapar: AEPS & DMT',
+          hindiTitle: 'AEPS / UPI / DMT / कार्ड कमीशन',
+          accent: 'amber',
+          icon: <TrendingUp className="h-4 w-4" />,
+          primaryLabel: 'Section 1 (Auto-Adds to Assets)',
+          primaryValue: `${formatINR(Math.max(0, previewMetrics.vyaparAepsTotal))} Dr.`,
+          primarySub: `Today's Kiosk Comm: +${formatINR(previewMetrics.todayCommTotal)} (${previewMetrics.todayCommTxnCount} txns)`,
+          rows: [
+            {
+              label: 'Photocopy & Other',
+              value: `${formatINR(Math.max(0, previewMetrics.vyaparPhotocopyTotal))} Dr.`,
+              valueClass: 'text-violet-700',
+            },
+            {
+              label: 'Included in 24x7 Assets',
+              value: `${formatINR(assetsTotal)} Dr.`,
+              valueClass: 'text-emerald-700',
+            },
+            {
+              label: 'Posting Rule',
+              value: 'Commission Only',
+            },
+          ],
+        };
+
+      case 'vyapar_photocopy':
+        return {
+          id,
+          title: 'Vyapar: Photocopy & Other',
+          hindiTitle: 'फोटोकॉपी, स्टेशनरी व शाम का मिलान',
+          accent: 'violet',
+          icon: <Printer className="h-4 w-4" />,
+          primaryLabel: 'Section 2 (Auto-Adds to Assets)',
+          primaryValue: `${formatINR(Math.max(0, previewMetrics.vyaparPhotocopyTotal))} Dr.`,
+          primarySub: 'Photocopy, Print & Evening Register Diff',
+          rows: [
+            {
+              label: 'AEPS & DMT Comm',
+              value: `${formatINR(Math.max(0, previewMetrics.vyaparAepsTotal))} Dr.`,
+              valueClass: 'text-amber-700',
+            },
+            {
+              label: 'Included in 24x7 Assets',
+              value: `${formatINR(assetsTotal)} Dr.`,
+              valueClass: 'text-emerald-700',
+            },
+            {
+              label: 'Customer Register',
+              value: 'Excluded (Clean)',
             },
           ],
         };
@@ -1031,16 +1102,16 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
         )}
 
         {groups.map((group) => (
-          <div key={group.title} className="space-y-2">
-            {/* Solid Gradient Group Header Bar */}
+          <div key={group.title} className="space-y-1.5">
+            {/* Soft Light-Mode Pastel Group Header Strip */}
             <div
-              className={`rounded-lg px-3 py-1.5 text-[11px] font-extrabold tracking-wide shadow-2xs ${group.headerGradient}`}
+              className={`rounded-lg px-2.5 py-1 text-[10px] font-extrabold tracking-wide uppercase ${group.headerGradient}`}
             >
               {group.title}
             </div>
 
-            {/* 2-Column Clean Bilingual Grid */}
-            <div className="grid grid-cols-2 gap-1.5">
+            {/* Clean Single-Column Vertical Items (Effortless Hover-to-Open / Select) */}
+            <div className="space-y-1">
               {group.items.map((item) => {
                 const isActive = activeOption === item.id;
                 const isPreviewed = previewState?.id === item.id;
@@ -1057,28 +1128,35 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
                     onTouchEnd={clearItemTouchTimer}
                     onTouchCancel={clearItemTouchTimer}
                     onClick={(e) => handleItemClick(item.id, e.currentTarget, isDrawer)}
-                    className={`flex items-center gap-2 rounded-xl border px-2 py-2 text-left transition-all ${
+                    className={`flex w-full items-center gap-2 rounded-xl border px-2 py-1.5 text-left transition-all ${
                       isActive
                         ? DESKTOP_ACTIVE_ITEM[item.accent]
                         : isPreviewed
-                        ? 'border-blue-300 bg-sky-50/75 text-slate-900 shadow-2xs'
-                        : 'border-slate-200/85 bg-white text-slate-800 hover:border-blue-300 hover:bg-sky-50/40'
+                        ? 'border-blue-300 bg-sky-50/80 text-slate-900 shadow-2xs'
+                        : 'border-transparent bg-white text-slate-800 hover:border-blue-200 hover:bg-sky-50/50'
                     }`}
                   >
                     <span
-                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg shadow-2xs ${
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg shadow-2xs ${
                         ICON_TILE_SOLID[item.accent]
                       }`}
                     >
                       {item.icon}
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[11px] font-bold leading-tight text-slate-900 truncate">
-                        {item.label}
+                    <span className="min-w-0 flex-1 flex items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-bold leading-tight text-slate-900 truncate">
+                        {item.label}{' '}
+                        <span className="font-medium text-slate-500">({item.hindiLabel})</span>
                       </span>
-                      <span className="block text-[9px] font-medium leading-tight text-slate-500 truncate mt-0.5">
-                        {item.hindiLabel}
-                      </span>
+                      {isActive ? (
+                        <span className="shrink-0 text-[9px] font-extrabold text-blue-700">
+                          Active
+                        </span>
+                      ) : item.subNote ? (
+                        <span className="shrink-0 text-[9px] font-semibold text-emerald-700 whitespace-nowrap">
+                          {item.subNote}
+                        </span>
+                      ) : null}
                     </span>
                   </button>
                 );

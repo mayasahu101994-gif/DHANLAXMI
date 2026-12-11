@@ -307,6 +307,7 @@ interface FocusedVyaparViewProps {
   onOpenPassbook: (account: ShopAccount) => void;
   onOpenAccountsVyapar: () => void;
   onOpenEveningClosing?: () => void;
+  initialSection?: 'all' | 'aeps_dmt' | 'photocopy_other';
 }
 
 const PHOTOCOPY_PRESETS = [
@@ -325,6 +326,7 @@ export const FocusedVyaparView: React.FC<FocusedVyaparViewProps> = ({
   onOpenPassbook,
   onOpenAccountsVyapar,
   onOpenEveningClosing,
+  initialSection = 'all',
 }) => {
   const vyaparAccounts = useMemo(
     () => accounts.filter((a) => getSpecialKhataKind(a) === 'vyapar'),
@@ -359,7 +361,10 @@ export const FocusedVyaparView: React.FC<FocusedVyaparViewProps> = ({
     [vyaparAccounts, aepsAcc?.id, photocopyAcc?.id]
   );
 
-  const [txTab, setTxTab] = useState<'all' | 'aeps_dmt' | 'photocopy_other'>('all');
+  const [txTab, setTxTab] = useState<'all' | 'aeps_dmt' | 'photocopy_other'>(initialSection);
+  React.useEffect(() => {
+    setTxTab(initialSection);
+  }, [initialSection]);
 
   const taggedVyaparTxs = useMemo(() => {
     const aepsIds = new Set(

@@ -3,128 +3,184 @@ import type { LeftMenuOptionId } from '../types/hisab';
 
 interface KioskDeskIllustrationsProps {
   onSelectService: (option: LeftMenuOptionId) => void;
+  variant?: 'desktop' | 'mobile';
 }
 
 export const KioskDeskIllustrations: React.FC<KioskDeskIllustrationsProps> = ({
   onSelectService,
+  variant = 'desktop',
 }) => {
-  return (
-    <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-7 py-1">
-      {/* 1. AEPS Bank + Flag + Rupee Coin */}
-      <button
-        type="button"
-        onClick={() => onSelectService('aeps_withdrawal')}
-        title="Open AEPS Withdrawal"
-        className="group flex flex-col items-center rounded-2xl p-2 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-blue-600"
-      >
-        <svg viewBox="0 0 96 96" className="h-16 w-16 sm:h-20 sm:w-20 drop-shadow-xs" aria-hidden="true">
-          {/* Pole & Indian Flag */}
-          <rect x="46" y="8" width="2.5" height="22" rx="1" fill="#334155" />
-          <rect x="48.5" y="9" width="24" height="5" fill="#f97316" />
-          <rect x="48.5" y="14" width="24" height="5" fill="#ffffff" />
-          <rect x="48.5" y="19" width="24" height="5" fill="#16a34a" />
-          <circle cx="60.5" cy="16.5" r="1.8" fill="#1d4ed8" />
-          {/* Roof */}
-          <polygon points="14,42 48,25 82,42" fill="#94a3b8" stroke="#334155" strokeWidth="2.2" strokeLinejoin="round" />
-          <rect x="16" y="42" width="64" height="5" rx="1.5" fill="#cbd5e1" stroke="#334155" strokeWidth="2" />
-          {/* Pillars */}
-          <rect x="22" y="47" width="8" height="28" fill="#e2e8f0" stroke="#334155" strokeWidth="2" />
-          <rect x="38" y="47" width="8" height="28" fill="#e2e8f0" stroke="#334155" strokeWidth="2" />
-          <rect x="54" y="47" width="8" height="28" fill="#e2e8f0" stroke="#334155" strokeWidth="2" />
-          {/* Base */}
-          <rect x="14" y="75" width="60" height="6" rx="2" fill="#cbd5e1" stroke="#334155" strokeWidth="2" />
-          {/* Gold Rupee Coin */}
-          <circle cx="71" cy="71" r="14" fill="#fbbf24" stroke="#92400e" strokeWidth="2.2" />
-          <circle cx="71" cy="71" r="10.5" fill="#fde68a" />
-          <text x="71" y="76" textAnchor="middle" fontSize="14" fontWeight="800" fill="#92400e">
+  const tiles: Array<{
+    id: LeftMenuOptionId;
+    title: string;
+    hindi: string;
+    cardClass: string;
+    iconBgClass: string;
+    svg: React.ReactNode;
+  }> = [
+    {
+      id: 'aeps_withdrawal',
+      title: 'AEPS Withdrawal',
+      hindi: 'AEPS निकासी',
+      cardClass:
+        'border-cyan-200/90 bg-gradient-to-br from-cyan-100/85 via-sky-50 to-teal-100/80 text-slate-900 hover:border-cyan-400',
+      iconBgClass: 'bg-white/75 border border-cyan-200/80',
+      svg: (
+        <svg viewBox="0 0 64 64" className="h-10 w-10 sm:h-12 sm:w-12" aria-hidden="true">
+          <circle cx="32" cy="32" r="22" fill="#e0f2fe" stroke="#0284c7" strokeWidth="2" />
+          <path
+            d="M21 34c0-6.5 5-11.5 11-11.5s11 5 11 11.5"
+            fill="none"
+            stroke="#0369a1"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+          <path
+            d="M25 36c0-4.2 3.1-7.5 7-7.5s7 3.3 7 7.5"
+            fill="none"
+            stroke="#0d9488"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+          <path
+            d="M29 38c0-2 1.3-3.5 3-3.5s3 1.5 3 3.5v7"
+            fill="none"
+            stroke="#0369a1"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+          <line x1="16" y1="33" x2="48" y2="33" stroke="#f97316" strokeWidth="2.4" strokeLinecap="round" />
+        </svg>
+      ),
+    },
+    {
+      id: 'upi_transfer',
+      title: 'UPI Transfer',
+      hindi: 'UPI ट्रांसफर',
+      cardClass:
+        'border-blue-200/90 bg-gradient-to-br from-sky-100/85 via-blue-50 to-indigo-100/80 text-slate-900 hover:border-blue-400',
+      iconBgClass: 'bg-white/75 border border-blue-200/80',
+      svg: (
+        <svg viewBox="0 0 64 64" className="h-10 w-10 sm:h-12 sm:w-12" aria-hidden="true">
+          <text
+            x="24"
+            y="24"
+            textAnchor="middle"
+            fontSize="14"
+            fontWeight="900"
+            fill="#1d4ed8"
+            fontFamily="sans-serif"
+          >
+            UPI
+          </text>
+          <polygon points="40,12 50,19 40,26" fill="#0d9488" />
+          <polygon points="44,12 54,19 44,26" fill="#f97316" opacity="0.9" />
+          <rect x="20" y="30" width="24" height="24" rx="4" fill="#ffffff" stroke="#1e40af" strokeWidth="2" />
+          <rect x="24" y="34" width="6" height="6" fill="#1e3a8a" />
+          <rect x="34" y="34" width="6" height="6" fill="#1e3a8a" />
+          <rect x="24" y="44" width="6" height="6" fill="#1e3a8a" />
+          <rect x="34" y="44" width="6" height="6" fill="#0d9488" />
+        </svg>
+      ),
+    },
+    {
+      id: 'dmt_transfer',
+      title: 'DMT Send',
+      hindi: 'मनी ट्रांसफर',
+      cardClass:
+        'border-amber-200/90 bg-gradient-to-br from-amber-100/85 via-yellow-50 to-orange-100/80 text-slate-900 hover:border-amber-400',
+      iconBgClass: 'bg-white/75 border border-amber-200/80',
+      svg: (
+        <svg viewBox="0 0 64 64" className="h-10 w-10 sm:h-12 sm:w-12" aria-hidden="true">
+          <rect x="10" y="18" width="36" height="22" rx="4" fill="#86efac" stroke="#15803d" strokeWidth="2" />
+          <circle cx="28" cy="29" r="6" fill="#fef08a" stroke="#15803d" strokeWidth="1.6" />
+          <text x="28" y="33" textAnchor="middle" fontSize="10" fontWeight="800" fill="#166534">
+            ₹
+          </text>
+          <circle cx="44" cy="41" r="10" fill="#fbbf24" stroke="#92400e" strokeWidth="2" />
+          <text x="44" y="45" textAnchor="middle" fontSize="12" fontWeight="900" fill="#78350f">
             ₹
           </text>
         </svg>
-      </button>
-
-      {/* 2. UPI Smartphone + QR + Card */}
-      <button
-        type="button"
-        onClick={() => onSelectService('upi_transfer')}
-        title="Open UPI Transfer"
-        className="group flex flex-col items-center rounded-2xl p-2 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-blue-600"
-      >
-        <svg viewBox="0 0 96 96" className="h-16 w-16 sm:h-20 sm:w-20 drop-shadow-xs" aria-hidden="true">
-          {/* Phone Frame */}
-          <rect x="22" y="10" width="44" height="76" rx="7" fill="#334155" stroke="#1e293b" strokeWidth="2.2" />
-          <rect x="26" y="17" width="36" height="58" rx="3" fill="#eff6ff" />
-          <rect x="39" y="12.5" width="10" height="2.2" rx="1" fill="#94a3b8" />
-          {/* QR Box */}
-          <rect x="31" y="23" width="26" height="26" rx="2.5" fill="#ffffff" stroke="#1d4ed8" strokeWidth="1.5" />
-          <rect x="34" y="26" width="7" height="7" fill="#1e3a8a" />
-          <rect x="47" y="26" width="7" height="7" fill="#1e3a8a" />
-          <rect x="34" y="39" width="7" height="7" fill="#1e3a8a" />
-          <rect x="43" y="35" width="4" height="4" fill="#0d9488" />
-          <rect x="48" y="40" width="6" height="6" fill="#1e3a8a" />
-          <rect x="32" y="54" width="24" height="4" rx="2" fill="#93c5fd" />
-          <rect x="35" y="61" width="18" height="4" rx="2" fill="#bfdbfe" />
-          {/* Card overlapping */}
-          <rect x="47" y="54" width="38" height="25" rx="4" fill="#f59e0b" stroke="#92400e" strokeWidth="2" />
-          <rect x="47" y="60" width="38" height="5" fill="#78350f" />
-          <rect x="52" y="69" width="12" height="5" rx="1.5" fill="#fef3c7" />
+      ),
+    },
+    {
+      id: 'credit_debit_card',
+      title: 'Credit / Debit Card',
+      hindi: 'कार्ड स्वाइप',
+      cardClass:
+        'border-rose-200/90 bg-gradient-to-br from-rose-100/85 via-orange-50 to-red-100/80 text-slate-900 hover:border-rose-400',
+      iconBgClass: 'bg-white/75 border border-rose-200/80',
+      svg: (
+        <svg viewBox="0 0 64 64" className="h-10 w-10 sm:h-12 sm:w-12" aria-hidden="true">
+          <rect x="18" y="14" width="24" height="38" rx="4" fill="#475569" stroke="#1e293b" strokeWidth="2" />
+          <rect x="22" y="19" width="16" height="10" rx="2" fill="#e0f2fe" />
+          <circle cx="25" cy="35" r="1.8" fill="#cbd5e1" />
+          <circle cx="30" cy="35" r="1.8" fill="#cbd5e1" />
+          <circle cx="35" cy="35" r="1.8" fill="#cbd5e1" />
+          <circle cx="25" cy="41" r="1.8" fill="#cbd5e1" />
+          <circle cx="30" cy="41" r="1.8" fill="#cbd5e1" />
+          <circle cx="35" cy="41" r="1.8" fill="#34d399" />
+          <rect x="33" y="24" width="19" height="13" rx="2.5" fill="#fb7185" stroke="#9f1239" strokeWidth="1.8" />
+          <line x1="33" y1="29" x2="52" y2="29" stroke="#881337" strokeWidth="2.5" />
         </svg>
-      </button>
+      ),
+    },
+  ];
 
-      {/* 3. DMT / AEPS Biometric Fingerprint */}
-      <button
-        type="button"
-        onClick={() => onSelectService('dmt_transfer')}
-        title="Open DMT Send"
-        className="group flex flex-col items-center rounded-2xl p-2 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-blue-600"
-      >
-        <svg viewBox="0 0 96 96" className="h-16 w-16 sm:h-20 sm:w-20 drop-shadow-xs" aria-hidden="true">
-          <circle cx="48" cy="44" r="30" fill="#dbeafe" stroke="#2563eb" strokeWidth="2" strokeDasharray="5 3" />
-          {/* Fingerprint Ridges */}
-          <path d="M35 46c0-8 6-14 13-14s13 6 13 14" fill="none" stroke="#1d4ed8" strokeWidth="2.2" strokeLinecap="round" />
-          <path d="M39 48c0-6 4-10 9-10s9 4 9 10" fill="none" stroke="#0d9488" strokeWidth="2.2" strokeLinecap="round" />
-          <path d="M43 50c0-3 2-6 5-6s5 3 5 6" fill="none" stroke="#2563eb" strokeWidth="2.2" strokeLinecap="round" />
-          {/* Scanner Line */}
-          <line x1="22" y1="45" x2="74" y2="45" stroke="#ef4444" strokeWidth="2.4" strokeLinecap="round" />
-          {/* Finger / Hand */}
-          <path
-            d="M44 52c0-3.5 3-6 6-6s6 2.5 6 6v14l9 4c3 1.4 4.5 4.8 3.5 8l-3 9H39l-5-12c-1.4-3.2 0-6.8 3-8l7-2V52z"
-            fill="#fed7aa"
-            stroke="#9a3412"
-            strokeWidth="2"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </button>
+  if (variant === 'mobile') {
+    return (
+      <div className="grid grid-cols-2 gap-2">
+        {tiles.map((tile) => (
+          <button
+            key={tile.id}
+            type="button"
+            onClick={() => onSelectService(tile.id)}
+            className={`flex items-center gap-2 rounded-2xl border p-2.5 text-left shadow-2xs transition-transform active:scale-[0.98] ${tile.cardClass}`}
+          >
+            <span
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tile.iconBgClass}`}
+            >
+              {tile.svg}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[11px] font-extrabold leading-tight truncate">
+                {tile.title}
+              </span>
+              <span className="block text-[9px] font-semibold text-slate-600 truncate mt-0.5">
+                {tile.hindi}
+              </span>
+            </span>
+          </button>
+        ))}
+      </div>
+    );
+  }
 
-      {/* 4. Kiosk Shop + Calculator (Card / Shop) */}
-      <button
-        type="button"
-        onClick={() => onSelectService('credit_debit_card')}
-        title="Open Credit / Debit Card"
-        className="group flex flex-col items-center rounded-2xl p-2 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-blue-600"
-      >
-        <svg viewBox="0 0 96 96" className="h-16 w-16 sm:h-20 sm:w-20 drop-shadow-xs" aria-hidden="true">
-          {/* Shop Body */}
-          <rect x="14" y="34" width="56" height="48" rx="4" fill="#fef3c7" stroke="#334155" strokeWidth="2" />
-          {/* Striped Awning */}
-          <path d="M10 34l6-16h52l6 16H10z" fill="#fb923c" stroke="#334155" strokeWidth="2" strokeLinejoin="round" />
-          <rect x="20" y="18" width="9" height="16" fill="#ffffff" opacity="0.85" />
-          <rect x="38" y="18" width="9" height="16" fill="#ffffff" opacity="0.85" />
-          <rect x="56" y="18" width="9" height="16" fill="#ffffff" opacity="0.85" />
-          {/* Shop Window & Door */}
-          <rect x="20" y="45" width="22" height="20" rx="2.5" fill="#bae6fd" stroke="#334155" strokeWidth="1.8" />
-          <rect x="47" y="45" width="16" height="37" rx="2" fill="#60a5fa" stroke="#334155" strokeWidth="1.8" />
-          {/* Calculator badge */}
-          <rect x="61" y="49" width="25" height="34" rx="4" fill="#64748b" stroke="#1e293b" strokeWidth="2" />
-          <rect x="65" y="54" width="17" height="7" rx="1.5" fill="#ccfbf1" />
-          <circle cx="68" cy="67" r="2" fill="#f8fafc" />
-          <circle cx="74" cy="67" r="2" fill="#f8fafc" />
-          <circle cx="80" cy="67" r="2" fill="#fbbf24" />
-          <circle cx="68" cy="74" r="2" fill="#f8fafc" />
-          <circle cx="74" cy="74" r="2" fill="#f8fafc" />
-          <circle cx="80" cy="74" r="2" fill="#34d399" />
-        </svg>
-      </button>
+  return (
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      {tiles.map((tile) => (
+        <button
+          key={tile.id}
+          type="button"
+          onClick={() => onSelectService(tile.id)}
+          className={`group flex flex-col items-center justify-center gap-2.5 rounded-2xl border px-4 py-5 text-center shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md ${tile.cardClass}`}
+        >
+          <span
+            className={`flex h-16 w-16 items-center justify-center rounded-2xl shadow-2xs transition-transform group-hover:scale-105 ${tile.iconBgClass}`}
+          >
+            {tile.svg}
+          </span>
+          <div>
+            <div className="text-sm font-extrabold tracking-tight text-slate-900">
+              {tile.title}
+            </div>
+            <div className="text-[11px] font-semibold text-slate-600 mt-0.5">
+              ({tile.hindi})
+            </div>
+          </div>
+        </button>
+      ))}
     </div>
   );
 };
