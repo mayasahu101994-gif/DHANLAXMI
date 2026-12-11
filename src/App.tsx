@@ -83,7 +83,8 @@ import type {
 import { SHOP_ID, supabase } from './lib/supabase';
 import {
   computeBucketTotals,
-  findVyaparAccount,
+  findVyaparAepsAccount,
+  findVyaparPhotocopyAccount,
   formatINR,
   formatRawBalance,
   getAccountBucket,
@@ -98,6 +99,7 @@ import {
   isZeroImpactVerification,
   withBucketSuffix,
   withSpecialKhataSuffix,
+  type VyaparSubKind,
 } from './lib/accounting';
 import {
   buildConfirmFromAlert,
@@ -1789,6 +1791,8 @@ export default function App() {
       cashGallaOpeningDisplay,
       todayCommTotal: todayItrSummary.totalCommissionEarned,
       todayCommTxnCount: todayKioskCounters.commTxnCount,
+      vyaparAepsTotal: totals.vyaparAepsTotal,
+      vyaparPhotocopyTotal: totals.vyaparPhotocopyTotal,
       periodCommTotal: periodItrSummary.totalCommissionEarned,
       periodLabel: dateRange.label,
       mainUpiBankLabel: mainUpiBankAccount
@@ -1874,22 +1878,32 @@ export default function App() {
     null;
 
   const ensureOrFindVyaparAccount = async (
-    preferredId?: string
+    preferredId?: string,
+    subKind: VyaparSubKind = 'aeps_dmt'
   ): Promise<{ account: ShopAccount; createdNow: boolean }> => {
     const currentList = accountsRef.current;
     const matched =
       (preferredId ? currentList.find((a) => a.id === preferredId) : null) ||
-      findVyaparAccount(currentList);
+      (subKind === 'photocopy_other'
+        ? findVyaparPhotocopyAccount(currentList)
+        : findVyaparAepsAccount(currentList));
     if (matched) return { account: matched, createdNow: false };
 
-    const id = `acc_vyapar_${Date.now()}`;
+    const id =
+      subKind === 'photocopy_other'
+        ? `acc_vyapar_photo_${Date.now()}`
+        : `acc_vyapar_${Date.now()}`;
+    const name =
+      subKind === 'photocopy_other'
+        ? 'Vyapar: Photocopy & Other'
+        : 'Vyapar: AEPS & Money Transfer';
     const category = withSpecialKhataSuffix('Vyapar Khata', 'vyapar');
     const { data, error } = await supabase
       .from('shop_accounts')
       .insert({
         id,
         shop_id: SHOP_ID,
-        name: 'Vyapar',
+        name,
         category,
         opening: 0,
         balance: 0,
@@ -1897,7 +1911,7 @@ export default function App() {
       .select()
       .single();
     if (error || !data) {
-      throw new Error(error?.message || 'Failed to create Vyapar account in Supabase');
+      throw new Error(error?.message || `Failed to create ${name} account in Supabase`);
     }
     const created = data as ShopAccount;
     deletedAccountIdsRef.current.delete(created.id);
@@ -2109,7 +2123,8 @@ export default function App() {
 
     if (addCommToVyapar) {
       const { account: vyaparAcc, createdNow } = await ensureOrFindVyaparAccount(
-        payload.vyaparAccountId
+        payload.vyaparAccountId,
+        'aeps_dmt'
       );
       if (createdNow) createdVyaparId = vyaparAcc.id;
       commVyaparAccId = vyaparAcc.id;
@@ -3455,7 +3470,8 @@ export default function App() {
 
     if (addCommToVyapar) {
       const { account: vyaparAcc, createdNow } = await ensureOrFindVyaparAccount(
-        finalData.vyaparAccountId
+        finalData.vyaparAccountId,
+        'aeps_dmt'
       );
       if (createdNow) createdVyaparId = vyaparAcc.id;
       commVyaparAccId = vyaparAcc.id;
@@ -4558,6 +4574,106 @@ export default function App() {
 
     if (error) throw new Error(error.message);
     if (data) setTransactions((prev) => [data as ShopTransaction, ...prev]);
+  };
+
+  const handlePostEveningDiffToVyaparPhotocopy = async (payload: {
+    amount: number;
+    calculatedDiff: number;
+    registerTotalEntered: number | null;
+    reason: string;
+  }) => {
+    const amt = Math.abs(Number(payload.amount || 0));
+    if (!amt || amt <= 0) throw new Error('Please enter a valid positive amount.');
+
+    recordBalanceCheckpoint('Before Evening Register Vyapar Entry', 'closing', accountsRef.current, {
+      force: true,
+    });
+
+    const { account: photocopyAcc, createdNow } = await ensureOrFindVyaparAccount(
+      undefined,
+      'photocopy_other'
+    );
+    const change = await applyAccountDelta(photocopyAcc.id, -amt);
+
+    const calcDiffText =
+      payload.calculatedDiff !== 0
+        ? `Calc Diff: ${formatINR(payload.calculatedDiff, true)}`
+        : 'Manual Tally';
+    const regText =
+      payload.registerTotalEntered !== null
+        ? `, Register Total: ${formatINR(payload.registerTotalEntered)}`
+        : '';
+
+    const noteText = `[Direct Debit] [SingleDir:Dr] ${
+      payload.reason || 'Photocopy & Other Evening Difference'
+    } | ${calcDiffText}${regText}`;
+    const sourceText = 'Vyapar: Photocopy & Other (Evening Register Tally)';
+
+    const { data: txData, error } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: photocopyAcc.id,
+        to_account_id: photocopyAcc.id,
+        amount: amt,
+        fee: 0,
+        note: noteText,
+        staff,
+        source: sourceText,
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(error.message);
+    if (txData) {
+      setTransactions((prev) =>
+        prev.some((t) => t.id === (txData as ShopTransaction).id)
+          ? prev
+          : [txData as ShopTransaction, ...prev]
+      );
+    }
+
+    publishBalanceUpdate(
+      'Vyapar: Photocopy & Other (+24×7 Assets)',
+      [change],
+      txData ? [(txData as ShopTransaction).id] : undefined
+    );
+
+    pushUndoRedoAction({
+      label: `Evening Diff → ${photocopyAcc.name} (+${formatINR(amt)} Dr.)`,
+      buckets: ['bucket1'],
+      accountChanges: [
+        {
+          accountId: photocopyAcc.id,
+          accountName: photocopyAcc.name,
+          category: photocopyAcc.category,
+          opening: photocopyAcc.opening,
+          existedBefore: !createdNow,
+          existedAfter: true,
+          beforeRaw: change.beforeRaw,
+          afterRaw: change.afterRaw,
+        },
+      ],
+      txIds: txData ? [(txData as ShopTransaction).id] : [],
+      txSnapshots: txData
+        ? [
+            {
+              from_account_id: photocopyAcc.id,
+              to_account_id: photocopyAcc.id,
+              amount: amt,
+              fee: 0,
+              note: (txData as ShopTransaction).note,
+              staff,
+              source: (txData as ShopTransaction).source,
+              created_at: (txData as ShopTransaction).created_at,
+            },
+          ]
+        : [],
+    });
+
+    showToast(
+      `✅ Added ${formatINR(amt)} to Vyapar: Photocopy & Other (Auto-added to 24×7 Assets)`
+    );
   };
 
   const handleRestoreBalanceCheckpoint = async (
@@ -7336,15 +7452,26 @@ Period: ${dateRange.label} | Staff: ${staff}
                     className="h-7 w-24 rounded-lg border border-blue-200 bg-white px-2 text-right font-mono text-xs font-bold text-slate-800"
                   />
                   {parsedTargetRegister !== null && (
-                    <span
-                      className={`font-mono font-bold tabular-nums ${
-                        parsedTargetRegister - totals.bucket1Assets === 0
-                          ? 'text-emerald-700'
-                          : 'text-amber-700'
-                      }`}
-                    >
-                      Diff: {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
-                    </span>
+                    <>
+                      <span
+                        className={`font-mono font-bold tabular-nums ${
+                          parsedTargetRegister - totals.bucket1Assets === 0
+                            ? 'text-emerald-700'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        Diff: {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
+                      </span>
+                      {parsedTargetRegister - totals.bucket1Assets !== 0 && (
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('closing', { closingSub: 'daily' })}
+                          className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                        >
+                          Post Diff → Photocopy &amp; Other
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -7985,10 +8112,14 @@ Period: ${dateRange.label} | Staff: ${staff}
               accounts={hydratedAccounts}
               transactions={transactions}
               onQuickAdjust={handleQuickAdjust}
+              onEnsureVyaparAccount={(subKind) =>
+                ensureOrFindVyaparAccount(undefined, subKind).then((r) => r.account)
+              }
               onOpenPassbook={setPassbookAccount}
               onOpenAccountsVyapar={() =>
                 selectLeftOption('assets_24x7', { accountsCategory: 'Vyapar Khata' })
               }
+              onOpenEveningClosing={() => selectLeftOption('closing', { closingSub: 'daily' })}
             />
           )}
 
@@ -8232,6 +8363,7 @@ Period: ${dateRange.label} | Staff: ${staff}
               onOpenBalanceHistory={() => selectLeftOption('balance_history')}
               onLogZeroImpactVerify={handleLogZeroImpactVerify}
               onAdjustCashGallaClosing={handleAdjustCashGallaClosing}
+              onPostEveningDiffToVyaparPhotocopy={handlePostEveningDiffToVyaparPhotocopy}
             />
           )}
         </main>

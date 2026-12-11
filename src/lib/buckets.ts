@@ -146,15 +146,58 @@ export function getEffectiveBucketBalance(
   return -raw;
 }
 
-export function findVyaparAccount(accounts: ShopAccount[]): ShopAccount | null {
+export type VyaparSubKind = 'aeps_dmt' | 'photocopy_other';
+
+export function getVyaparSubKind(
+  account?: (Partial<Pick<ShopAccount, 'category'>> & { name?: string | null }) | null
+): VyaparSubKind | null {
+  if (!account || getSpecialKhataKind(account) !== 'vyapar') return null;
+  const nameLower = String(account.name || '').trim().toLowerCase();
+  const baseLower = getBaseCategory(account.category).toLowerCase();
+  if (
+    nameLower.includes('photocopy') ||
+    nameLower.includes('stationery') ||
+    nameLower.includes('other') ||
+    nameLower.includes('evening') ||
+    baseLower.includes('photocopy')
+  ) {
+    return 'photocopy_other';
+  }
+  return 'aeps_dmt';
+}
+
+export function findVyaparAepsAccount(accounts: ShopAccount[]): ShopAccount | null {
   const list = Array.isArray(accounts) ? accounts : [];
-  const exact = list.find(
+  const exactSplit = list.find(
+    (a) =>
+      getSpecialKhataKind(a) === 'vyapar' &&
+      a.name.trim().toLowerCase() === 'vyapar: aeps & money transfer'
+  );
+  if (exactSplit) return exactSplit;
+  const exactLegacy = list.find(
     (a) => getSpecialKhataKind(a) === 'vyapar' && a.name.trim().toLowerCase() === 'vyapar'
   );
-  if (exact) return exact;
-  const anySpecial = list.find((a) => getSpecialKhataKind(a) === 'vyapar');
-  if (anySpecial) return anySpecial;
+  if (exactLegacy) return exactLegacy;
+  const anyAeps = list.find((a) => getVyaparSubKind(a) === 'aeps_dmt');
+  if (anyAeps) return anyAeps;
   return null;
+}
+
+export function findVyaparPhotocopyAccount(accounts: ShopAccount[]): ShopAccount | null {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const exactSplit = list.find(
+    (a) =>
+      getSpecialKhataKind(a) === 'vyapar' &&
+      a.name.trim().toLowerCase() === 'vyapar: photocopy & other'
+  );
+  if (exactSplit) return exactSplit;
+  const anyPhoto = list.find((a) => getVyaparSubKind(a) === 'photocopy_other');
+  if (anyPhoto) return anyPhoto;
+  return null;
+}
+
+export function findVyaparAccount(accounts: ShopAccount[]): ShopAccount | null {
+  return findVyaparAepsAccount(accounts) || findVyaparPhotocopyAccount(accounts) || null;
 }
 
 export function computeBucketTotals(accounts: ShopAccount[]) {
@@ -178,6 +221,8 @@ export function computeBucketTotals(accounts: ShopAccount[]) {
   let loansTotal = 0;
 
   let vyaparKhataTotal = 0;
+  let vyaparAepsTotal = 0;
+  let vyaparPhotocopyTotal = 0;
   let vyaparCount = 0;
   let kharchaKhataTotal = 0;
   let kharchaCount = 0;
@@ -193,7 +238,13 @@ export function computeBucketTotals(accounts: ShopAccount[]) {
       const effectiveSpecial = getEffectiveBucketBalance(acc);
       if (specialKind === 'vyapar') {
         vyaparCount++;
-        vyaparKhataTotal += Math.abs(safeBal) > 0.005 ? effectiveSpecial : 0;
+        const vVal = Math.abs(safeBal) > 0.005 ? effectiveSpecial : 0;
+        vyaparKhataTotal += vVal;
+        if (getVyaparSubKind(acc) === 'photocopy_other') {
+          vyaparPhotocopyTotal += vVal;
+        } else {
+          vyaparAepsTotal += vVal;
+        }
         // Vyapar updates directly inside 24x7 Apne Assets (bucket1)
       } else if (specialKind === 'kharcha') {
         kharchaCount++;
@@ -272,6 +323,8 @@ export function computeBucketTotals(accounts: ShopAccount[]) {
     cardsTotal,
     loansTotal,
     vyaparKhataTotal,
+    vyaparAepsTotal,
+    vyaparPhotocopyTotal,
     vyaparCount,
     kharchaKhataTotal,
     kharchaCount,

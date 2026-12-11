@@ -54,6 +54,12 @@ interface NightClosingProps {
     systemAmount: number,
     breakdownText: string
   ) => Promise<void>;
+  onPostEveningDiffToVyaparPhotocopy: (payload: {
+    amount: number;
+    calculatedDiff: number;
+    registerTotalEntered: number | null;
+    reason: string;
+  }) => Promise<void>;
 }
 
 const DENOMS = [500, 200, 100, 50, 20, 10] as const;
@@ -70,6 +76,7 @@ export const NightClosing: React.FC<NightClosingProps> = ({
   onOpenBalanceHistory,
   onLogZeroImpactVerify,
   onAdjustCashGallaClosing,
+  onPostEveningDiffToVyaparPhotocopy,
 }) => {
   const [subTab, setSubTab] = useState<'daily' | 'monthly' | 'ca_itr'>(initialSubTab);
 
@@ -89,6 +96,26 @@ export const NightClosing: React.FC<NightClosingProps> = ({
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [copiedReport, setCopiedReport] = useState(false);
+
+  const [eveningRegInput, setEveningRegInput] = useState<string>(() =>
+    typeof targetRegisterTotal === 'number' && targetRegisterTotal > 0
+      ? String(Math.round(targetRegisterTotal))
+      : ''
+  );
+  React.useEffect(() => {
+    if (typeof targetRegisterTotal === 'number' && targetRegisterTotal > 0) {
+      setEveningRegInput(String(Math.round(targetRegisterTotal)));
+    }
+  }, [targetRegisterTotal]);
+
+  const [eveningVyaparPrompt, setEveningVyaparPrompt] = useState<{
+    calculatedDiff: number;
+    diffSourceLabel: string;
+    registerTotalEntered: number | null;
+    amountInput: string;
+    reasonInput: string;
+  } | null>(null);
+  const [postingEveningVyapar, setPostingEveningVyapar] = useState(false);
 
   const cashAccount = useMemo(
     () => accounts.find((a) => a.name.toLowerCase().includes('cash galla')) || accounts[0] || null,
@@ -710,6 +737,237 @@ Date: ${new Date().toLocaleDateString('en-IN')} | Staff: ${staff}
               </div>
             </section>
           </div>
+
+          {/* Evening Register Total Difference -> Vyapar: Photocopy & Other Reconciliation */}
+          {(() => {
+            const parsedEveningReg = Number(eveningRegInput.replace(/,/g, '').trim());
+            const hasValidRegTotal =
+              eveningRegInput.trim() !== '' && Number.isFinite(parsedEveningReg) && parsedEveningReg > 0;
+            const regCalcDiff = hasValidRegTotal ? parsedEveningReg - totals.bucket1Assets : null;
+            const activeDiff =
+              regCalcDiff !== null ? regCalcDiff : hasNoteInput && diff !== 0 ? diff : 0;
+            const diffSourceLabel =
+              regCalcDiff !== null
+                ? 'Evening Register Total − System 24×7 Apne Assets'
+                : hasNoteInput && diff !== 0
+                ? 'Physical Cash Counter − Cash Galla (Dr.)'
+                : 'Manual Evening Difference Entry';
+
+            return (
+              <section className="rounded-2xl border-2 border-amber-200 bg-gradient-to-br from-amber-50/60 via-white to-emerald-50/50 p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-amber-100 pb-3">
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900">
+                      Evening Register Total Tally → Vyapar: Photocopy &amp; Other
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      शाम को रजिस्टर / कॉपी टोटल मिलाकर difference निकालें और पूछकर{' '}
+                      <strong>Vyapar: Photocopy &amp; Other</strong> (auto-added to 24×7 Assets) में जोड़ें।
+                    </p>
+                  </div>
+                  <span className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">
+                    Photocopy &amp; Other Live: {formatINR(Math.max(0, totals.vyaparPhotocopyTotal))} Dr.
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Evening Register Total (कॉपी टोटल ₹)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={eveningRegInput}
+                      onChange={(e) => setEveningRegInput(e.target.value)}
+                      placeholder="e.g. 742000"
+                      className="h-11 w-full rounded-xl border border-amber-300 bg-white px-3 font-mono text-sm font-bold text-slate-900"
+                    />
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs">
+                    <div className="text-slate-500 font-semibold">Calculated Difference</div>
+                    <div
+                      className={`font-mono text-lg font-extrabold tabular-nums mt-0.5 ${
+                        activeDiff === 0
+                          ? 'text-emerald-700'
+                          : activeDiff > 0
+                          ? 'text-amber-700'
+                          : 'text-rose-700'
+                      }`}
+                    >
+                      {regCalcDiff !== null
+                        ? `${formatINR(regCalcDiff, true)} (Reg vs Assets)`
+                        : hasNoteInput
+                        ? `${formatINR(diff, true)} (Cash Counter Diff)`
+                        : 'Enter Register Total or Note Count'}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEveningVyaparPrompt({
+                        calculatedDiff: activeDiff,
+                        diffSourceLabel,
+                        registerTotalEntered: hasValidRegTotal ? parsedEveningReg : null,
+                        amountInput:
+                          Math.abs(activeDiff) > 0 ? String(Math.round(Math.abs(activeDiff))) : '',
+                        reasonInput: 'Photocopy, Stationery & Evening Register Difference',
+                      })
+                    }
+                    className="min-h-[44px] rounded-xl bg-amber-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-amber-700"
+                  >
+                    Tally &amp; Ask Amount for Photocopy &amp; Other →
+                  </button>
+                </div>
+              </section>
+            );
+          })()}
+
+          {eveningVyaparPrompt && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
+              <div className="w-full max-w-md rounded-2xl border-2 border-amber-200 bg-white p-5 shadow-2xl space-y-4">
+                <div className="border-b border-slate-100 pb-3">
+                  <div className="text-xs font-extrabold uppercase tracking-wide text-amber-700">
+                    Evening Register Difference Confirmation
+                  </div>
+                  <h3 className="mt-1 text-base font-extrabold text-slate-900">
+                    Vyapar: Photocopy &amp; Other में कितना Amount जोड़ें?
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    {eveningVyaparPrompt.diffSourceLabel}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-amber-900">Calculated Difference:</span>
+                    <span className="font-mono text-sm font-extrabold text-amber-800 tabular-nums">
+                      {formatINR(eveningVyaparPrompt.calculatedDiff, true)}
+                    </span>
+                  </div>
+                  {eveningVyaparPrompt.registerTotalEntered !== null && (
+                    <div className="flex items-center justify-between text-[11px] text-slate-600">
+                      <span>Register Total Entered:</span>
+                      <span className="font-mono font-bold">
+                        {formatINR(eveningVyaparPrompt.registerTotalEntered)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1">
+                      How much amount to post into &quot;Vyapar: Photocopy &amp; Other&quot;? (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      value={eveningVyaparPrompt.amountInput}
+                      onChange={(e) =>
+                        setEveningVyaparPrompt({
+                          ...eveningVyaparPrompt,
+                          amountInput: e.target.value,
+                        })
+                      }
+                      placeholder="Enter amount (₹)"
+                      className="h-11 w-full rounded-xl border-2 border-emerald-300 bg-white px-3 font-mono text-base font-extrabold text-emerald-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Reason / Note
+                    </label>
+                    <input
+                      type="text"
+                      value={eveningVyaparPrompt.reasonInput}
+                      onChange={(e) =>
+                        setEveningVyaparPrompt({
+                          ...eveningVyaparPrompt,
+                          reasonInput: e.target.value,
+                        })
+                      }
+                      className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-800"
+                    />
+                  </div>
+                </div>
+
+                {(() => {
+                  const postAmt = Math.max(0, Number(eveningVyaparPrompt.amountInput || 0));
+                  return (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs space-y-1.5">
+                      <div className="font-extrabold text-emerald-900">
+                        क्या यह सही है? (Auto-Adds to 24×7 Assets)
+                      </div>
+                      <div className="flex items-center justify-between text-emerald-800">
+                        <span>Vyapar: Photocopy &amp; Other:</span>
+                        <span className="font-mono font-bold tabular-nums">
+                          {formatINR(totals.vyaparPhotocopyTotal)} →{' '}
+                          {formatINR(totals.vyaparPhotocopyTotal + postAmt)} Dr.
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-blue-800">
+                        <span>Total 24×7 Apne Assets:</span>
+                        <span className="font-mono font-bold tabular-nums">
+                          {formatINR(totals.bucket1Assets)} →{' '}
+                          {formatINR(totals.bucket1Assets + postAmt)} Dr.
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={postingEveningVyapar}
+                    onClick={() => setEveningVyaparPrompt(null)}
+                    className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      postingEveningVyapar || Number(eveningVyaparPrompt.amountInput || 0) <= 0
+                    }
+                    onClick={async () => {
+                      const amt = Number(eveningVyaparPrompt.amountInput || 0);
+                      if (!amt || amt <= 0) return;
+                      setPostingEveningVyapar(true);
+                      try {
+                        await onPostEveningDiffToVyaparPhotocopy({
+                          amount: amt,
+                          calculatedDiff: eveningVyaparPrompt.calculatedDiff,
+                          registerTotalEntered: eveningVyaparPrompt.registerTotalEntered,
+                          reason:
+                            eveningVyaparPrompt.reasonInput.trim() ||
+                            'Evening Register Tally — Photocopy & Other',
+                        });
+                        setStatusMsg(
+                          `Posted ${formatINR(amt)} into Vyapar: Photocopy & Other (Auto-added to 24×7 Apne Assets).`
+                        );
+                        setEveningVyaparPrompt(null);
+                      } catch (err) {
+                        setStatusMsg(
+                          err instanceof Error ? err.message : 'Failed to post evening difference'
+                        );
+                      } finally {
+                        setPostingEveningVyapar(false);
+                      }
+                    }}
+                    className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    {postingEveningVyapar ? 'Posting...' : 'हाँ, सही है — Post to Photocopy & Assets'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

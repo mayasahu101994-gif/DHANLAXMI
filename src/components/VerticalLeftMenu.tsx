@@ -517,27 +517,28 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
       case 'vyapar_comm':
         return {
           id,
-          title: 'Vyapar (Comm)',
-          hindiTitle: 'कमीशन व व्यापार लाभ खाता',
+          title: 'Vyapar (Comm & Shop)',
+          hindiTitle: 'कमीशन व व्यापार लाभ (2 भाग)',
           accent: 'amber',
           icon: <TrendingUp className="h-4 w-4" />,
-          primaryLabel: "Today's Commission Earned",
-          primaryValue: `+${formatINR(previewMetrics.todayCommTotal)}`,
-          primarySub: `${previewMetrics.todayCommTxnCount} commission txn(s) today`,
+          primaryLabel: 'Total Vyapar (Auto in Assets)',
+          primaryValue: `${formatINR(Math.abs(vyaparTotal))} Dr.`,
+          primarySub: `Today's Kiosk Comm: +${formatINR(previewMetrics.todayCommTotal)} (${previewMetrics.todayCommTxnCount} txns)`,
           rows: [
             {
-              label: 'Vyapar Khata Live',
-              value: `${formatINR(Math.abs(vyaparTotal))}`,
+              label: '1. AEPS & Money Transfer',
+              value: `${formatINR(Math.max(0, previewMetrics.vyaparAepsTotal))} Dr.`,
               valueClass: 'text-emerald-700',
+            },
+            {
+              label: '2. Photocopy & Other',
+              value: `${formatINR(Math.max(0, previewMetrics.vyaparPhotocopyTotal))} Dr.`,
+              valueClass: 'text-amber-700',
             },
             {
               label: `${previewMetrics.periodLabel} Comm`,
               value: `+${formatINR(previewMetrics.periodCommTotal)}`,
-              valueClass: 'text-amber-700',
-            },
-            {
-              label: 'Commission Rule',
-              value: 'Profit Only (Vyapar)',
+              valueClass: 'text-blue-700',
             },
           ],
         };

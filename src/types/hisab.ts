@@ -664,6 +664,8 @@ export interface SidebarPreviewMetrics {
   cashGallaOpeningDisplay: number;
   todayCommTotal: number;
   todayCommTxnCount: number;
+  vyaparAepsTotal: number;
+  vyaparPhotocopyTotal: number;
   periodCommTotal: number;
   periodLabel: string;
   mainUpiBankLabel: string;

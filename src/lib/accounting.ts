@@ -2,23 +2,31 @@ import type { DatePeriod, ShopAccount, ShopTransaction, SpecialKhataKind } from 
 import {
   computeBucketTotals,
   findVyaparAccount,
+  findVyaparAepsAccount,
+  findVyaparPhotocopyAccount,
   getAccountBucket,
   getBaseCategory,
   getEffectiveBucketBalance,
   getSpecialKhataKind,
+  getVyaparSubKind,
   withBucketSuffix,
   withSpecialKhataSuffix,
+  type VyaparSubKind,
 } from './buckets';
 
 export {
   computeBucketTotals,
   findVyaparAccount,
+  findVyaparAepsAccount,
+  findVyaparPhotocopyAccount,
   getAccountBucket,
   getBaseCategory,
   getEffectiveBucketBalance,
   getSpecialKhataKind,
+  getVyaparSubKind,
   withBucketSuffix,
   withSpecialKhataSuffix,
+  type VyaparSubKind,
 };
 
 export type BalanceSide = 'Dr.' | 'Cr.' | 'Settled';

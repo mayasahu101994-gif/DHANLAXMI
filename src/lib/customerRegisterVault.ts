@@ -162,14 +162,16 @@ export function evaluateCustomerRegisterEligibility(
     return { eligible: false, reason: 'Invalid non-positive amount' };
   }
 
-  // 1. Reject standalone commission / internal ledger adjustments immediately
+  // 1. Reject standalone commission / internal ledger / Vyapar Photocopy adjustments immediately
   const combinedCheckText = `${input.source || ''} ${input.note || ''}`.toLowerCase();
   if (
     input.purposeType === 'commission' ||
     /\b(?:standalone\s*commission|commission\s*only|vyapar\s*comm(?:ission)?\s*only|comm\s*adjustment)\b/i.test(
       combinedCheckText
     ) ||
-    /\b(?:vyapar\s*khata|kharcha\s*khata|mal\s*khata)\b/i.test(input.source || '')
+    /\b(?:vyapar\s*khata|vyapar\s*:|kharcha\s*khata|mal\s*khata|evening\s*(?:register|tally)|photocopy\s*&\s*other)\b/i.test(
+      combinedCheckText
+    )
   ) {
     return {
       eligible: false,

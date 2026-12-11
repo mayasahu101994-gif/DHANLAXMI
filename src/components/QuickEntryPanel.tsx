@@ -40,7 +40,7 @@ import { compressImageTo150KB, downloadKycProofSlipPdf } from '../lib/exportUtil
 import { DigitalSignaturePad } from './DigitalSignaturePad';
 import { GovDocPicker } from './GovDocPicker';
 import {
-  findVyaparAccount,
+  findVyaparAepsAccount,
   formatINR,
   formatRawBalance,
   getAccountBucket,
@@ -239,7 +239,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
-  const vyaparAcc = useMemo(() => findVyaparAccount(accounts), [accounts]);
+  const vyaparAcc = useMemo(() => findVyaparAepsAccount(accounts), [accounts]);
 
   // Scanner Auto-Credit & UPI Transfer Auto-Debit Quick Action Drawer
   const [upiQuickMode, setUpiQuickMode] = useState<'none' | 'scanner_credit' | 'upi_debit'>(
@@ -2245,7 +2245,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                   )}
                   {qFee > 0 && upiQuickIncludeVyaparComm && (
                     <span className="rounded border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 font-semibold text-emerald-900">
-                      🟢 {vyaparAcc?.name || 'Vyapar (Assets)'} (+Comm): {vyaparAcc ? formatRawBalance(Number(vyaparAcc.balance || 0)) : '₹0'} →{' '}
+                      🟢 {vyaparAcc?.name || 'Vyapar: AEPS & Money Transfer'} (+Comm): {vyaparAcc ? formatRawBalance(Number(vyaparAcc.balance || 0)) : '₹0'} →{' '}
                       <strong>{formatRawBalance(Number(vyaparAcc?.balance || 0) - qFee)}</strong>
                     </span>
                   )}
@@ -2266,7 +2266,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                         checked={upiQuickIncludeVyaparComm}
                         onChange={(e) => setUpiQuickIncludeVyaparComm(e.target.checked)}
                       />
-                      <span>Add Comm (+{formatINR(qFee)}) to {vyaparAcc?.name || 'Vyapar (Assets)'}</span>
+                      <span>Add Comm (+{formatINR(qFee)}) to {vyaparAcc?.name || 'Vyapar: AEPS & Money Transfer'}</span>
                     </label>
                   </div>
                 )}
@@ -3679,12 +3679,12 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             const previewVyapar: ShopAccount = vyaparAcc || {
               id: '__vyapar_new__',
               shop_id: accounts[0]?.shop_id || 'DHANLAXMI-SHOP',
-              name: 'Vyapar (Auto Under Assets)',
+              name: 'Vyapar: AEPS & Money Transfer',
               category: 'Vyapar Khata::vyapar',
               opening: 0,
               balance: 0,
             };
-            previewItems.push({ acc: previewVyapar, delta: -pFee, role: 'Comm → Vyapar (Assets +Dr.)' });
+            previewItems.push({ acc: previewVyapar, delta: -pFee, role: 'Comm → Vyapar: AEPS & MT (Assets +Dr.)' });
           }
 
           if (previewItems.length === 0) return null;
@@ -4117,7 +4117,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                       })
                     }
                   />
-                  <span>🟢 {vyaparAcc?.name || 'Vyapar (Auto Under Assets)'} (+{formatINR(pendingCommissionFormConfirm.parsedFee)} Dr.)</span>
+                  <span>🟢 {vyaparAcc?.name || 'Vyapar: AEPS & Money Transfer (Assets)'} (+{formatINR(pendingCommissionFormConfirm.parsedFee)} Dr.)</span>
                 </span>
                 <span className="font-mono text-[11px] text-emerald-700">
                   {vyaparAcc ? formatRawBalance(Number(vyaparAcc.balance || 0)) : 'New ₹0 → +Dr.'}
@@ -4331,7 +4331,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                           })
                         }
                       />
-                      <span>🟢 {vyaparAcc?.name || 'Vyapar (Auto Under Assets)'} (+{formatINR(pendingSingleConfirm.parsedFee)} Dr.)</span>
+                      <span>🟢 {vyaparAcc?.name || 'Vyapar: AEPS & Money Transfer (Assets)'} (+{formatINR(pendingSingleConfirm.parsedFee)} Dr.)</span>
                     </span>
                   </label>
                 </div>
