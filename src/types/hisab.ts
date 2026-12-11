@@ -645,3 +645,36 @@ export interface BatchBucketPushPayload {
   sourceOrigin: 'khatabook' | 'scanner' | 'ledger';
 }
 
+export interface SidebarPreviewMetrics {
+  b1Count: number;
+  b2Count: number;
+  b3Count: number;
+  activeUdhariCount: number;
+  bucket1CrCount: number;
+  bucket1CrTotal: number;
+  netBucket1Assets: number;
+  cashTotal: number;
+  bankTotal: number;
+  portalTotal: number;
+  cardsTotal: number;
+  loansOnlyTotal: number;
+  netShuddhHisab: number;
+  totalAccountsCount: number;
+  cashGallaDisplay: number;
+  cashGallaOpeningDisplay: number;
+  todayCommTotal: number;
+  todayCommTxnCount: number;
+  periodCommTotal: number;
+  periodLabel: string;
+  mainUpiBankLabel: string;
+  todayKiosk: {
+    aeps: { count: number; amount: number };
+    upi: { count: number; amount: number };
+    dmt: { count: number; amount: number };
+    card: { count: number; amount: number };
+  };
+  todayRegisterCount: number;
+  todayTxCount: number;
+  totalTxCount: number;
+}
+

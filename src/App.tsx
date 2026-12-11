@@ -5,10 +5,8 @@ import {
   BookOpen,
   Wallet,
   Bell,
-  Moon,
   RefreshCw,
   AlertTriangle,
-  LayoutDashboard,
   ArrowLeft,
   Users,
   Layers,
@@ -17,15 +15,14 @@ import {
   BookOpenCheck,
   BarChart2,
   Calculator,
-  FileText,
   AudioLines,
   QrCode,
   Undo2,
   Redo2,
   Trash2,
   CheckCircle2,
+  Check,
   X,
-  Search,
   Pencil,
   ArrowRight,
   ArrowLeftRight,
@@ -35,7 +32,11 @@ import {
   CloudUpload,
   CloudOff,
   Menu,
+  Banknote,
+  IndianRupee,
+  UserCheck,
 } from 'lucide-react';
+import { KioskDeskIllustrations } from './components/KioskDeskIllustration';
 import type {
   AccountImportBatch,
   BalanceChangeRecord,
@@ -71,6 +72,7 @@ import type {
   ShopAccount,
   ShopQrScanner,
   ShopTransaction,
+  SidebarPreviewMetrics,
   StaffMember,
   StandaloneKhatabookEntry,
   StatementPerspective,
@@ -258,7 +260,6 @@ import {
 import { CustomerRegisterSection } from './components/CustomerRegisterSection';
 import {
   MobileMoreDrawer,
-  MobileServiceHub,
   type MobileHubProps,
 } from './components/MobileServiceHub';
 
@@ -1657,15 +1658,166 @@ export default function App() {
     [accounts, periodTransactions, dateRange.label]
   );
 
-  const cashGallaDisplay = useMemo(() => {
-    const cg = accounts.find((a) => a.name.toLowerCase().includes('cash galla'));
-    return cg ? getDisplayBalance(cg).absAmount : 0;
+  const cashGallaAccount = useMemo(
+    () => accounts.find((a) => a.name.toLowerCase().includes('cash galla')) || null,
+    [accounts]
+  );
+
+  const cashGallaDisplay = useMemo(
+    () => (cashGallaAccount ? getDisplayBalance(cashGallaAccount).absAmount : 0),
+    [cashGallaAccount]
+  );
+
+  const todayItrSummary = useMemo(
+    () => computeCaItrSummary(accounts, todayTransactions, 'Today'),
+    [accounts, todayTransactions]
+  );
+
+  const todayKioskCounters = useMemo(() => {
+    const aeps = { count: 0, amount: 0 };
+    const upi = { count: 0, amount: 0 };
+    const dmt = { count: 0, amount: 0 };
+    const card = { count: 0, amount: 0 };
+    let commTxnCount = 0;
+
+    for (const tx of todayTransactions) {
+      if (isZeroImpactVerification(tx)) continue;
+      const amt = Number(tx.amount || 0);
+      const fee = Number(tx.fee || 0);
+      const src = (tx.source || '').toLowerCase();
+      const note = (tx.note || '').toLowerCase();
+      const toAcc = accMap[tx.to_account_id];
+      const fromAcc = accMap[tx.from_account_id];
+      const isDirectVyapar =
+        tx.from_account_id === tx.to_account_id &&
+        toAcc &&
+        getSpecialKhataKind(toAcc) === 'vyapar';
+
+      if (fee > 0 || isDirectVyapar) {
+        commTxnCount += 1;
+      }
+
+      if (src.includes('aeps') || note.includes('[aeps') || note.includes('aeps')) {
+        aeps.count += 1;
+        aeps.amount += amt;
+      } else if (
+        src.includes('dmt') ||
+        src.includes('money transfer') ||
+        note.includes('[dmt') ||
+        note.includes('dmt')
+      ) {
+        dmt.count += 1;
+        dmt.amount += amt;
+      } else if (
+        src.includes('credit card') ||
+        src.includes('debit card') ||
+        src.includes('card swipe') ||
+        note.includes('credit card') ||
+        note.includes('debit card') ||
+        (fromAcc && getBaseCategory(fromAcc.category).toLowerCase().includes('credit card'))
+      ) {
+        card.count += 1;
+        card.amount += amt;
+      } else if (
+        src.includes('upi') ||
+        src.includes('scanner') ||
+        note.includes('[upi') ||
+        note.includes('[scanner') ||
+        note.includes('upi')
+      ) {
+        upi.count += 1;
+        upi.amount += amt;
+      }
+    }
+
+    return { aeps, upi, dmt, card, commTxnCount };
+  }, [todayTransactions, accMap]);
+
+  const cashGallaOpeningDisplay = useMemo(() => {
+    if (!cashGallaAccount) return 0;
+    let todayRawDelta = 0;
+    for (const tx of todayTransactions) {
+      const deltas = getTransactionRawDeltas(tx);
+      todayRawDelta += Number(deltas[cashGallaAccount.id] || 0);
+    }
+    const currentRaw = Number(cashGallaAccount.balance || 0);
+    const openingRaw = currentRaw - todayRawDelta;
+    return Math.max(0, -openingRaw);
+  }, [cashGallaAccount, todayTransactions]);
+
+  const mainUpiBankAccount = useMemo(() => {
+    return (
+      accounts.find((a) => /main\s*upi|upi\s*bank/i.test(a.name)) ||
+      accounts.find((a) => getBaseCategory(a.category).toLowerCase().includes('bank')) ||
+      null
+    );
   }, [accounts]);
 
   const pendingAlertsCount = useMemo(
     () => alerts.filter((a) => a.status === 'pending').length,
     [alerts]
   );
+
+  const sidebarPreviewMetrics = useMemo<SidebarPreviewMetrics>(() => {
+    const todayRange = getDateRangeForPeriod('today');
+    const startMs = todayRange.start.getTime();
+    const endMs = todayRange.end.getTime();
+    const todayRegisterCount = customerRegisterEntries.filter((e) => {
+      const ts = new Date(e.createdAt).getTime();
+      return ts >= startMs && ts <= endMs;
+    }).length;
+    const activeUdhariCount = accounts.filter(
+      (a) => getAccountBucket(a) === 'bucket2' && Math.abs(Number(a.balance || 0)) >= 0.01
+    ).length;
+
+    return {
+      b1Count: totals.b1Count,
+      b2Count: totals.b2Count,
+      b3Count: totals.b3Count,
+      activeUdhariCount,
+      bucket1CrCount: totals.bucket1CrCount,
+      bucket1CrTotal: totals.bucket1CrTotal,
+      netBucket1Assets: totals.netBucket1Assets,
+      cashTotal: totals.cashTotal,
+      bankTotal: totals.bankTotal,
+      portalTotal: totals.portalTotal,
+      cardsTotal: totals.cardsTotal,
+      loansOnlyTotal: totals.loansTotal,
+      netShuddhHisab: totals.netShuddhHisab,
+      totalAccountsCount: accounts.length,
+      cashGallaDisplay,
+      cashGallaOpeningDisplay,
+      todayCommTotal: todayItrSummary.totalCommissionEarned,
+      todayCommTxnCount: todayKioskCounters.commTxnCount,
+      periodCommTotal: periodItrSummary.totalCommissionEarned,
+      periodLabel: dateRange.label,
+      mainUpiBankLabel: mainUpiBankAccount
+        ? `${mainUpiBankAccount.name} (${formatRawBalance(mainUpiBankAccount.balance)})`
+        : `Banks (${formatINR(totals.bankTotal)} Dr.)`,
+      todayKiosk: {
+        aeps: todayKioskCounters.aeps,
+        upi: todayKioskCounters.upi,
+        dmt: todayKioskCounters.dmt,
+        card: todayKioskCounters.card,
+      },
+      todayRegisterCount,
+      todayTxCount: todayTransactions.length,
+      totalTxCount: transactions.length,
+    };
+  }, [
+    accounts,
+    totals,
+    customerRegisterEntries,
+    cashGallaDisplay,
+    cashGallaOpeningDisplay,
+    todayItrSummary.totalCommissionEarned,
+    todayKioskCounters,
+    periodItrSummary.totalCommissionEarned,
+    dateRange.label,
+    mainUpiBankAccount,
+    todayTransactions.length,
+    transactions.length,
+  ]);
 
   const applyAccountDelta = async (
     accountId: string,
@@ -6138,24 +6290,6 @@ Period: ${dateRange.label} | Staff: ${staff}
     window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
   };
 
-  const navItems: { id: Exclude<WorkspaceTab, 'scanner' | 'upi_hub'>; label: string; icon: React.ReactNode }[] = [
-    { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="h-4 w-4" /> },
-    { id: 'accounts', label: 'Accounts', icon: <Wallet className="h-4 w-4" /> },
-    { id: 'khatabook', label: 'Khatabook', icon: <BookOpenCheck className="h-4 w-4" /> },
-    {
-      id: 'customer_register',
-      label: 'Cust. Register',
-      icon: <Users className="h-4 w-4" />,
-    },
-    {
-      id: 'alerts',
-      label: pendingAlertsCount > 0 ? `Auto-Alerts (${pendingAlertsCount})` : 'Auto-Alerts',
-      icon: <Bell className="h-4 w-4" />,
-    },
-    { id: 'ledger', label: 'Ledger', icon: <BookOpen className="h-4 w-4" /> },
-    { id: 'closing', label: 'Closing Hisab', icon: <Moon className="h-4 w-4" /> },
-  ];
-
   const periodOptions: { id: DatePeriod; label: string }[] = [
     { id: 'today', label: 'Today' },
     { id: 'yesterday', label: 'Yesterday' },
@@ -6382,321 +6516,219 @@ Period: ${dateRange.label} | Staff: ${staff}
   };
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-gradient-to-br from-sky-50/60 via-white to-indigo-50/40 pb-24 md:pb-8">
-      {/* 1. Top Header: Mobile Left-Menu Trigger, Brand, Desktop Nav, PWA Install & Voice AI */}
-      <header className="sticky top-0 z-30 border-b border-blue-200 bg-white/95 backdrop-blur-sm no-print">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 sm:gap-4 lg:gap-6 px-3 sm:px-6 py-2.5 sm:py-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setLeftMenuMobileOpen(true)}
-              className="inline-flex md:hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
-              aria-label="Open Left Navigation Menu"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => selectLeftOption('dashboard_overview')}
-              className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-blue-950 truncate min-w-0 text-left"
-            >
-              Dhanlaxmi Smart Hisab AI
-            </button>
-          </div>
-
-          <nav className="hidden md:flex items-center gap-5 text-sm font-medium">
-            {navItems.map((item) => (
+    <div className="pastel-hisab-canvas min-h-screen overflow-x-hidden pb-6 md:pb-8">
+      {/* 1. Exact Visual Header (Mobile Blue Banner + Desktop Crisp Toolbar) */}
+      <header className="sticky top-0 z-30 no-print">
+        {/* Mobile Header matching Mobile Blueprint */}
+        <div className="md:hidden bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-600 text-white px-2.5 py-2 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <button
-                key={item.id}
                 type="button"
-                onClick={() => navigateToTab(item.id)}
-                className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  (item.id === 'overview' && activeOption === 'dashboard_overview') ||
-                  (item.id !== 'overview' && activeTab === item.id)
-                    ? 'border-blue-700 text-blue-700 font-semibold'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                onClick={() => setLeftMenuMobileOpen(true)}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25"
+                aria-label="Open Left Navigation Menu"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => selectLeftOption('dashboard_overview')}
+                className="min-w-0 text-left"
+              >
+                <div className="font-display text-xs font-extrabold tracking-tight truncate">
+                  Dhanlaxmi Smart Hisab AI 🇮🇳
+                </div>
+                <div className="text-[9px] text-blue-100 truncate">
+                  CSC &amp; Sewa Kendra Ledger | Operator:{' '}
+                  {staff === 'Suraj' ? 'Suraj Kumar' : staff}
+                </div>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleSyncLatestFromCloud}
+                disabled={loading || bgSyncing}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-bold whitespace-nowrap ${
+                  syncSource === 'local_cache' || dbError
+                    ? 'bg-amber-400 text-amber-950'
+                    : 'bg-emerald-500 text-white'
                 }`}
               >
-                {item.label}
+                <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                {bgSyncing || loading
+                  ? 'Syncing'
+                  : syncSource === 'local_cache'
+                  ? 'Cache'
+                  : `Live Sync${
+                      lastSyncedAt
+                        ? ` · ${new Date(lastSyncedAt).toLocaleTimeString('en-IN', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : ''
+                    }`}
               </button>
-            ))}
-          </nav>
+              <button
+                type="button"
+                onClick={() => selectLeftOption('live_sync')}
+                className="relative inline-flex h-7 w-7 items-center justify-center rounded-full bg-white/15 text-amber-300"
+                aria-label="Live Alerts & Sync"
+              >
+                <Bell className="h-3.5 w-3.5" />
+                {pendingAlertsCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-500 text-[8px] font-extrabold text-white">
+                    {pendingAlertsCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const order: StaffMember[] = ['Suraj', 'Sanjay', 'Bhai'];
+                  const next = order[(order.indexOf(staff) + 1) % order.length];
+                  setStaff(next);
+                  showToast(`Operator switched to ${next === 'Suraj' ? 'Suraj Kumar' : next}`);
+                }}
+                title="Tap to switch operator"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/60 bg-sky-200 text-blue-950 font-bold text-[10px]"
+              >
+                <UserCheck className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <PWAInstallButton />
-            <button
-              type="button"
-              onClick={() => {
-                setVoiceModalMode('live');
-                setVoiceModalOpen(true);
-              }}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-blue-700 px-3 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
-            >
-              🎙️ Voice AI
-            </button>
+        {/* Desktop Header matching PC Blueprint */}
+        <div className="hidden md:block border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
+          <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-5 py-2.5">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => selectLeftOption('dashboard_overview')}
+                className="flex items-center gap-2.5 text-left min-w-0"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-lg shadow-2xs">
+                  🇮🇳
+                </span>
+                <span className="min-w-0">
+                  <span className="block font-display text-base font-extrabold tracking-tight text-slate-900 truncate">
+                    DHANLAXMI SMART HISAB AI
+                  </span>
+                  <span className="block text-[11px] font-medium text-slate-500 truncate">
+                    CSC, AEPS &amp; Sewa Kendra Digital Ledger
+                  </span>
+                </span>
+              </button>
+
+              <div className="flex flex-col items-start gap-0.5 pl-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSyncLatestFromCloud}
+                  disabled={loading || bgSyncing}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition-colors whitespace-nowrap ${
+                    syncSource === 'local_cache' || dbError
+                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  }`}
+                >
+                  {bgSyncing || loading ? (
+                    <RefreshCw className="h-3 w-3 animate-spin" />
+                  ) : syncSource === 'local_cache' || dbError ? (
+                    <CloudOff className="h-3 w-3 text-amber-700" />
+                  ) : (
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                  )}
+                  <span>
+                    {bgSyncing || loading
+                      ? 'Syncing...'
+                      : syncSource === 'local_cache'
+                      ? 'Local Cache'
+                      : `Live Sync${
+                          lastSyncedAt
+                            ? ` • ${new Date(lastSyncedAt).toLocaleTimeString('en-IN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}`
+                            : ''
+                        }`}
+                  </span>
+                </button>
+                <div className="flex items-center gap-1 text-[11px] font-medium text-slate-500 pl-0.5">
+                  <span>Operator:</span>
+                  <select
+                    aria-label="Operator Staff"
+                    value={staff}
+                    onChange={(e) => setStaff(e.target.value as StaffMember)}
+                    className="bg-transparent font-bold text-slate-700 focus:outline-none cursor-pointer"
+                  >
+                    <option value="Suraj">Suraj Kumar</option>
+                    <option value="Sanjay">Sanjay</option>
+                    <option value="Bhai">Bhai</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Top Live Pills + Undo Last */}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => selectLeftOption('cash_galla')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 tabular-nums whitespace-nowrap"
+              >
+                <Banknote className="h-3.5 w-3.5 text-emerald-600" />
+                <span>
+                  Cash Galla: {loading ? '...' : `${formatINR(cashGallaDisplay)} Dr.`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectLeftOption('assets_24x7')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50/90 px-3 py-1.5 text-xs font-bold text-sky-900 hover:bg-sky-100 tabular-nums whitespace-nowrap"
+              >
+                <Wallet className="h-3.5 w-3.5 text-sky-600" />
+                <span>
+                  Portal Pool: {loading ? '...' : `${formatINR(totals.portalTotal)} Dr.`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectLeftOption('vyapar_comm')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/95 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 tabular-nums whitespace-nowrap"
+              >
+                <IndianRupee className="h-3.5 w-3.5 text-amber-600" />
+                <span>
+                  Today&apos;s Vyapar Comm:{' '}
+                  {loading ? '...' : formatINR(todayItrSummary.totalCommissionEarned)}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={!latestUndoAny && !overallLatestReversibleTx}
+                onClick={() => {
+                  if (latestUndoAny) {
+                    setPendingUndoRedo({
+                      direction: 'undo',
+                      action: latestUndoAny,
+                      scopeLabel: latestUndoAny.isBatchImport ? 'Full Import Batch' : 'Last Action',
+                    });
+                  } else if (overallLatestReversibleTx) {
+                    requestTxAction('undo', [overallLatestReversibleTx]);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-45 whitespace-nowrap shadow-2xs"
+              >
+                <Undo2 className="h-3.5 w-3.5 text-slate-600" />
+                <span>Undo Last</span>
+              </button>
+              <PWAInstallButton />
+            </div>
           </div>
         </div>
       </header>
-
-      {/* 2. Desktop Workspace Toolbar */}
-      <div className="hidden md:block border-b border-blue-100 bg-gradient-to-r from-white via-sky-50/40 to-white no-print">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-4 sm:px-6 py-2.5">
-          {/* Active Staff Switcher */}
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-slate-500 whitespace-nowrap">Active Staff:</span>
-            <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
-              {(['Suraj', 'Sanjay', 'Bhai'] as StaffMember[]).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => setStaff(s)}
-                  className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    staff === s ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Exact Toolbar Action Buttons */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => navigateToTab('khatabook')}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
-                activeTab === 'khatabook'
-                  ? 'border-indigo-700 bg-indigo-700 text-white'
-                  : 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
-              }`}
-            >
-              <BookOpenCheck className="h-3.5 w-3.5" />
-              📒 Khatabook ({standaloneKhatabookEntries.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateToTab('customer_register')}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
-                activeTab === 'customer_register'
-                  ? 'border-teal-700 bg-teal-700 text-white'
-                  : 'border-teal-300 bg-teal-50 text-teal-900 hover:bg-teal-100'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              📒 Customer Register ({customerRegisterEntries.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateToTab('accounts', { accountsSub: 'kyc' })}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
-                activeTab === 'accounts' && accountsSubTab === 'kyc'
-                  ? 'border-indigo-700 bg-indigo-700 text-white'
-                  : 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
-              }`}
-            >
-              <Search className="h-3.5 w-3.5" />
-              🔍 Customer KYC Search ({walkInCustomers.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateToTab('scanner', { scannerMode: 'universal' })}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
-                activeTab === 'scanner' && scannerInitialMode === 'universal'
-                  ? 'border-blue-700 bg-blue-700 text-white'
-                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              📸 AI Scanner &amp; Importer
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setApiKeyModalOpen(true)}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
-                hasApiKey
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                  : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-              }`}
-            >
-              🔑 Set API Key
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateToTab('upi_hub', { upiSub: 'scanners' })}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
-                activeTab === 'upi_hub' && upiHubSubTab === 'scanners'
-                  ? 'border-emerald-700 bg-emerald-700 text-white'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-              }`}
-            >
-              <QrCode className="h-3.5 w-3.5" />
-              UPI &amp; Scanner Hub ({scanners.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateToTab('upi_hub', { upiSub: 'pay' })}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
-                activeTab === 'upi_hub' && upiHubSubTab === 'pay'
-                  ? 'border-rose-700 bg-rose-700 text-white'
-                  : 'border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100'
-              }`}
-            >
-              💸 UPI Transfer / Pay
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateToTab('scanner', { scannerMode: 'khatabook' })}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
-                activeTab === 'scanner' && scannerInitialMode === 'khatabook'
-                  ? 'border-amber-700 bg-amber-700 text-white'
-                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              📒 Import Khatabook Data
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setReportsModalOpen(true)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <FileText className="h-3.5 w-3.5 text-blue-700" />
-              CA &amp; ITR Report
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAssistantOpen(true)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
-            >
-              <Bot className="h-3.5 w-3.5" />
-              AI Chat
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setVoiceModalMode('live');
-                setVoiceModalOpen(true);
-              }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <Mic className="h-3.5 w-3.5 text-blue-700" />
-              Live Voice
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setVoiceModalMode('transcribe');
-                setVoiceModalOpen(true);
-              }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <AudioLines className="h-3.5 w-3.5 text-indigo-700" />
-              Transcribe
-            </button>
-
-            <div
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-                syncSource === 'local_cache' || dbError
-                  ? 'border-amber-300 bg-amber-50 text-amber-900'
-                  : realtimeStatus === 'live' && syncSource === 'cloud_synced'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : 'border-blue-200 bg-blue-50 text-blue-800'
-              }`}
-              title={`Cross-device sync status (Mobile & PC · DHANLAXMI-SHOP)${
-                lastSyncedAt ? ` · Last synced ${new Date(lastSyncedAt).toLocaleString('en-IN')}` : ''
-              }`}
-            >
-              {syncSource === 'local_cache' || dbError ? (
-                <CloudOff className="h-3.5 w-3.5 text-amber-700" />
-              ) : (
-                <Cloud className="h-3.5 w-3.5 text-emerald-700" />
-              )}
-              <span>
-                {bgSyncing || syncSource === 'syncing'
-                  ? 'Syncing Cloud...'
-                  : syncSource === 'local_cache'
-                  ? `Local Cache (${accounts.length} a/c)`
-                  : `Cloud Synced (${cloudAccountCount ?? accounts.length} a/c)`}
-              </span>
-              {lastSyncedAt && (
-                <span className="font-mono text-[10px] opacity-80">
-                  ·{' '}
-                  {new Date(lastSyncedAt).toLocaleTimeString('en-IN', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleSyncLatestFromCloud}
-              disabled={loading || bgSyncing}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap shrink-0"
-              title="Pull latest authoritative accounts & ledger from Supabase Cloud (align Mobile & PC)"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading || bgSyncing ? 'animate-spin' : ''}`} />
-              Sync Cloud
-            </button>
-
-            <button
-              type="button"
-              onClick={handlePushCurrentStateToCloud}
-              disabled={pushingToCloud}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap shrink-0"
-              title="Push local entries/modes/snapshot to Supabase Cloud"
-            >
-              <CloudUpload className={`h-3.5 w-3.5 ${pushingToCloud ? 'animate-pulse' : ''}`} />
-              {pushingToCloud ? 'Pushing...' : 'Push to Cloud'}
-            </button>
-
-            <button
-              type="button"
-              onClick={sendWhatsAppOverviewReport}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
-            >
-              📤 WhatsApp Report
-            </button>
-
-            <button
-              type="button"
-              disabled={downloadingZip}
-              onClick={async () => {
-                if (downloadingZip) return;
-                setDownloadingZip(true);
-                try {
-                  await downloadVerifiedZip();
-                  showToast('Full App Source ZIP downloaded cleanly!');
-                } catch (err) {
-                  setDbError(
-                    err instanceof Error
-                      ? `ZIP download failed: ${err.message}`
-                      : 'ZIP download failed.'
-                  );
-                } finally {
-                  setDownloadingZip(false);
-                }
-              }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60 whitespace-nowrap shrink-0"
-              title="Download verified full app source code & master prompt as ZIP"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {downloadingZip ? 'Preparing ZIP...' : '📦 Download App ZIP'}
-            </button>
-          </div>
-        </div>
-      </div>
 
       {/* Workspace Shell: Granular Vertical Left Menu + Focused Main Viewport */}
       <div className="mx-auto flex max-w-[1440px]">
@@ -6730,10 +6762,11 @@ Period: ${dateRange.label} | Staff: ${staff}
           pendingAlertsCount={pendingAlertsCount}
           syncSource={syncSource}
           dbError={dbError}
+          previewMetrics={sidebarPreviewMetrics}
         />
 
         {/* Main Content */}
-        <main className="flex-1 min-w-0 px-3 sm:px-6 py-3.5 sm:py-5 space-y-4 sm:space-y-5">
+        <main className="flex-1 min-w-0 px-2.5 sm:px-6 py-3 sm:py-5 space-y-4 sm:space-y-5">
           {/* Active Tab Viewport Anchor (Smooth Auto-Scroll Target) */}
           <div ref={workspaceAnchorRef} className="scroll-mt-20" />
 
@@ -6760,12 +6793,12 @@ Period: ${dateRange.label} | Staff: ${staff}
           )}
 
           {activeOption !== 'dashboard_overview' && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 sm:px-4 py-2.5 no-print">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-200/85 bg-white/90 backdrop-blur-xs px-3.5 sm:px-4 py-2.5 shadow-xs no-print">
               <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
                   onClick={() => setLeftMenuMobileOpen(true)}
-                  className="inline-flex md:hidden min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700"
+                  className="inline-flex md:hidden min-h-[36px] items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-bold text-blue-800"
                 >
                   <Menu className="h-3.5 w-3.5" />
                   Menu
@@ -6773,12 +6806,12 @@ Period: ${dateRange.label} | Staff: ${staff}
                 <button
                   type="button"
                   onClick={() => selectLeftOption('dashboard_overview')}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 shrink-0"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-800 hover:bg-blue-100 shrink-0"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   Overview
                 </button>
-                <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                <h1 className="text-sm sm:text-base font-extrabold text-blue-950 truncate">
                   {LEFT_MENU_OPTION_LABELS[activeOption]}
                 </h1>
               </div>
@@ -6853,853 +6886,561 @@ Period: ${dateRange.label} | Staff: ${staff}
 
           {activeOption === 'dashboard_overview' && (
             <>
-              {/* Clean Mobile Grouped Service Hub & Staff Bar */}
-              <MobileServiceHub {...mobileHubProps} />
-
-              {/* 3. Date-Period Filter Bar */}
-              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3 rounded-2xl border border-slate-200 bg-white px-3 sm:px-4 py-2.5">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0 sm:flex-wrap">
-            <span className="text-[11px] font-bold tracking-wide text-slate-500 mr-1 shrink-0">PERIOD:</span>
-            {periodOptions.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setPeriod(p.id)}
-                className={`min-h-[36px] rounded-xl px-3 sm:px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  period === p.id
-                    ? 'bg-blue-700 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-
-            {period === 'custom' && (
-              <div className="flex items-center gap-1.5 pl-1 text-xs">
-                <input
-                  type="date"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                  className="h-9 rounded-lg border border-slate-300 px-2 font-mono text-xs"
-                />
-                <span className="text-slate-400">to</span>
-                <input
-                  type="date"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                  className="h-9 rounded-lg border border-slate-300 px-2 font-mono text-xs"
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-slate-600">
-              {periodTransactions.length} entries {dateRange.label}
-            </span>
-            {latestBatchUndoAction && (
-              <button
-                type="button"
-                onClick={() =>
-                  setPendingUndoRedo({
-                    direction: 'undo',
-                    action: latestBatchUndoAction,
-                    scopeLabel: 'Full Import Batch',
-                  })
-                }
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100 whitespace-nowrap shrink-0"
-                title={`Undo entire batch: ${latestBatchUndoAction.label}`}
-              >
-                <Undo2 className="h-3.5 w-3.5" />
-                Undo Entire Batch
-              </button>
-            )}
-            {latestUndoAny && (
-              <button
-                type="button"
-                onClick={() =>
-                  setPendingUndoRedo({
-                    direction: 'undo',
-                    action: latestUndoAny,
-                    scopeLabel: 'Last Action',
-                  })
-                }
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
-                title={`Undo: ${latestUndoAny.label}`}
-              >
-                <Undo2 className="h-3.5 w-3.5" />
-                Undo ({undoStack.length})
-              </button>
-            )}
-            {latestRedoAny && (
-              <button
-                type="button"
-                onClick={() =>
-                  setPendingUndoRedo({
-                    direction: 'redo',
-                    action: latestRedoAny,
-                    scopeLabel: 'Redo Last Undone',
-                  })
-                }
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 whitespace-nowrap shrink-0"
-                title={`Redo: ${latestRedoAny.label}`}
-              >
-                <Redo2 className="h-3.5 w-3.5" />
-                Redo ({redoStack.length})
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => openBalanceHistoryModal(null)}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100 whitespace-nowrap shrink-0"
-              title="Date-wise & time-wise balance history aur earlier balance restore"
-            >
-              <History className="h-3.5 w-3.5" />
-              Balance History{recoverableAccounts.length > 0 ? ` (${recoverableAccounts.length} Recover)` : ''}
-            </button>
-            <button
-              type="button"
-              onClick={() => setReportsModalOpen(true)}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
-            >
-              📥 Export Report
-            </button>
-          </div>
-        </div>
-
-        {/* 3b. Top 5 Live KPI Cards (Blue Assets · Red Udhari · Green Finance/Loans · Net · Profit) */}
-        <section className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3.5">
-          <div className="rounded-2xl border border-blue-200 bg-blue-50/20 p-3 sm:p-4 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-1.5">
-                <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">🔵 24×7 Apne Assets</p>
-                <span className="font-mono text-[11px] font-bold text-blue-700 shrink-0">Dr.</span>
-              </div>
-              <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold text-blue-700 tabular-nums truncate">
-                {loading ? '...' : `+${formatINR(totals.bucket1Assets)}`}
-              </div>
-              <p className="mt-1 text-[11px] sm:text-xs text-slate-600 leading-snug">
-                {totals.b1Count} a/c · Cash {formatINR(totals.cashTotal)} · Banks {formatINR(totals.bankTotal)} · Portals {formatINR(totals.portalTotal)}
-                {totals.vyaparCount > 0 ? ` · Vyapar ${formatINR(Math.max(0, totals.vyaparKhataTotal))}` : ''}
-              </p>
-              {totals.bucket1CrCount > 0 && (
-                <p className="mt-0.5 font-mono text-[11px] font-semibold text-rose-700 tabular-nums">
-                  {totals.bucket1CrCount} Cr. a/c: −{formatINR(totals.bucket1CrTotal)} · Net {formatINR(totals.netBucket1Assets)}
-                </p>
+              {/* Compact Pending Alert Strip when alerts exist */}
+              {pendingAlertsCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50/95 px-3.5 py-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Bell className="h-4 w-4 text-amber-800 shrink-0" />
+                    <span className="text-xs font-bold text-amber-950 truncate">
+                      {pendingAlertsCount} Pending Bank/UPI Alert(s) —{' '}
+                      {formatINR(alerts.find((a) => a.status === 'pending')?.detected_amount || 0)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => selectLeftOption('live_sync')}
+                    className="rounded-xl bg-amber-700 px-3 py-1 text-[11px] font-bold text-white hover:bg-amber-800 whitespace-nowrap"
+                  >
+                    Review Alerts →
+                  </button>
+                </div>
               )}
-              <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-blue-100 pt-2 text-[11px]">
-                <label className="text-slate-500 font-medium whitespace-nowrap">
-                  Register Target ₹
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={targetRegisterTotalInput}
-                  onChange={(e) => handleTargetRegisterChange(e.target.value)}
-                  placeholder="850974"
-                  className="h-6 w-24 rounded border border-blue-200 bg-white px-1.5 text-right font-mono text-[11px] font-bold text-slate-800"
-                />
-                {parsedTargetRegister !== null && (
-                  <span
-                    className={`font-mono font-bold tabular-nums whitespace-nowrap ${
-                      parsedTargetRegister - totals.bucket1Assets === 0
-                        ? 'text-blue-700'
-                        : 'text-amber-700'
-                    }`}
+
+              {/* MOBILE DASHBOARD (Exact Visual Blueprint from Image 2) */}
+              <div className="md:hidden space-y-3">
+                {/* Top 3 Vibrant Gradient Balance Pills */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => selectLeftOption('cash_galla')}
+                    className="rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 px-2 py-2 text-left text-white shadow-xs"
                   >
-                    Diff {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
-                  </span>
-                )}
-              </div>
-            </div>
-            {(latestUndoBucket1 || latestRedoBucket1 || latestBucket1Tx) && (
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-blue-100 pt-2">
-                <span className="text-[10px] text-slate-500 truncate max-w-[110px]">
-                  {latestUndoBucket1
-                    ? latestUndoBucket1.label
-                    : latestBucket1Tx
-                    ? `Last: ${formatINR(latestBucket1Tx.amount)}`
-                    : 'Assets Redo Ready'}
-                </span>
-                <div className="flex items-center gap-1">
-                  {latestUndoBucket1 ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingUndoRedo({
-                          direction: 'undo',
-                          action: latestUndoBucket1,
-                          scopeLabel: '🔵 Assets',
-                        })
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                    >
-                      <Undo2 className="h-3 w-3" />
-                      Undo
-                    </button>
-                  ) : latestBucket1Tx ? (
-                    <button
-                      type="button"
-                      onClick={() => requestTxAction('undo', [latestBucket1Tx])}
-                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                    >
-                      <Undo2 className="h-3 w-3" />
-                      Undo
-                    </button>
-                  ) : null}
-                  {latestRedoBucket1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingUndoRedo({
-                          direction: 'redo',
-                          action: latestRedoBucket1,
-                          scopeLabel: '🔵 Assets',
-                        })
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
-                    >
-                      <Redo2 className="h-3 w-3" />
-                      Redo
-                    </button>
-                  )}
+                    <div className="text-[9px] font-semibold text-emerald-50 truncate">
+                      Cash Galla:
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] font-extrabold tabular-nums truncate">
+                      {loading ? '...' : `${formatINR(cashGallaDisplay)} Dr.`}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectLeftOption('assets_24x7')}
+                    className="rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 px-2 py-2 text-left text-white shadow-xs"
+                  >
+                    <div className="text-[9px] font-semibold text-blue-50 truncate">Assets:</div>
+                    <div className="mt-0.5 font-mono text-[11px] font-extrabold tabular-nums truncate">
+                      {loading ? '...' : `${formatINR(totals.bucket1Assets)} Dr.`}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectLeftOption('vyapar_comm')}
+                    className="rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 px-2 py-2 text-left text-white shadow-xs"
+                  >
+                    <div className="text-[9px] font-semibold text-amber-50 truncate">
+                      Today&apos;s Comm:
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] font-extrabold tabular-nums truncate">
+                      {loading ? '...' : formatINR(todayItrSummary.totalCommissionEarned)}
+                    </div>
+                  </button>
                 </div>
-              </div>
-            )}
-          </div>
 
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() =>
-              navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket2' })
-            }
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket2' });
-              }
-            }}
-            className="rounded-2xl border border-rose-300 bg-rose-50/40 p-3 sm:p-4 text-left transition-colors hover:border-rose-400 hover:bg-rose-50/75 cursor-pointer flex flex-col justify-between"
-          >
-            <div>
-              <div className="flex items-center justify-between gap-1.5">
-                <p className="text-[11px] sm:text-xs font-semibold text-rose-800 truncate">🔴 Udhari (Market)</p>
-                <span className="font-mono text-[11px] font-bold text-rose-700 shrink-0">
-                  {totals.bucket2Udhari >= 0 ? 'Dr.' : 'Cr.'}
-                </span>
-              </div>
-              <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold text-rose-700 tabular-nums truncate">
-                {loading ? '...' : formatINR(totals.bucket2Udhari)}
-              </div>
-              <p className="mt-1 text-[11px] sm:text-xs text-rose-800/80">
-                {totals.b2Count} a/c · Customer Len-Den (Red)
-              </p>
-            </div>
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 pt-1.5">
-              <span className="text-[11px] font-semibold text-rose-700">
-                View Udhari →
-              </span>
-              <div className="flex items-center gap-1">
-                {latestUndoBucket2 ? (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPendingUndoRedo({
-                        direction: 'undo',
-                        action: latestUndoBucket2,
-                        scopeLabel: '🔴 Udhari',
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                  >
-                    <Undo2 className="h-3 w-3" />
-                    Undo
-                  </button>
-                ) : latestBucket2Tx ? (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      requestTxAction('undo', [latestBucket2Tx]);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                  >
-                    <Undo2 className="h-3 w-3" />
-                    Undo
-                  </button>
-                ) : null}
-                {latestRedoBucket2 && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPendingUndoRedo({
-                        direction: 'redo',
-                        action: latestRedoBucket2,
-                        scopeLabel: '🔴 Udhari',
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
-                  >
-                    <Redo2 className="h-3 w-3" />
-                    Redo
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() =>
-              navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket3' })
-            }
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                navigateToTab('accounts', { accountsSub: 'buckets', accountsBucket: 'bucket3' });
-              }
-            }}
-            className="rounded-2xl border border-emerald-300 bg-emerald-50/40 p-3 sm:p-4 text-left transition-colors hover:border-emerald-400 hover:bg-emerald-50/75 cursor-pointer flex flex-col justify-between"
-          >
-            <div>
-              <div className="flex items-center justify-between gap-1.5">
-                <p className="text-[11px] sm:text-xs font-semibold text-emerald-800 truncate">🟢 Finance &amp; Loans (Dena)</p>
-                <span className="font-mono text-[11px] font-bold text-emerald-700 shrink-0">Cr.</span>
-              </div>
-              <div className="mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold text-emerald-700 tabular-nums truncate">
-                {loading ? '...' : formatINR(totals.bucket3Liabilities)}
-              </div>
-              <p className="mt-1 text-[11px] sm:text-xs text-emerald-800/80 leading-snug">
-                {totals.b3Count} a/c · Cards {formatINR(totals.cardsTotal)} · Loans {formatINR(totals.loansTotal)}
-              </p>
-            </div>
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 pt-1.5">
-              <span className="text-[11px] font-semibold text-emerald-700">
-                View Loans →
-              </span>
-              <div className="flex items-center gap-1">
-                {latestUndoBucket3 ? (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPendingUndoRedo({
-                        direction: 'undo',
-                        action: latestUndoBucket3,
-                        scopeLabel: '🟢 Loan / Dena',
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                  >
-                    <Undo2 className="h-3 w-3" />
-                    Undo
-                  </button>
-                ) : latestBucket3Tx ? (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      requestTxAction('undo', [latestBucket3Tx]);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                  >
-                    <Undo2 className="h-3 w-3" />
-                    Undo
-                  </button>
-                ) : null}
-                {latestRedoBucket3 && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPendingUndoRedo({
-                        direction: 'redo',
-                        action: latestRedoBucket3,
-                        scopeLabel: '🟢 Loan / Dena',
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
-                  >
-                    <Redo2 className="h-3 w-3" />
-                    Redo
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 flex flex-col justify-between">
-            <div>
-              <p className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">⚖️ Net Shuddh Hisab</p>
-              <div
-                className={`mt-1.5 sm:mt-2 font-mono text-lg sm:text-2xl font-bold tabular-nums truncate ${
-                  totals.netShuddhHisab >= 0 ? 'text-blue-700' : 'text-rose-700'
-                }`}
-              >
-                {loading ? '...' : formatINR(totals.netShuddhHisab)}
-              </div>
-              <p className="mt-1 text-[11px] sm:text-xs text-slate-500 leading-snug">
-                Assets + Udhari ({formatINR(totals.bucket2Udhari)}) − Dena
-              </p>
-            </div>
-            {(latestUndoAny || latestRedoAny || overallLatestReversibleTx) && (
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-100 pt-2">
-                <span className="text-[10px] text-slate-400 truncate max-w-[100px]">
-                  {latestUndoAny
-                    ? latestUndoAny.label
-                    : overallLatestReversibleTx
-                    ? `#${overallLatestReversibleTx.id} · ${formatINR(overallLatestReversibleTx.amount)}`
-                    : 'Redo Ready'}
-                </span>
-                <div className="flex items-center gap-1">
-                  {latestUndoAny ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingUndoRedo({
-                          direction: 'undo',
-                          action: latestUndoAny,
-                          scopeLabel: latestUndoAny.isBatchImport ? 'Full Batch' : 'Last Action',
-                        })
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                    >
-                      <Undo2 className="h-3 w-3" />
-                      Undo
-                    </button>
-                  ) : overallLatestReversibleTx ? (
-                    <button
-                      type="button"
-                      onClick={() => requestTxAction('undo', [overallLatestReversibleTx])}
-                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
-                    >
-                      <Undo2 className="h-3 w-3" />
-                      Undo
-                    </button>
-                  ) : null}
-                  {latestRedoAny && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingUndoRedo({
-                          direction: 'redo',
-                          action: latestRedoAny,
-                          scopeLabel: 'Redo Last',
-                        })
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 shrink-0"
-                    >
-                      <Redo2 className="h-3 w-3" />
-                      Redo
-                    </button>
-                  )}
+                {/* Dashboard Overview Greeting */}
+                <div className="px-0.5">
+                  <div className="text-[11px] font-bold text-slate-600">Dashboard Overview</div>
+                  <h1 className="font-display text-base font-extrabold text-slate-900 mt-0.5">
+                    Welcome, {staff === 'Suraj' ? 'Suraj Kumar' : staff}! 👋
+                  </h1>
+                  <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                    Dhanlaxmi Digital Kiosk Dashboard — Choose a service from the left menu to start work
+                  </p>
                 </div>
-              </div>
-            )}
-          </div>
 
-          <div className="col-span-2 lg:col-span-1 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 flex sm:block items-center justify-between gap-3">
-            <div>
-              <p className="text-[11px] sm:text-xs font-semibold text-emerald-800">
-                📈 {dateRange.label} Commission / Profit
-              </p>
-              <div className="mt-1 sm:mt-2 font-mono text-xl sm:text-2xl font-bold text-emerald-700 tabular-nums">
-                {loading ? '...' : formatINR(periodItrSummary.netShopProfit)}
-              </div>
-            </div>
-            <p className="sm:mt-1 text-[11px] sm:text-xs text-slate-500 text-right sm:text-left">
-              Comm +{formatINR(periodItrSummary.totalCommissionEarned)} ·{' '}
-              {periodTransactions.filter((t) => !isZeroImpactVerification(t)).length} tx
-            </p>
-          </div>
-        </section>
-
-        {/* 3c. Full-Width Bucket 2 + Assets Flow + Financer Flow + Standalone Non-Intrusive Strips */}
-        <section className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs">
-            <div className="font-bold text-rose-900">
-              🔴 Bucket 2 · Grahak Udhari (Market)
-            </div>
-            <div className="flex items-center gap-3 font-mono font-semibold text-rose-900 tabular-nums">
-              <span>
-                {totals.b2Count} accounts · Udhari {formatINR(totals.bucket2Udhari)}
-              </span>
-              <span className="font-bold">
-                {Math.abs(totals.bucket2Udhari) < 0.01
-                  ? '₹0 Settled'
-                  : `${formatINR(Math.abs(totals.bucket2Udhari))} ${
-                      totals.bucket2Udhari > 0 ? 'Dr.' : 'Cr.'
-                    }`}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs">
-            <div className="font-bold text-blue-900">
-              🔵 Assets Flow ({dateRange.label})
-            </div>
-            <div className="flex flex-wrap items-center gap-3 font-mono font-bold tabular-nums">
-              <span className="text-blue-700">+{formatINR(periodFlows.assetsIn)}</span>
-              <span className="text-slate-300">|</span>
-              <span className="text-rose-700">-{formatINR(periodFlows.assetsOut)}</span>
-              {latestBucket1Tx && (
-                <button
-                  type="button"
-                  onClick={() => requestTxAction('undo', [latestBucket1Tx])}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 font-sans text-[11px] font-bold text-amber-900 hover:bg-amber-100"
-                >
-                  <Undo2 className="h-3 w-3" />
-                  Undo Last Asset Update
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs">
-            <div className="font-bold text-emerald-900">
-              🟢 Finance &amp; Loan Flow ({dateRange.label})
-            </div>
-            <div className="flex items-center gap-3 font-mono font-bold tabular-nums">
-              <span className="text-emerald-700">Liya +{formatINR(periodFlows.financerLiya)}</span>
-              <span className="text-slate-300">|</span>
-              <span className="text-emerald-800">Chuka -{formatINR(periodFlows.financerChuka)}</span>
-            </div>
-          </div>
-
-          {/* Non-Intrusive Khatas + Separate Khatabook Quick Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            <button
-              type="button"
-              onClick={() =>
-                navigateToTab('accounts', { accountsSub: 'buckets', accountsCategory: 'Vyapar Khata' })
-              }
-              className="flex items-center justify-between rounded-xl border border-emerald-300 bg-emerald-50/70 px-3 py-2 font-bold text-emerald-800 hover:bg-emerald-100"
-            >
-              <span>🟢 Vyapar Khata ({totals.vyaparCount})</span>
-              <span className="font-mono">{formatINR(Math.abs(totals.vyaparKhataTotal))}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                navigateToTab('accounts', { accountsSub: 'buckets', accountsCategory: 'Kharcha Khata' })
-              }
-              className="flex items-center justify-between rounded-xl border border-rose-300 bg-rose-50/70 px-3 py-2 font-bold text-rose-800 hover:bg-rose-100"
-            >
-              <span>🔴 Kharcha Khata ({totals.kharchaCount})</span>
-              <span className="font-mono">{formatINR(totals.kharchaKhataTotal)}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                navigateToTab('accounts', { accountsSub: 'buckets', accountsCategory: 'Mal Khata' })
-              }
-              className="flex items-center justify-between rounded-xl border border-amber-300 bg-amber-50/80 px-3 py-2 font-bold text-amber-900 hover:bg-amber-100"
-            >
-              <span>🟡 Mal Khata ({totals.malCount})</span>
-              <span className="font-mono">{formatINR(totals.malKhataTotal)}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToTab('khatabook')}
-              className="flex items-center justify-between rounded-xl border border-indigo-300 bg-indigo-50/80 px-3 py-2 font-bold text-indigo-900 hover:bg-indigo-100"
-            >
-              <span>📒 Khatabook Vault</span>
-              <span className="font-mono">{standaloneKhatabookEntries.length}</span>
-            </button>
-          </div>
-        </section>
-
-        <div className="space-y-6">
-          {/* Compact Pending Alert Strip when alerts exist */}
-          {pendingAlertsCount > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Bell className="h-4 w-4 text-amber-800 shrink-0" />
-                <div className="text-xs sm:text-sm text-amber-950 truncate">
-                  <span className="font-bold">{pendingAlertsCount} Pending Bank/UPI Alert(s):</span>{' '}
-                  <span className="font-mono font-semibold">
-                    {formatINR(alerts.find((a) => a.status === 'pending')?.detected_amount || 0)}
-                  </span>{' '}
-                  — {alerts.find((a) => a.status === 'pending')?.source_app}
+                {/* TODAY'S BUSINESS COUNTERS Card */}
+                <div className="rounded-2xl border border-rose-300/85 bg-gradient-to-br from-amber-50/90 via-rose-50/75 to-white p-2.5 shadow-xs space-y-2">
+                  <div className="text-[10px] font-extrabold tracking-wide text-slate-800 uppercase">
+                    TODAY&apos;S BUSINESS COUNTERS (
+                    {new Date().toLocaleDateString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                    })}
+                    )
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => selectLeftOption('aeps_withdrawal')}
+                      className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-teal-600 to-emerald-600 px-2.5 py-1 text-[10px] font-bold text-white shadow-2xs tabular-nums"
+                    >
+                      <span>
+                        AEPS: {todayKioskCounters.aeps.count} Txn •{' '}
+                        {formatINR(todayKioskCounters.aeps.amount)}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectLeftOption('upi_transfer')}
+                      className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 px-2.5 py-1 text-[10px] font-bold text-white shadow-2xs tabular-nums"
+                    >
+                      <span>UPI: {todayKioskCounters.upi.count} Txns</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectLeftOption('dmt_transfer')}
+                      className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 px-2.5 py-1 text-[10px] font-bold text-white shadow-2xs tabular-nums"
+                    >
+                      <span>DMT: {todayKioskCounters.dmt.count} Txns</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectLeftOption('credit_debit_card')}
+                      className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-rose-500 to-red-500 px-2.5 py-1 text-[10px] font-bold text-white shadow-2xs tabular-nums"
+                    >
+                      <span>Card: {todayKioskCounters.card.count} Txns</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => selectLeftOption('live_sync')}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-amber-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 whitespace-nowrap shrink-0"
-              >
-                Review &amp; Post Alerts →
-              </button>
-            </div>
-          )}
 
-          {/* 4. Quick Auto Debit & Credit Entry Panel */}
-          <QuickEntryPanel
-            accounts={accounts}
-            transactions={transactions}
-            scanners={scanners}
-            walkInCustomers={walkInCustomers}
-            staff={staff}
-            draftCacheRef={quickEntryDraftRef}
-            activePresetRequest={kioskPresetReq}
-            prefilledKyc={prefilledKyc}
-            onOpenVoiceAi={() => {
-              setVoiceModalMode('live');
-              setVoiceModalOpen(true);
-            }}
-            onOpenScannersModal={() => setScannersModalOpen(true)}
-            onOpenKycVault={() => selectLeftOption('customer_kyc')}
-            onNavigateOption={selectLeftOption}
-            onSaveKycDraft={handleSaveKycDraft}
-            onTriggerScannerConfirm={enqueueConfirmPopup}
-            onRequestPostSectionUpdate={setPostSectionRequest}
-            onAttachKycToExistingTx={handleAttachKycToExistingTx}
-            onPostEntry={handlePostEntry}
-          />
+                {/* Kiosk Cash & Flow Monitor Card */}
+                <div className="rounded-2xl border border-violet-300/85 bg-gradient-to-br from-emerald-50/90 via-sky-50/85 to-purple-50/90 p-3 shadow-xs space-y-2.5">
+                  <div className="text-xs font-extrabold text-slate-900">
+                    Kiosk Cash &amp; Flow Monitor
+                  </div>
 
-            {/* 5a. Today's Entries with Single & Select All Bulk Undo/Delete */}
-            <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
-                <div className="flex items-center gap-3">
-                  {displayedTodayEntries.length > 0 && (
-                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={allTodaySelected}
-                        onChange={toggleAllToday}
-                        aria-label="Select all today entries"
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200/70 pb-2">
+                    <div>
+                      <div className="text-[10px] font-semibold text-slate-600">
+                        Current Cash Galla:
+                      </div>
+                      <div className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                        {loading ? '...' : `${formatINR(cashGallaDisplay)} Dr.`}
+                      </div>
+                    </div>
+                    <svg viewBox="0 0 64 32" className="h-8 w-14 shrink-0" aria-hidden="true">
+                      <path
+                        d="M4 26 L20 18 L34 21 L56 6"
+                        fill="none"
+                        stroke="#0d9488"
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
                       />
-                      <span>All</span>
-                    </label>
-                  )}
+                      <path
+                        d="M48 6 L56 6 L56 14"
+                        fill="none"
+                        stroke="#f59e0b"
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </div>
+
+                  <div className="border-b border-slate-200/70 pb-2">
+                    <div className="text-[10px] font-semibold text-slate-600">
+                      Total Apne Assets:
+                    </div>
+                    <div className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                      {loading ? '...' : `${formatINR(totals.bucket1Assets)} Dr.`}
+                    </div>
+                  </div>
+
                   <div>
-                    <h2 className="text-base font-bold text-slate-900">
-                      {showAllToday ? "All Today's Entries" : "Last 5 Today's Entries"} ({todayTransactions.length})
+                    <div className="text-[10px] font-semibold text-slate-600">Live Settlement:</div>
+                    <div className="text-[11px] font-bold text-slate-800">
+                      100% Secure • {syncSource === 'cloud_synced' ? 'Supabase Connected' : 'Local Cache Active'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Selected A/c Live Status Footer Pill */}
+                <div className="rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 shadow-2xs">
+                  <div className="text-[10px] font-bold text-slate-800">
+                    Selected A/c Live Status:
+                  </div>
+                  <div className="mt-0.5 text-[10px] font-medium text-slate-600 tabular-nums">
+                    {mainUpiBankAccount
+                      ? `${mainUpiBankAccount.name} (${formatRawBalance(mainUpiBankAccount.balance)})`
+                      : `Assets (${formatINR(totals.bucket1Assets)} Dr.)`}{' '}
+                    • Cash Galla ({formatINR(cashGallaDisplay)} Dr.)
+                  </div>
+                </div>
+              </div>
+
+              {/* DESKTOP DASHBOARD (Exact Visual Blueprint from Image 1) */}
+              <div className="hidden md:block space-y-4">
+                {/* 1. Welcome Banner Card */}
+                <section className="rounded-2xl border border-slate-200/85 bg-white px-6 py-4 shadow-xs">
+                  <h1 className="font-display text-xl font-extrabold tracking-tight text-slate-900">
+                    Welcome back, {staff === 'Suraj' ? 'Suraj Kumar' : staff}! 👋
+                  </h1>
+                  <p className="mt-0.5 text-xs font-medium text-slate-500">
+                    Dhanlaxmi Digital Kiosk Dashboard — Ready for daily transactions
+                  </p>
+                </section>
+
+                {/* 2. Four Vibrant Gradient Summary Cards in One Row */}
+                <section className="grid grid-cols-4 gap-4">
+                  {/* Card 1: Emerald Green — 24x7 Apne Assets */}
+                  <button
+                    type="button"
+                    onClick={() => selectLeftOption('assets_24x7')}
+                    className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-500 via-emerald-600 to-teal-600 p-4 text-left text-white shadow-sm transition-transform hover:-translate-y-0.5"
+                  >
+                    <div className="text-xs font-semibold text-emerald-50">
+                      24x7 Apne Assets
+                    </div>
+                    <div className="mt-2 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                      {loading ? '...' : `${formatINR(totals.bucket1Assets)} Dr.`}
+                    </div>
+                    <div className="mt-3 flex items-center justify-between">
+                      <span className="text-xs font-semibold text-emerald-50">
+                        {totals.b1Count} a/c
+                      </span>
+                      <svg
+                        viewBox="0 0 64 28"
+                        className="h-7 w-16 opacity-60"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M2 24 L18 14 L34 18 L60 4"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M52 4 L60 4 L60 12"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </div>
+                  </button>
+
+                  {/* Card 2: Warm Amber/Gold — Udhari (Market) */}
+                  <button
+                    type="button"
+                    onClick={() => selectLeftOption('udhari_market')}
+                    className="rounded-2xl bg-gradient-to-br from-amber-400 via-amber-500 to-yellow-600 p-4 text-left text-white shadow-sm transition-transform hover:-translate-y-0.5 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-amber-50">
+                        Udhari (Market)
+                      </div>
+                      <div className="mt-2 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                        {loading ? '...' : formatINR(totals.bucket2Udhari)}
+                      </div>
+                    </div>
+                    <div className="mt-3 text-xs font-semibold text-amber-50">
+                      {totals.b2Count} a/c
+                    </div>
+                  </button>
+
+                  {/* Card 3: Royal Blue/Indigo — Finance & Loans (Dena) */}
+                  <button
+                    type="button"
+                    onClick={() => selectLeftOption('loans_dena')}
+                    className="rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-violet-600 p-4 text-left text-white shadow-sm transition-transform hover:-translate-y-0.5 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-blue-100">
+                        Finance &amp; Loans (Dena)
+                      </div>
+                      <div className="mt-2 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                        {loading ? '...' : `${formatINR(totals.bucket3Liabilities)} Cr.`}
+                      </div>
+                    </div>
+                    <div className="mt-3 text-xs font-semibold text-blue-100">
+                      {totals.b3Count} a/c
+                    </div>
+                  </button>
+
+                  {/* Card 4: Vibrant Orange — Today's Vyapar Commission */}
+                  <button
+                    type="button"
+                    onClick={() => selectLeftOption('vyapar_comm')}
+                    className="rounded-2xl bg-gradient-to-br from-orange-500 via-orange-600 to-amber-600 p-4 text-left text-white shadow-sm transition-transform hover:-translate-y-0.5 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-orange-50">
+                        Today&apos;s Vyapar Commission
+                      </div>
+                      <div className="mt-2 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                        {loading ? '...' : formatINR(todayItrSummary.totalCommissionEarned)}
+                      </div>
+                    </div>
+                    <div className="mt-3 text-xs font-semibold text-orange-50">
+                      {todayKioskCounters.commTxnCount} Txn
+                    </div>
+                  </button>
+                </section>
+
+                {/* 3. Pastel Multi-Tone Gradient Transaction Desk Card */}
+                <section
+                  className="rounded-3xl border border-white/90 px-6 py-8 text-center shadow-sm space-y-5"
+                  style={{
+                    backgroundImage:
+                      'radial-gradient(at 10% 15%, rgba(254, 205, 211, 0.55) 0px, transparent 52%), radial-gradient(at 50% 45%, rgba(254, 243, 199, 0.72) 0px, transparent 58%), radial-gradient(at 92% 20%, rgba(191, 219, 254, 0.58) 0px, transparent 52%), radial-gradient(at 85% 90%, rgba(221, 214, 254, 0.62) 0px, transparent 55%), linear-gradient(135deg, #fff5f7 0%, #fffbeb 50%, #f5f3ff 100%)',
+                  }}
+                >
+                  <div>
+                    <h2 className="font-display text-xl font-extrabold tracking-tight text-slate-900">
+                      Dhanlaxmi Smart Kiosk — Transaction Desk
                     </h2>
-                    <p className="text-xs text-slate-500">
-                      Live Supabase feed for today · Select entries for Undo or Delete
+                    <p className="mt-1 text-xs font-medium text-slate-600">
+                      Tap any module or service from the left menu to begin
                     </p>
                   </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {todayTransactions.length > 5 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllToday((v) => !v)}
-                      className="inline-flex min-h-[34px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
-                    >
-                      {showAllToday ? 'Show Last 5' : `Show All (${todayTransactions.length})`}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('scanner', { scannerMode: 'universal' })}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                  >
-                    📸 AI Scanner &amp; Importer
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReportsModalOpen(true)}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
-                  >
-                    📥 Export Report
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('ledger')}
-                    className="text-xs font-semibold text-blue-700 hover:underline whitespace-nowrap shrink-0 pl-1"
-                  >
-                    Open Full Ledger →
-                  </button>
-                </div>
-              </div>
 
-              {/* Bulk Undo / Delete Bar for Today's Entries */}
-              {selectedTodayTxs.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-5 py-2.5 text-xs">
-                  <span className="font-bold text-amber-950">
-                    {selectedTodayTxs.length} entries selected
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        requestTxAction('undo', selectedTodayTxs, () => setTodaySelectedIds({}))
-                      }
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-1 text-xs font-bold text-white hover:bg-amber-800"
-                    >
-                      <Undo2 className="h-3.5 w-3.5" />
-                      ↩️ Undo Selected (Revert Balances)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        requestTxAction('delete', selectedTodayTxs, () => setTodaySelectedIds({}))
-                      }
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1 text-xs font-bold text-white hover:bg-rose-800"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      🗑️ Delete Selected
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTodaySelectedIds({})}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {displayedTodayEntries.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-500">
-                  No entries recorded today yet. Use Quick Auto Debit &amp; Credit above or Voice AI to post.
-                </div>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {displayedTodayEntries.map((tx) => {
-                    const fromName = accMap[tx.from_account_id]?.name || tx.from_account_id;
-                    const toName = accMap[tx.to_account_id]?.name || tx.to_account_id;
-                    const txVisual = getTransactionVisualMeta(tx, accMap);
-                    const isChecked = Boolean(todaySelectedIds[tx.id]);
-                    return (
-                      <div
-                        key={tx.id}
-                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 px-3.5 sm:px-5 py-3 hover:bg-slate-50/70 ${
-                          isChecked ? 'bg-amber-50/60' : ''
-                        }`}
+                  {/* Colorful Gradient Counter Pill */}
+                  <div className="flex justify-center">
+                    <div className="inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-full bg-gradient-to-r from-teal-500 via-blue-600 to-rose-500 px-5 py-2 text-xs font-bold text-white shadow-sm tabular-nums">
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('aeps_withdrawal')}
+                        className="hover:underline"
                       >
-                        <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={(e) =>
-                              setTodaySelectedIds((prev) => ({
-                                ...prev,
-                                [tx.id]: e.target.checked,
-                              }))
-                            }
-                            aria-label={`Select today entry ${tx.id}`}
-                            className="mt-1 sm:mt-0 h-4 w-4 shrink-0"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
-                              {tx.from_account_id === tx.to_account_id ? (
-                                <span className={txVisual.toClass}>{fromName}</span>
-                              ) : (
-                                <>
-                                  <span className={txVisual.fromClass}>{fromName}</span> →{' '}
-                                  <span className={txVisual.toClass}>{toName}</span>
-                                </>
-                              )}
-                            </div>
-                            <div className="text-[11px] sm:text-xs text-slate-500 truncate mt-0.5">
-                              {tx.note || tx.source} · {tx.staff} ·{' '}
-                              {new Date(tx.created_at).toLocaleTimeString('en-IN', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center justify-between sm:justify-end gap-3 pl-6 sm:pl-0 shrink-0">
-                          <div className="sm:text-right font-mono">
-                            <div className={`text-sm font-bold tabular-nums ${txVisual.amountClass}`}>
-                              {formatINR(tx.amount)}
-                            </div>
-                            <div className="flex sm:flex-col items-center sm:items-end gap-1.5 sm:gap-0.5 mt-0.5">
-                              <div
-                                className={`inline-block rounded border px-1.5 py-0.5 font-sans text-[10px] font-semibold ${txVisual.badgeClass}`}
-                              >
-                                {txVisual.badgeText}
-                              </div>
-                              {tx.fee > 0 && (
-                                <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
-                                  +{formatINR(tx.fee)} Comm
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                          <div className="inline-flex items-center gap-1 shrink-0">
-                            {accMap[tx.to_account_id || tx.from_account_id] && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const targetAcc =
-                                    accMap[tx.to_account_id] || accMap[tx.from_account_id];
-                                  if (!targetAcc) return;
-                                  setSwipeConvertRequest({
-                                    accounts: [targetAcc],
-                                    initialMode:
-                                      Number(tx.amount || 0) > 0 ? 'swipe_amount' : 'convert_type',
-                                    prefillAmount: Number(tx.amount || 0),
-                                    prefillNote: `Swipe from Entry #${tx.id} (${tx.note || tx.source})`,
-                                  });
-                                }}
-                                className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-200 sm:border-transparent text-slate-500 hover:bg-indigo-100 hover:text-indigo-700"
-                                title="Swipe / Convert Type or Move Amount"
-                              >
-                                <ArrowLeftRight className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setEditingTx(tx)}
-                              className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-200 sm:border-transparent text-slate-500 hover:bg-blue-100 hover:text-blue-700"
-                              title="Edit Entry & Recalculate Balance"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => requestTxAction('undo', [tx])}
-                              className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-200 sm:border-transparent text-slate-500 hover:bg-amber-100 hover:text-amber-800"
-                              title="Undo & Revert Balance"
-                            >
-                              <Undo2 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => requestTxAction('delete', [tx])}
-                              className="inline-flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-slate-200 sm:border-transparent text-slate-500 hover:bg-rose-100 hover:text-rose-700"
-                              title="Delete Entry"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </div>
-          </>
+                        AEPS: {todayKioskCounters.aeps.count} Txn •{' '}
+                        {formatINR(todayKioskCounters.aeps.amount)}
+                      </button>
+                      <span className="text-white/50">|</span>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('upi_transfer')}
+                        className="hover:underline"
+                      >
+                        UPI: {todayKioskCounters.upi.count}
+                      </button>
+                      <span className="text-white/50">|</span>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('dmt_transfer')}
+                        className="hover:underline"
+                      >
+                        DMT: {todayKioskCounters.dmt.count}
+                      </button>
+                      <span className="text-white/50">|</span>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftOption('credit_debit_card')}
+                        className="hover:underline"
+                      >
+                        Card: {todayKioskCounters.card.count}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Clean Illustrated Kiosk Service Icons */}
+                  <KioskDeskIllustrations onSelectService={selectLeftOption} />
+
+                  {/* Opening Cash / Current Cash Galla / Profit & Commission White Pill Bar */}
+                  <div className="flex justify-center">
+                    <div className="inline-flex flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded-2xl border border-slate-200/80 bg-white/90 px-5 py-2.5 text-xs font-semibold text-slate-700 shadow-xs tabular-nums">
+                      <span>
+                        Opening Cash:{' '}
+                        <strong className="font-mono text-slate-900">
+                          {loading ? '...' : formatINR(cashGallaOpeningDisplay)}
+                        </strong>
+                      </span>
+                      <span className="text-slate-300">|</span>
+                      <span>
+                        Current Cash Galla:{' '}
+                        <strong className="font-mono text-slate-900">
+                          {loading ? '...' : `${formatINR(cashGallaDisplay)} Dr.`}
+                        </strong>
+                      </span>
+                      <span className="text-slate-300">|</span>
+                      <span>
+                        Profit &amp; Commission:{' '}
+                        <strong className="font-mono text-emerald-700">
+                          {loading ? '...' : formatINR(todayItrSummary.totalCommissionEarned)}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Bottom Live Settlement Status Line */}
+                  <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-800 tabular-nums">
+                    <Check className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span>
+                      Live Settlement Status:{' '}
+                      {mainUpiBankAccount
+                        ? `${mainUpiBankAccount.name} (${formatRawBalance(mainUpiBankAccount.balance)})`
+                        : `Assets (${formatINR(totals.bucket1Assets)} Dr.)`}{' '}
+                      • Cash Galla ({formatINR(cashGallaDisplay)} Dr.)
+                    </span>
+                  </div>
+                </section>
+              </div>
+            </>
           )}
 
           {/* Dedicated Section Opened from Bottom Sidebar: Shop Modules & Overview */}
           {activeOption === 'shop_modules' && (
-            <section className="space-y-4 rounded-2xl border border-indigo-200 bg-white p-4 sm:p-5">
+            <section className="space-y-4 rounded-2xl border border-indigo-200 bg-white/95 p-4 sm:p-5 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-100 pb-3">
                 <div>
                   <h2 className="text-base sm:text-lg font-extrabold text-indigo-950">
                     Shop Modules &amp; Dedicated Pages
                   </h2>
                   <p className="text-xs text-slate-600">
-                    All 11 Dhanlaxmi Smart Hisab modules &amp; reports organized in one clean overview
+                    All 11 Dhanlaxmi Smart Hisab modules, Target ₹ Reconciler, Period Filter &amp; Today&apos;s Entries
                   </p>
                 </div>
-                <span className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-800">
-                  {shopModuleTiles.length} Modules
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-800">
+                    {shopModuleTiles.length} Modules
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openBalanceHistoryModal(null)}
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-800 hover:bg-blue-100"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    History{recoverableAccounts.length > 0 ? ` (${recoverableAccounts.length})` : ''}
+                  </button>
+                </div>
+              </div>
+
+              {/* Target Register Check, Period Filter & Net Shuddh Hisab Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/50 px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-blue-950">
+                    Net Shuddh Hisab: {formatINR(totals.netShuddhHisab)}
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-slate-700">
+                    Profit {formatINR(periodItrSummary.netShopProfit)} · Comm +
+                    {formatINR(periodItrSummary.totalCommissionEarned)} ({dateRange.label})
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-slate-700">
+                    Inflow {formatINR(periodFlows.assetsIn)} / Outflow {formatINR(periodFlows.assetsOut)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="text-slate-600 font-semibold whitespace-nowrap">Target Assets ₹</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={targetRegisterTotalInput}
+                    onChange={(e) => handleTargetRegisterChange(e.target.value)}
+                    placeholder="850974"
+                    className="h-7 w-24 rounded-lg border border-blue-200 bg-white px-2 text-right font-mono text-xs font-bold text-slate-800"
+                  />
+                  {parsedTargetRegister !== null && (
+                    <span
+                      className={`font-mono font-bold tabular-nums ${
+                        parsedTargetRegister - totals.bucket1Assets === 0
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
+                      Diff: {formatINR(parsedTargetRegister - totals.bucket1Assets, true)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                  {periodOptions.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setPeriod(p.id)}
+                      className={`min-h-[30px] rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 ${
+                        period === p.id
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-sky-50'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                  {period === 'custom' && (
+                    <div className="flex items-center gap-1 pl-1 text-xs">
+                      <input
+                        type="date"
+                        value={customStart}
+                        onChange={(e) => setCustomStart(e.target.value)}
+                        className="h-8 rounded-lg border border-slate-300 bg-white px-1.5 font-mono text-[11px]"
+                      />
+                      <span className="text-slate-400">to</span>
+                      <input
+                        type="date"
+                        value={customEnd}
+                        onChange={(e) => setCustomEnd(e.target.value)}
+                        className="h-8 rounded-lg border border-slate-300 bg-white px-1.5 font-mono text-[11px]"
+                      />
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {latestBatchUndoAction && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingUndoRedo({
+                          direction: 'undo',
+                          action: latestBatchUndoAction,
+                          scopeLabel: 'Full Import Batch',
+                        })
+                      }
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-800 hover:bg-rose-100"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                      Undo Batch
+                    </button>
+                  )}
+                  {(latestUndoBucket1 || latestUndoBucket2 || latestUndoBucket3 || latestUndoAny) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingUndoRedo({
+                          direction: 'undo',
+                          action:
+                            latestUndoAny ||
+                            latestUndoBucket1 ||
+                            latestUndoBucket2 ||
+                            latestUndoBucket3!,
+                          scopeLabel: 'Last Action',
+                        })
+                      }
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                      Undo ({undoStack.length})
+                    </button>
+                  )}
+                  {(latestRedoBucket1 || latestRedoBucket2 || latestRedoBucket3 || latestRedoAny) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingUndoRedo({
+                          direction: 'redo',
+                          action:
+                            latestRedoAny ||
+                            latestRedoBucket1 ||
+                            latestRedoBucket2 ||
+                            latestRedoBucket3!,
+                          scopeLabel: 'Redo Last Undone',
+                        })
+                      }
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-xl border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
+                    >
+                      <Redo2 className="h-3.5 w-3.5" />
+                      Redo ({redoStack.length})
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Mobile: Grouped Section Cards */}
@@ -7799,6 +7540,311 @@ Period: ${dateRange.label} | Staff: ${staff}
                     </div>
                   </button>
                 ))}
+              </div>
+
+              {/* Shop Tools, AI Assistant, Cloud Sync & Backup */}
+              <div className="pt-3 border-t border-indigo-100 space-y-2.5">
+                <div className="text-xs font-extrabold tracking-wide text-indigo-950">
+                  SHOP TOOLS, AI &amp; CLOUD UTILITIES
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => selectLeftOption('ledger')}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-900 hover:bg-sky-100"
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-blue-700" />
+                    Full Ledger ({transactions.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAssistantOpen(true)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-900 hover:bg-indigo-100"
+                  >
+                    <Bot className="h-3.5 w-3.5 text-indigo-700" />
+                    AI Hisab Chat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceModalMode('live');
+                      setVoiceModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-900 hover:bg-blue-100"
+                  >
+                    <Mic className="h-3.5 w-3.5 text-blue-700" />
+                    Live Hindi Voice
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceModalMode('transcribe');
+                      setVoiceModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-900 hover:bg-violet-100"
+                  >
+                    <AudioLines className="h-3.5 w-3.5 text-violet-700" />
+                    Transcribe Audio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setApiKeyModalOpen(true)}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold ${
+                      hasApiKey
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    }`}
+                  >
+                    🔑 {hasApiKey ? 'Gemini Key Ready' : 'Set API Key'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSyncLatestFromCloud}
+                    disabled={loading || bgSyncing}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loading || bgSyncing ? 'animate-spin' : ''}`} />
+                    Sync Cloud
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePushCurrentStateToCloud}
+                    disabled={pushingToCloud}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    <CloudUpload className={`h-3.5 w-3.5 ${pushingToCloud ? 'animate-pulse' : ''}`} />
+                    {pushingToCloud ? 'Pushing...' : 'Push to Cloud'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={sendWhatsAppOverviewReport}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+                  >
+                    📤 WhatsApp Report
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingZip}
+                    onClick={async () => {
+                      if (downloadingZip) return;
+                      setDownloadingZip(true);
+                      try {
+                        await downloadVerifiedZip();
+                        showToast('Full App Source ZIP downloaded cleanly!');
+                      } catch (err) {
+                        setDbError(
+                          err instanceof Error
+                            ? `ZIP download failed: ${err.message}`
+                            : 'ZIP download failed.'
+                        );
+                      } finally {
+                        setDownloadingZip(false);
+                      }
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {downloadingZip ? 'Preparing ZIP...' : 'Download App ZIP'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Last 5 Today's Entries inside Overview */}
+              <div className="rounded-2xl border border-sky-200/85 bg-white overflow-hidden shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-100 bg-gradient-to-r from-sky-50/75 via-white to-teal-50/60 px-4 sm:px-5 py-3">
+                  <div className="flex items-center gap-3">
+                    {displayedTodayEntries.length > 0 && (
+                      <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allTodaySelected}
+                          onChange={toggleAllToday}
+                          aria-label="Select all today entries"
+                        />
+                        <span>All</span>
+                      </label>
+                    )}
+                    <div>
+                      <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                        {showAllToday ? "All Today's Entries" : "Last 5 Today's Entries"} ({todayTransactions.length})
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        Live Supabase feed for today · Select entries for Undo, Edit, or Delete
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {todayTransactions.length > 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllToday((v) => !v)}
+                        className="inline-flex min-h-[32px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        {showAllToday ? 'Show Last 5' : `Show All (${todayTransactions.length})`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => navigateToTab('ledger')}
+                      className="text-xs font-semibold text-blue-700 hover:underline"
+                    >
+                      Open Full Ledger →
+                    </button>
+                  </div>
+                </div>
+
+                {selectedTodayTxs.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-4 py-2 text-xs">
+                    <span className="font-bold text-amber-950">
+                      {selectedTodayTxs.length} entries selected
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          requestTxAction('undo', selectedTodayTxs, () => setTodaySelectedIds({}))
+                        }
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-amber-700 px-3 py-1 text-xs font-bold text-white hover:bg-amber-800"
+                      >
+                        <Undo2 className="h-3.5 w-3.5" />
+                        Undo Selected
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          requestTxAction('delete', selectedTodayTxs, () => setTodaySelectedIds({}))
+                        }
+                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-rose-700 px-3 py-1 text-xs font-bold text-white hover:bg-rose-800"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete Selected
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTodaySelectedIds({})}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {displayedTodayEntries.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-slate-500">
+                    No entries recorded today yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {displayedTodayEntries.map((tx) => {
+                      const fromName = accMap[tx.from_account_id]?.name || tx.from_account_id;
+                      const toName = accMap[tx.to_account_id]?.name || tx.to_account_id;
+                      const txVisual = getTransactionVisualMeta(tx, accMap);
+                      const isChecked = Boolean(todaySelectedIds[tx.id]);
+                      return (
+                        <div
+                          key={tx.id}
+                          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-2.5 hover:bg-slate-50/70 ${
+                            isChecked ? 'bg-amber-50/60' : ''
+                          }`}
+                        >
+                          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) =>
+                                setTodaySelectedIds((prev) => ({
+                                  ...prev,
+                                  [tx.id]: e.target.checked,
+                                }))
+                              }
+                              aria-label={`Select today entry ${tx.id}`}
+                              className="mt-1 sm:mt-0 h-4 w-4 shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                                {tx.from_account_id === tx.to_account_id ? (
+                                  <span className={txVisual.toClass}>{fromName}</span>
+                                ) : (
+                                  <>
+                                    <span className={txVisual.fromClass}>{fromName}</span> →{' '}
+                                    <span className={txVisual.toClass}>{toName}</span>
+                                  </>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {tx.note || tx.source} · {tx.staff} ·{' '}
+                                {new Date(tx.created_at).toLocaleTimeString('en-IN', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between sm:justify-end gap-3 pl-6 sm:pl-0 shrink-0">
+                            <div className="sm:text-right font-mono">
+                              <div className={`text-sm font-bold tabular-nums ${txVisual.amountClass}`}>
+                                {formatINR(tx.amount)}
+                              </div>
+                              {tx.fee > 0 && (
+                                <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                                  +{formatINR(tx.fee)} Comm
+                                </div>
+                              )}
+                            </div>
+                            <div className="inline-flex items-center gap-1 shrink-0">
+                              {accMap[tx.to_account_id || tx.from_account_id] && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const targetAcc =
+                                      accMap[tx.to_account_id] || accMap[tx.from_account_id];
+                                    if (!targetAcc) return;
+                                    setSwipeConvertRequest({
+                                      accounts: [targetAcc],
+                                      initialMode:
+                                        Number(tx.amount || 0) > 0 ? 'swipe_amount' : 'convert_type',
+                                      prefillAmount: Number(tx.amount || 0),
+                                      prefillNote: `Swipe from Entry #${tx.id} (${tx.note || tx.source})`,
+                                    });
+                                  }}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-indigo-100 hover:text-indigo-700"
+                                  title="Swipe / Convert Type"
+                                >
+                                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setEditingTx(tx)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-blue-100 hover:text-blue-700"
+                                title="Edit Entry"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => requestTxAction('undo', [tx])}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-amber-100 hover:text-amber-800"
+                                title="Undo & Revert Balance"
+                              >
+                                <Undo2 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => requestTxAction('delete', [tx])}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-rose-100 hover:text-rose-700"
+                                title="Delete Entry"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -8190,67 +8236,6 @@ Period: ${dateRange.label} | Staff: ${staff}
           )}
         </main>
       </div>
-
-      {/* Clean 5-Tab Mobile Bottom Navigation Bar + Left Menu / More Drawer */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden h-16 pb-[env(safe-area-inset-bottom)] no-print">
-        {(
-          [
-            {
-              id: 'dashboard_overview' as const,
-              label: 'Overview',
-              icon: <LayoutDashboard className="h-5 w-5" />,
-            },
-            {
-              id: 'assets_24x7' as const,
-              label: 'Accounts',
-              icon: <Wallet className="h-5 w-5" />,
-            },
-            {
-              id: 'customer_register' as const,
-              label: 'Register',
-              icon: <Users className="h-5 w-5" />,
-            },
-            {
-              id: 'khatabook_pdf' as const,
-              label: 'Khatabook',
-              icon: <BookOpenCheck className="h-5 w-5" />,
-            },
-          ] as const
-        ).map((item) => {
-          const active = !leftMenuMobileOpen && activeOption === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => selectLeftOption(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold px-1 transition-colors ${
-                active ? 'text-blue-700' : 'text-slate-500'
-              }`}
-            >
-              {item.icon}
-              <span className="truncate max-w-[64px]">{item.label}</span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setLeftMenuMobileOpen(true)}
-          className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold px-1 transition-colors ${
-            leftMenuMobileOpen ||
-            (activeOption !== 'dashboard_overview' &&
-              activeOption !== 'assets_24x7' &&
-              activeOption !== 'customer_register' &&
-              activeOption !== 'khatabook_pdf')
-              ? 'text-blue-700'
-              : 'text-slate-500'
-          }`}
-        >
-          <Menu className="h-5 w-5" />
-          <span className="truncate max-w-[64px]">
-            {pendingAlertsCount > 0 ? `Menu (${pendingAlertsCount})` : 'Menu'}
-          </span>
-        </button>
-      </nav>
 
       <MobileMoreDrawer
         open={mobileMoreOpen}
