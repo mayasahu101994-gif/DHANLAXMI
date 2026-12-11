@@ -22,7 +22,8 @@ export type LeftMenuOptionId =
   | 'balance_history'
   | 'live_sync'
   | 'ledger'
-  | 'closing';
+  | 'closing'
+  | 'shop_modules';
 
 export type BucketType = 'bucket1' | 'bucket2' | 'bucket3';
 

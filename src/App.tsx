@@ -658,6 +658,7 @@ export default function App() {
 
     const mappedTab: WorkspaceTab =
       opt === 'dashboard_overview' ||
+      opt === 'shop_modules' ||
       opt === 'aeps_withdrawal' ||
       opt === 'upi_transfer' ||
       opt === 'dmt_transfer' ||
@@ -6170,6 +6171,9 @@ Period: ${dateRange.label} | Staff: ${staff}
       badge: `📒 ${customerRegisterEntries.length} Txns`,
       desc: 'Single-line AEPS / UPI / DMT customer register with 1st column photo, Daily/Weekly/Monthly/Yearly filters & PDF/Excel export',
       icon: <Users className="h-5 w-5 text-teal-700" />,
+      cardTone: 'border-teal-200 hover:border-teal-400 hover:bg-teal-50/40',
+      iconTone: 'bg-teal-100',
+      badgeTone: 'border-teal-200 bg-teal-50 text-teal-800',
       onClick: () => navigateToTab('customer_register'),
     },
     {
@@ -6177,6 +6181,9 @@ Period: ${dateRange.label} | Staff: ${staff}
       badge: `📒 ${standaloneKhatabookEntries.length} Entries`,
       desc: 'Standalone Khatabook ledger with ZERO auto impact on main totals — push any entry via popup',
       icon: <BookOpenCheck className="h-5 w-5 text-indigo-700" />,
+      cardTone: 'border-indigo-200 hover:border-indigo-400 hover:bg-indigo-50/40',
+      iconTone: 'bg-indigo-100',
+      badgeTone: 'border-indigo-200 bg-indigo-50 text-indigo-800',
       onClick: () => navigateToTab('khatabook'),
     },
     {
@@ -6184,6 +6191,9 @@ Period: ${dateRange.label} | Staff: ${staff}
       badge: `🔍 ${walkInCustomers.length} KYC Vault`,
       desc: 'Instant Hindi/English KYC search (Name, Mobile, Aadhaar, Village), photos & printable A4 KYC slips',
       icon: <Users className="h-5 w-5 text-blue-700" />,
+      cardTone: 'border-blue-200 hover:border-blue-400 hover:bg-blue-50/40',
+      iconTone: 'bg-blue-100',
+      badgeTone: 'border-blue-200 bg-blue-50 text-blue-800',
       onClick: () => navigateToTab('accounts', { accountsSub: 'kyc' }),
     },
     {
@@ -6191,20 +6201,29 @@ Period: ${dateRange.label} | Staff: ${staff}
       badge: `${accounts.length} A/c`,
       desc: 'Manage Apne Assets, Udhari, Finance/Loans (Green) & Vyapar/Kharcha/Mal Khatas',
       icon: <Layers className="h-5 w-5 text-blue-700" />,
+      cardTone: 'border-sky-200 hover:border-sky-400 hover:bg-sky-50/40',
+      iconTone: 'bg-sky-100',
+      badgeTone: 'border-sky-200 bg-sky-50 text-sky-800',
       onClick: () => navigateToTab('accounts', { accountsSub: 'buckets' }),
     },
     {
       title: 'Daybook & Rojmel Scanner',
       badge: 'AI Scanner',
       desc: 'Multi-page visual PDF, register photo & Excel AI scanner with math proof',
-      icon: <ScanLine className="h-5 w-5 text-indigo-700" />,
+      icon: <ScanLine className="h-5 w-5 text-violet-700" />,
+      cardTone: 'border-violet-200 hover:border-violet-400 hover:bg-violet-50/40',
+      iconTone: 'bg-violet-100',
+      badgeTone: 'border-violet-200 bg-violet-50 text-violet-800',
       onClick: () => navigateToTab('scanner', { scannerMode: 'universal' }),
     },
     {
       title: 'Live Mobile Auto-Alerts',
       badge: 'Live Sync',
       desc: 'MacroDroid SMS/UPI webhook sync, Duplicate Shield & 1-Click Udhaar Settle',
-      icon: <Bell className="h-5 w-5 text-rose-700" />,
+      icon: <Bell className="h-5 w-5 text-amber-700" />,
+      cardTone: 'border-amber-200 hover:border-amber-400 hover:bg-amber-50/40',
+      iconTone: 'bg-amber-100',
+      badgeTone: 'border-amber-200 bg-amber-50 text-amber-900',
       onClick: () => navigateToTab('alerts'),
     },
     {
@@ -6212,6 +6231,9 @@ Period: ${dateRange.label} | Staff: ${staff}
       badge: 'ITR Ready',
       desc: 'Dukan Kharch, Loan Interest vs Principal & Ghar Kharch P&L statements',
       icon: <FileSpreadsheet className="h-5 w-5 text-emerald-700" />,
+      cardTone: 'border-emerald-200 hover:border-emerald-400 hover:bg-emerald-50/40',
+      iconTone: 'bg-emerald-100',
+      badgeTone: 'border-emerald-200 bg-emerald-50 text-emerald-800',
       onClick: () => navigateToTab('closing', { closingSub: 'ca_itr' }),
     },
     {
@@ -6219,13 +6241,19 @@ Period: ${dateRange.label} | Staff: ${staff}
       badge: '1-Click Bulk',
       desc: '1-Click Khatabook PDF / Excel import directly into Bucket 2 Udhari accounts',
       icon: <BookOpenCheck className="h-5 w-5 text-rose-700" />,
+      cardTone: 'border-rose-200 hover:border-rose-400 hover:bg-rose-50/40',
+      iconTone: 'bg-rose-100',
+      badgeTone: 'border-rose-200 bg-rose-50 text-rose-800',
       onClick: () => navigateToTab('scanner', { scannerMode: 'khatabook' }),
     },
     {
       title: 'Universal Reports Center',
       badge: 'PDF + XLSX',
       desc: 'Download CA/ITR Audit Excel & PDF packs or share WhatsApp Hisab summary',
-      icon: <BarChart2 className="h-5 w-5 text-blue-700" />,
+      icon: <BarChart2 className="h-5 w-5 text-cyan-700" />,
+      cardTone: 'border-cyan-200 hover:border-cyan-400 hover:bg-cyan-50/40',
+      iconTone: 'bg-cyan-100',
+      badgeTone: 'border-cyan-200 bg-cyan-50 text-cyan-800',
       onClick: () => setReportsModalOpen(true),
     },
     {
@@ -6233,6 +6261,9 @@ Period: ${dateRange.label} | Staff: ${staff}
       badge: 'Note Tally',
       desc: '₹500-₹10 & Coins counter, 0-impact Dr. closing check & WhatsApp closing',
       icon: <Calculator className="h-5 w-5 text-rose-700" />,
+      cardTone: 'border-rose-200 hover:border-rose-400 hover:bg-rose-50/40',
+      iconTone: 'bg-rose-100',
+      badgeTone: 'border-rose-200 bg-rose-50 text-rose-800',
       onClick: () => navigateToTab('closing', { closingSub: 'daily' }),
     },
     {
@@ -6240,6 +6271,9 @@ Period: ${dateRange.label} | Staff: ${staff}
       badge: 'QR + UPI Pay',
       desc: 'Upload Digikhata/PhonePe/GPay QR images, auto-credit alerts & UPI Transfer Pay',
       icon: <QrCode className="h-5 w-5 text-emerald-700" />,
+      cardTone: 'border-emerald-200 hover:border-emerald-400 hover:bg-emerald-50/40',
+      iconTone: 'bg-emerald-100',
+      badgeTone: 'border-emerald-200 bg-emerald-50 text-emerald-800',
       onClick: () => navigateToTab('upi_hub', { upiSub: 'scanners' }),
     },
   ];
@@ -7647,14 +7681,25 @@ Period: ${dateRange.label} | Staff: ${staff}
                 </div>
               )}
             </section>
+          </div>
+          </>
+          )}
 
-            {/* 5b. Shop Modules & Dedicated Pages — Grouped into Dedicated Sections on Mobile, 2-Column Grid on Desktop */}
-            <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-bold text-slate-900">
-                  Shop Modules &amp; Dedicated Pages
-                </h2>
-                <span className="text-xs text-slate-500">Tap any module to open</span>
+          {/* Dedicated Section Opened from Bottom Sidebar: Shop Modules & Overview */}
+          {activeOption === 'shop_modules' && (
+            <section className="space-y-4 rounded-2xl border border-indigo-200 bg-white p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-100 pb-3">
+                <div>
+                  <h2 className="text-base sm:text-lg font-extrabold text-indigo-950">
+                    Shop Modules &amp; Dedicated Pages
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    All 11 Dhanlaxmi Smart Hisab modules &amp; reports organized in one clean overview
+                  </p>
+                </div>
+                <span className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-800">
+                  {shopModuleTiles.length} Modules
+                </span>
               </div>
 
               {/* Mobile: Grouped Section Cards */}
@@ -7662,30 +7707,30 @@ Period: ${dateRange.label} | Staff: ${staff}
                 {[
                   {
                     title: 'KIOSK & CARDS',
-                    headerTone: 'border-teal-100 bg-teal-50/70 text-teal-900',
+                    headerTone: 'border-teal-100 bg-teal-50/80 text-teal-900',
                     cardTone: 'border-teal-200',
-                    iconBg: 'bg-teal-50',
+                    iconBg: 'bg-teal-100',
                     indices: [10],
                   },
                   {
                     title: 'HISAB & BUCKETS',
-                    headerTone: 'border-blue-100 bg-blue-50/70 text-blue-900',
+                    headerTone: 'border-blue-100 bg-blue-50/80 text-blue-900',
                     cardTone: 'border-blue-200',
-                    iconBg: 'bg-blue-50',
+                    iconBg: 'bg-blue-100',
                     indices: [3, 1, 6, 9],
                   },
                   {
                     title: 'CUSTOMER & KYC',
-                    headerTone: 'border-indigo-100 bg-indigo-50/70 text-indigo-900',
+                    headerTone: 'border-indigo-100 bg-indigo-50/80 text-indigo-900',
                     cardTone: 'border-indigo-200',
-                    iconBg: 'bg-indigo-50',
+                    iconBg: 'bg-indigo-100',
                     indices: [0, 2, 5],
                   },
                   {
                     title: 'IMPORT & SYNC',
-                    headerTone: 'border-amber-100 bg-amber-50/70 text-amber-900',
+                    headerTone: 'border-amber-100 bg-amber-50/80 text-amber-900',
                     cardTone: 'border-amber-200',
-                    iconBg: 'bg-amber-50',
+                    iconBg: 'bg-amber-100',
                     indices: [4, 7, 8],
                   },
                 ].map((group) => (
@@ -7731,33 +7776,31 @@ Period: ${dateRange.label} | Staff: ${staff}
                 ))}
               </div>
 
-              {/* Desktop: Original 2-Column Grid */}
+              {/* Desktop: Colorful 2-Column Overview Grid */}
               <div className="hidden md:grid md:grid-cols-2 gap-3.5">
                 {shopModuleTiles.map((tile) => (
                   <button
                     key={tile.title}
                     type="button"
                     onClick={tile.onClick}
-                    className="flex items-start gap-3.5 text-left rounded-2xl border border-slate-200 bg-white p-4 transition-colors hover:border-blue-300 hover:bg-blue-50/20"
+                    className={`flex items-start gap-3.5 text-left rounded-2xl border bg-white p-4 transition-colors ${tile.cardTone}`}
                   >
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-100">
+                    <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${tile.iconTone}`}>
                       {tile.icon}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="text-sm font-bold text-slate-900 truncate">{tile.title}</h3>
-                        <span className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 shrink-0">
+                        <span className={`rounded-lg border px-2 py-0.5 font-mono text-[11px] font-bold shrink-0 ${tile.badgeTone}`}>
                           {tile.badge}
                         </span>
                       </div>
-                      <p className="mt-1 text-xs text-slate-500 leading-relaxed">{tile.desc}</p>
+                      <p className="mt-1 text-xs text-slate-600 leading-relaxed">{tile.desc}</p>
                     </div>
                   </button>
                 ))}
               </div>
             </section>
-          </div>
-          </>
           )}
 
           {(activeOption === 'aeps_withdrawal' ||
