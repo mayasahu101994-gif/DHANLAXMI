@@ -35,6 +35,8 @@ import {
   Banknote,
   IndianRupee,
   UserCheck,
+  CalendarClock,
+  BellRing,
 } from 'lucide-react';
 import { KioskDeskIllustrations } from './components/KioskDeskIllustration';
 import { DashboardEveningTallyCard } from './components/DashboardEveningTallyCard';
@@ -64,6 +66,7 @@ import type {
   LeftMenuOptionId,
   MainHisabPushOption,
   MainHisabPushRequest,
+  MonthlyEmiSchedule,
   ParsedScannerRow,
   PendingAlert,
   PendingScannerConfirm,
@@ -79,6 +82,7 @@ import type {
   StatementPerspective,
   SwipeConvertExecutionPayload,
   SwipeConvertModalRequest,
+  UdhariReminderMeta,
   WalkInCustomer,
 } from './types/hisab';
 import { SHOP_ID, supabase } from './lib/supabase';
@@ -265,6 +269,36 @@ import {
   MobileMoreDrawer,
   type MobileHubProps,
 } from './components/MobileServiceHub';
+import {
+  MONTHLY_EMI_VAULT_STATUS,
+  UDHARI_META_VAULT_STATUS,
+  addOneMonthToLocalDate,
+  getDueReminderStatus,
+  getLocalDateKey,
+  loadLocalMonthlyEmis,
+  loadLocalUdhariReminders,
+  mergeMonthlyEmis,
+  mergeUdhariReminders,
+  parseMonthlyEmisVaultRow,
+  parseUdhariRemindersVaultRow,
+  saveLocalMonthlyEmis,
+  saveLocalUdhariReminders,
+  syncMonthlyEmisToSupabase,
+  syncUdhariRemindersToSupabase,
+} from './lib/remindersAndEmiVault';
+import {
+  DhanlaxmiSmartCommandBar,
+  type SmartCommandConfirmExecution,
+} from './components/DhanlaxmiSmartCommandBar';
+import {
+  DedicatedUdhariSection,
+  type SourceToUdhariPayload,
+} from './components/DedicatedUdhariSection';
+import {
+  MonthlyEmiSection,
+  type CreateOrUpdateEmiInput,
+  type PayMonthlyEmiPayload,
+} from './components/MonthlyEmiSection';
 
 type WorkspaceTab =
   | 'overview'
@@ -329,6 +363,12 @@ export default function App() {
   const [khatabookAccountModes, setKhatabookAccountModes] = useState<
     Record<string, KhatabookAccountModeRecord>
   >(() => loadLocalKhatabookAccountModes());
+  const [udhariReminders, setUdhariReminders] = useState<Record<string, UdhariReminderMeta>>(() =>
+    loadLocalUdhariReminders()
+  );
+  const [monthlyEmis, setMonthlyEmis] = useState<MonthlyEmiSchedule[]>(() =>
+    loadLocalMonthlyEmis()
+  );
   const [pushModalRequest, setPushModalRequest] = useState<MainHisabPushRequest | null>(null);
   const [pushModalSubmitting, setPushModalSubmitting] = useState(false);
   const [postSectionRequest, setPostSectionRequest] = useState<PostEntrySectionRequest | null>(null);
@@ -459,6 +499,7 @@ export default function App() {
   const deletedTxIdsRef = useRef<Set<number>>(new Set());
   const deletedKhatabookIdsRef = useRef<Set<string>>(new Set());
   const deletedCustomerRegisterIdsRef = useRef<Set<string>>(loadDeletedCustomerRegisterIds());
+  const deletedEmiIdsRef = useRef<Set<string>>(new Set());
   const autoPostedAlertIdsRef = useRef<Set<number>>(new Set());
   const soundEnabledRef = useRef(soundAlertEnabled);
   const voiceEnabledRef = useRef(voiceAlertEnabled);
@@ -468,6 +509,8 @@ export default function App() {
   const khatabookModesRef = useRef<Record<string, KhatabookAccountModeRecord>>(khatabookAccountModes);
   const khatabookEntriesRef = useRef<StandaloneKhatabookEntry[]>(standaloneKhatabookEntries);
   const balanceHistoryRef = useRef<BalanceHistoryCheckpoint[]>(balanceHistory);
+  const udhariRemindersRef = useRef<Record<string, UdhariReminderMeta>>(udhariReminders);
+  const monthlyEmisRef = useRef<MonthlyEmiSchedule[]>(monthlyEmis);
   const autoPostRef = useRef<boolean>(autoPostEnabled);
   const hasRemoteScannersRef = useRef<boolean>(false);
   const inFlightFetchRef = useRef<Promise<void> | null>(null);
@@ -481,6 +524,8 @@ export default function App() {
   khatabookModesRef.current = khatabookAccountModes;
   khatabookEntriesRef.current = standaloneKhatabookEntries;
   balanceHistoryRef.current = balanceHistory;
+  udhariRemindersRef.current = udhariReminders;
+  monthlyEmisRef.current = monthlyEmis;
   autoPostRef.current = autoPostEnabled;
 
   useEffect(() => {
@@ -669,6 +714,7 @@ export default function App() {
       opt === 'upi_transfer' ||
       opt === 'dmt_transfer' ||
       opt === 'credit_debit_card' ||
+      opt === 'monthly_emis' ||
       opt === 'cross_person' ||
       opt === 'photo_sign' ||
       opt === 'gov_docs'
@@ -847,7 +893,7 @@ export default function App() {
       setSyncSource('syncing');
 
       try {
-        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes, kbModesRes, bhRes, regRes] = await Promise.all([
+        const [accRes, txRes, alertRes, kycRes, kbRes, scannerRes, metaRes, kbModesRes, bhRes, regRes, udhariRemRes, emiRes] = await Promise.all([
           supabase
             .from('shop_accounts')
             .select('*')
@@ -866,7 +912,7 @@ export default function App() {
             .not(
               'status',
               'in',
-              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${KHATABOOK_MODES_VAULT_STATUS},${SCANNER_VAULT_STATUS},${ACCOUNT_META_VAULT_STATUS},${BALANCE_HISTORY_VAULT_STATUS},${CUSTOMER_REGISTER_VAULT_STATUS})`
+              `(${KYC_VAULT_STATUS},${KHATABOOK_VAULT_STATUS},${KHATABOOK_MODES_VAULT_STATUS},${SCANNER_VAULT_STATUS},${ACCOUNT_META_VAULT_STATUS},${BALANCE_HISTORY_VAULT_STATUS},${CUSTOMER_REGISTER_VAULT_STATUS},${UDHARI_META_VAULT_STATUS},${MONTHLY_EMI_VAULT_STATUS})`
             )
             .order('created_at', { ascending: false })
             .limit(200),
@@ -919,6 +965,20 @@ export default function App() {
             .eq('status', CUSTOMER_REGISTER_VAULT_STATUS)
             .order('created_at', { ascending: false })
             .limit(1000),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .eq('status', UDHARI_META_VAULT_STATUS)
+            .order('id', { ascending: false })
+            .limit(1),
+          supabase
+            .from('pending_alerts')
+            .select('*')
+            .eq('shop_id', SHOP_ID)
+            .eq('status', MONTHLY_EMI_VAULT_STATUS)
+            .order('id', { ascending: false })
+            .limit(1),
         ]);
 
         const errors: string[] = [];
@@ -1139,6 +1199,30 @@ export default function App() {
           }
         }
 
+        if (!udhariRemRes.error && udhariRemRes.data && udhariRemRes.data.length > 0) {
+          const parsedRem = parseUdhariRemindersVaultRow(udhariRemRes.data[0] as PendingAlert);
+          if (parsedRem) {
+            const mergedRem = mergeUdhariReminders(parsedRem, loadLocalUdhariReminders());
+            udhariRemindersRef.current = mergedRem;
+            setUdhariReminders(mergedRem);
+            saveLocalUdhariReminders(mergedRem);
+          }
+        }
+
+        if (!emiRes.error && emiRes.data && emiRes.data.length > 0) {
+          const parsedEmis = parseMonthlyEmisVaultRow(emiRes.data[0] as PendingAlert);
+          if (parsedEmis) {
+            const mergedEmis = mergeMonthlyEmis(
+              parsedEmis,
+              loadLocalMonthlyEmis(),
+              deletedEmiIdsRef.current
+            );
+            monthlyEmisRef.current = mergedEmis;
+            setMonthlyEmis(mergedEmis);
+            saveLocalMonthlyEmis(mergedEmis);
+          }
+        }
+
         const nowIso = new Date().toISOString();
         setLastSyncedAt(nowIso);
         lastSyncMsRef.current = Date.now();
@@ -1202,6 +1286,8 @@ export default function App() {
         syncKhatabookAccountModesToSupabase(khatabookModesRef.current).catch(() => {}),
         syncAccountMobilesToSupabase(accountMobiles).catch(() => {}),
         syncScannersToSupabase(scannersRef.current).catch(() => {}),
+        syncUdhariRemindersToSupabase(udhariRemindersRef.current).catch(() => {}),
+        syncMonthlyEmisToSupabase(monthlyEmisRef.current).catch(() => {}),
       ]);
       recordBalanceCheckpoint('Manual Cloud Sync Snapshot', 'manual', accountsRef.current, {
         force: true,
@@ -1773,15 +1859,56 @@ export default function App() {
       const ts = new Date(e.createdAt).getTime();
       return ts >= startMs && ts <= endMs;
     }).length;
-    const activeUdhariCount = accounts.filter(
-      (a) => getAccountBucket(a) === 'bucket2' && Math.abs(Number(a.balance || 0)) >= 0.01
-    ).length;
+    const activeUdhariAccounts = accounts.filter(
+      (a) =>
+        getAccountBucket(a) === 'bucket2' &&
+        getSpecialKhataKind(a) === null &&
+        Math.abs(Number(a.balance || 0)) >= 0.01
+    );
+    const activeUdhariCount = activeUdhariAccounts.length;
+    const todayKey = getLocalDateKey();
+    let udhariDueCount = 0;
+    let udhariOverdueCount = 0;
+    for (const acc of activeUdhariAccounts) {
+      const rem = udhariReminders[acc.id];
+      if (!rem?.dueDate) continue;
+      const st = getDueReminderStatus(rem.dueDate, todayKey);
+      if (st.status === 'overdue') {
+        udhariOverdueCount += 1;
+        udhariDueCount += 1;
+      } else if (st.status === 'due_today' || st.status === 'due_tomorrow') {
+        udhariDueCount += 1;
+      }
+    }
+
+    const monthlyEmiCount = monthlyEmis.length;
+    const monthlyEmiTotalOutgo = monthlyEmis.reduce(
+      (sum, e) => sum + Math.max(0, Number(e.monthlyAmount || 0)),
+      0
+    );
+    let monthlyEmiDueCount = 0;
+    let monthlyEmiNextDueDate = '';
+    for (const emi of monthlyEmis) {
+      if (!monthlyEmiNextDueDate || emi.dueDate < monthlyEmiNextDueDate) {
+        monthlyEmiNextDueDate = emi.dueDate;
+      }
+      const st = getDueReminderStatus(emi.dueDate, todayKey);
+      if (st.status === 'overdue' || st.status === 'due_today' || st.status === 'due_tomorrow') {
+        monthlyEmiDueCount += 1;
+      }
+    }
 
     return {
       b1Count: totals.b1Count,
       b2Count: totals.b2Count,
       b3Count: totals.b3Count,
       activeUdhariCount,
+      udhariDueCount,
+      udhariOverdueCount,
+      monthlyEmiCount,
+      monthlyEmiTotalOutgo,
+      monthlyEmiDueCount,
+      monthlyEmiNextDueDate,
       bucket1CrCount: totals.bucket1CrCount,
       bucket1CrTotal: totals.bucket1CrTotal,
       netBucket1Assets: totals.netBucket1Assets,
@@ -1817,6 +1944,8 @@ export default function App() {
     accounts,
     totals,
     customerRegisterEntries,
+    udhariReminders,
+    monthlyEmis,
     cashGallaDisplay,
     cashGallaOpeningDisplay,
     todayItrSummary.totalCommissionEarned,
@@ -3826,6 +3955,587 @@ export default function App() {
     });
   };
 
+  // =========================================================================
+  // DEDICATED UDHARI REMINDERS, SOURCE-TO-UDHARI, MONTHLY EMIS & SMART AI COMMANDS
+  // =========================================================================
+
+  const handleSaveUdhariReminder = async (
+    accountId: string,
+    patch: Partial<UdhariReminderMeta>
+  ) => {
+    const existing = udhariRemindersRef.current[accountId];
+    const nextRec: UdhariReminderMeta = {
+      accountId,
+      dueDate: patch.dueDate !== undefined ? patch.dueDate : existing?.dueDate || '',
+      autoWhatsAppEnabled:
+        patch.autoWhatsAppEnabled !== undefined
+          ? patch.autoWhatsAppEnabled
+          : existing?.autoWhatsAppEnabled ?? false,
+      lastRemindedAt:
+        patch.lastRemindedAt !== undefined ? patch.lastRemindedAt : existing?.lastRemindedAt,
+      note: patch.note !== undefined ? patch.note : existing?.note,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextMap = { ...udhariRemindersRef.current, [accountId]: nextRec };
+    udhariRemindersRef.current = nextMap;
+    setUdhariReminders(nextMap);
+    saveLocalUdhariReminders(nextMap);
+    syncUdhariRemindersToSupabase(nextMap).catch(() => {});
+  };
+
+  const handleSourceToUdhari = async (payload: SourceToUdhariPayload) => {
+    const amt = Math.round(Number(payload.amount || 0));
+    if (!amt || amt <= 0) throw new Error('Valid amount zaroori hai.');
+    const sourceAcc = accountsRef.current.find((a) => a.id === payload.sourceAccountId);
+    if (!sourceAcc) throw new Error('Source account (Cash / Bank / Portal) nahi mila.');
+
+    let udhariAcc = payload.existingAccountId
+      ? accountsRef.current.find((a) => a.id === payload.existingAccountId)
+      : undefined;
+
+    if (!udhariAcc) {
+      const cleanName = payload.customerName.trim().toLowerCase();
+      udhariAcc = accountsRef.current.find(
+        (a) =>
+          getAccountBucket(a) === 'bucket2' &&
+          getSpecialKhataKind(a) === null &&
+          a.name.trim().toLowerCase() === cleanName
+      );
+    }
+
+    let createdNewAcc = false;
+    if (!udhariAcc) {
+      const cleanName = payload.customerName.trim();
+      if (!cleanName) throw new Error('Customer ka naam darj karein.');
+      const newId = `acc_udh_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const categoryStr = withBucketSuffix('Udhari', 'bucket2');
+      const { data: createdData, error: createErr } = await supabase
+        .from('shop_accounts')
+        .insert({
+          id: newId,
+          shop_id: SHOP_ID,
+          name: cleanName,
+          category: categoryStr,
+          opening: 0,
+          balance: 0,
+        })
+        .select()
+        .single();
+      if (createErr || !createdData) {
+        throw new Error(createErr?.message || 'Udhari customer account create nahi ho paya');
+      }
+      const normalizedCreated: ShopAccount = {
+        ...(createdData as ShopAccount),
+        balance: Number((createdData as ShopAccount).balance || 0),
+        opening: Number((createdData as ShopAccount).opening || 0),
+      };
+      pendingLocalAccountIdsRef.current.add(normalizedCreated.id);
+      accountsRef.current = [...accountsRef.current, normalizedCreated];
+      setAccounts((prev) => {
+        const next = [...prev, normalizedCreated];
+        overwriteLocalAccountsCache(next, 'cloud');
+        return next;
+      });
+      udhariAcc = normalizedCreated;
+      createdNewAcc = true;
+    }
+
+    const cleanedMobile = payload.mobile.trim() ? normalizeMobileNumber(payload.mobile) : '';
+    if (cleanedMobile) {
+      const nextMobMap = { ...accountMobiles, [udhariAcc.id]: cleanedMobile };
+      setAccountMobiles(nextMobMap);
+      saveLocalAccountMobiles(nextMobMap);
+      syncAccountMobilesToSupabase(nextMobMap).catch(() => {});
+    }
+
+    recordBalanceCheckpoint(
+      `Before Udhari ${payload.direction === 'give' ? 'Given' : 'Recovery'} (${udhariAcc.name})`,
+      'entry',
+      accountsRef.current,
+      { force: true }
+    );
+
+    const isGive = payload.direction === 'give';
+    // Give Udhari: Source Assets decreases (+amt Cr), Customer Udhari increases (-amt Dr)
+    // Receive Udhari: Customer Udhari decreases (+amt Cr), Target Assets increases (-amt Dr)
+    const cSource = await applyAccountDelta(sourceAcc.id, isGive ? amt : -amt);
+    const cUdhari = await applyAccountDelta(udhariAcc.id, isGive ? -amt : amt);
+
+    const fromId = isGive ? sourceAcc.id : udhariAcc.id;
+    const toId = isGive ? udhariAcc.id : sourceAcc.id;
+    const noteText =
+      payload.note.trim() ||
+      (isGive
+        ? `[Udhari Diya] ${udhariAcc.name} ← ${sourceAcc.name}${payload.dueDate ? ` · Due ${payload.dueDate}` : ''}`
+        : `[Udhari Wapsi] ${udhariAcc.name} → ${sourceAcc.name}`);
+
+    const { data: txData, error: txErr } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: fromId,
+        to_account_id: toId,
+        amount: amt,
+        fee: 0,
+        note: noteText,
+        staff,
+        source: isGive ? 'Udhari Section' : 'Udhari Recovery',
+      })
+      .select()
+      .single();
+
+    if (txErr) throw new Error(txErr.message);
+    const insertedTx = txData as ShopTransaction | undefined;
+    if (insertedTx) {
+      setTransactions((prev) => {
+        const nextTxs = [insertedTx, ...prev];
+        overwriteLocalTransactionsCache(nextTxs);
+        return nextTxs;
+      });
+    }
+
+    if (payload.dueDate || payload.autoWhatsAppEnabled) {
+      await handleSaveUdhariReminder(udhariAcc.id, {
+        dueDate: payload.dueDate || udhariRemindersRef.current[udhariAcc.id]?.dueDate || '',
+        autoWhatsAppEnabled: payload.autoWhatsAppEnabled,
+        note: payload.note.trim() || udhariRemindersRef.current[udhariAcc.id]?.note,
+      });
+    }
+
+    saveAccountsBackupSnapshot(accountsRef.current, 'udhari-section');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(new Date().toISOString());
+
+    publishBalanceUpdate(
+      `${isGive ? 'Udhari Diya' : 'Udhari Wapsi'} (${udhariAcc.name})`,
+      [cSource, cUdhari],
+      insertedTx ? [insertedTx.id] : undefined
+    );
+
+    const undoSnapshots: BucketUndoRedoAccountSnapshot[] = [
+      {
+        accountId: cSource.accountId,
+        accountName: cSource.accountName,
+        category: sourceAcc.category,
+        opening: sourceAcc.opening,
+        existedBefore: true,
+        existedAfter: true,
+        beforeRaw: cSource.beforeRaw,
+        afterRaw: cSource.afterRaw,
+      },
+      {
+        accountId: cUdhari.accountId,
+        accountName: cUdhari.accountName,
+        category: udhariAcc.category,
+        opening: udhariAcc.opening,
+        existedBefore: !createdNewAcc,
+        existedAfter: true,
+        beforeRaw: createdNewAcc ? 0 : cUdhari.beforeRaw,
+        afterRaw: cUdhari.afterRaw,
+      },
+    ];
+
+    pushUndoRedoAction({
+      label: `${isGive ? 'Udhari Diya' : 'Udhari Wapsi'}: ${udhariAcc.name} ₹${amt}`,
+      buckets: deriveBucketsFromChanges([cSource, cUdhari]),
+      accountChanges: undoSnapshots,
+      txIds: insertedTx ? [insertedTx.id] : [],
+      txSnapshots: insertedTx
+        ? [
+            {
+              from_account_id: insertedTx.from_account_id,
+              to_account_id: insertedTx.to_account_id,
+              amount: insertedTx.amount,
+              fee: insertedTx.fee,
+              note: insertedTx.note,
+              staff: insertedTx.staff,
+              source: insertedTx.source,
+              created_at: insertedTx.created_at,
+            },
+          ]
+        : [],
+    });
+
+    showToast(
+      `✅ ${isGive ? 'Udhari Diya' : 'Udhari Recovery'} saved: ${udhariAcc.name} ₹${amt} (${sourceAcc.name})`
+    );
+  };
+
+  const handleSaveEmiSchedule = async (input: CreateOrUpdateEmiInput) => {
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) throw new Error('EMI title darj karein.');
+    const cleanParty = (input.partyName || cleanTitle).trim();
+    let linkedLoanId = input.linkedLoanAccountId || undefined;
+
+    if (!linkedLoanId) {
+      const existingLoan = accountsRef.current.find(
+        (a) =>
+          getAccountBucket(a) === 'bucket3' &&
+          getSpecialKhataKind(a) === null &&
+          (a.name.toLowerCase().includes(cleanParty.toLowerCase()) ||
+            cleanParty.toLowerCase().includes(a.name.toLowerCase()))
+      );
+      if (existingLoan) {
+        linkedLoanId = existingLoan.id;
+      } else {
+        const openingAmt = Math.max(
+          0,
+          Number(input.createLoanAccountOpening ?? input.monthlyAmount * Math.max(1, input.totalInstallments - input.paidInstallments))
+        );
+        const newLoanId = `acc_emi_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+        const { data: loanData, error: loanErr } = await supabase
+          .from('shop_accounts')
+          .insert({
+            id: newLoanId,
+            shop_id: SHOP_ID,
+            name: cleanTitle,
+            category: withBucketSuffix('Loans & Finance', 'bucket3'),
+            opening: openingAmt,
+            balance: openingAmt,
+          })
+          .select()
+          .single();
+        if (!loanErr && loanData) {
+          const createdLoan = {
+            ...(loanData as ShopAccount),
+            balance: Number((loanData as ShopAccount).balance || openingAmt),
+            opening: Number((loanData as ShopAccount).opening || openingAmt),
+          };
+          pendingLocalAccountIdsRef.current.add(createdLoan.id);
+          accountsRef.current = [...accountsRef.current, createdLoan];
+          setAccounts((prev) => {
+            const next = [...prev, createdLoan];
+            overwriteLocalAccountsCache(next, 'cloud');
+            return next;
+          });
+          linkedLoanId = createdLoan.id;
+        }
+      }
+    }
+
+    const dueDateStr = input.dueDate || getLocalDateKey();
+    const dueDay = Number(dueDateStr.split('-')[2] || 1) || 1;
+    const nowIso = new Date().toISOString();
+
+    const existingSchedule = input.id
+      ? monthlyEmisRef.current.find((e) => e.id === input.id)
+      : undefined;
+
+    const nextSchedule: MonthlyEmiSchedule = {
+      id: existingSchedule?.id || `emi_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      title: cleanTitle,
+      partyName: cleanParty,
+      mobile: input.mobile?.trim() ? normalizeMobileNumber(input.mobile) : existingSchedule?.mobile,
+      linkedLoanAccountId: linkedLoanId,
+      monthlyAmount: Math.max(0, Number(input.monthlyAmount || 0)),
+      dueDate: dueDateStr,
+      dueDayOfMonth: dueDay,
+      totalInstallments: Math.max(1, Number(input.totalInstallments || 12)),
+      paidInstallments: Math.max(0, Number(input.paidInstallments || 0)),
+      autoWhatsAppReminder: input.autoWhatsAppReminder,
+      reminderNote: input.reminderNote?.trim() || existingSchedule?.reminderNote,
+      lastPaidAt: existingSchedule?.lastPaidAt,
+      lastPaidFromAccountId: existingSchedule?.lastPaidFromAccountId,
+      lastRemindedAt: existingSchedule?.lastRemindedAt,
+      createdAt: existingSchedule?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const nextList = existingSchedule
+      ? monthlyEmisRef.current.map((e) => (e.id === existingSchedule.id ? nextSchedule : e))
+      : [...monthlyEmisRef.current, nextSchedule];
+    nextList.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    monthlyEmisRef.current = nextList;
+    setMonthlyEmis(nextList);
+    saveLocalMonthlyEmis(nextList);
+    await syncMonthlyEmisToSupabase(nextList).catch(() => {});
+
+    if (linkedLoanId && nextSchedule.mobile) {
+      const nextMobMap = { ...accountMobiles, [linkedLoanId]: nextSchedule.mobile };
+      setAccountMobiles(nextMobMap);
+      saveLocalAccountMobiles(nextMobMap);
+      syncAccountMobilesToSupabase(nextMobMap).catch(() => {});
+    }
+
+    showToast(`📅 Monthly EMI "${nextSchedule.title}" saved (Due: ${nextSchedule.dueDate})`);
+  };
+
+  const handleDeleteEmiSchedule = async (scheduleId: string) => {
+    deletedEmiIdsRef.current.add(scheduleId);
+    const nextList = monthlyEmisRef.current.filter((e) => e.id !== scheduleId);
+    monthlyEmisRef.current = nextList;
+    setMonthlyEmis(nextList);
+    saveLocalMonthlyEmis(nextList);
+    await syncMonthlyEmisToSupabase(nextList).catch(() => {});
+    showToast('🗑️ Monthly EMI schedule removed');
+  };
+
+  const handleMarkEmiReminded = async (scheduleId: string) => {
+    const nowIso = new Date().toISOString();
+    const nextList = monthlyEmisRef.current.map((e) =>
+      e.id === scheduleId ? { ...e, lastRemindedAt: nowIso, updatedAt: nowIso } : e
+    );
+    monthlyEmisRef.current = nextList;
+    setMonthlyEmis(nextList);
+    saveLocalMonthlyEmis(nextList);
+    syncMonthlyEmisToSupabase(nextList).catch(() => {});
+  };
+
+  const handlePayMonthlyEmi = async (payload: PayMonthlyEmiPayload) => {
+    const amt = Math.round(Number(payload.amount || 0));
+    if (!amt || amt <= 0) throw new Error('Valid EMI payment amount darj karein.');
+    const sourceAcc = accountsRef.current.find((a) => a.id === payload.sourceAccountId);
+    if (!sourceAcc) throw new Error('Source account (Cash Galla / Bank / Portal) nahi mila.');
+
+    let loanAcc = payload.schedule.linkedLoanAccountId
+      ? accountsRef.current.find((a) => a.id === payload.schedule.linkedLoanAccountId)
+      : undefined;
+
+    let createdLoanAcc = false;
+    if (!loanAcc) {
+      const newLoanId = `acc_emi_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const remainingEst = Math.max(
+        amt,
+        payload.schedule.monthlyAmount *
+          Math.max(1, payload.schedule.totalInstallments - payload.schedule.paidInstallments)
+      );
+      const { data: createdLoanData, error: loanErr } = await supabase
+        .from('shop_accounts')
+        .insert({
+          id: newLoanId,
+          shop_id: SHOP_ID,
+          name: payload.schedule.title,
+          category: withBucketSuffix('Loans & Finance', 'bucket3'),
+          opening: remainingEst,
+          balance: remainingEst,
+        })
+        .select()
+        .single();
+      if (loanErr || !createdLoanData) {
+        throw new Error(loanErr?.message || 'Linked Loan account create nahi ho paya');
+      }
+      const normalizedLoan: ShopAccount = {
+        ...(createdLoanData as ShopAccount),
+        balance: Number((createdLoanData as ShopAccount).balance ?? remainingEst),
+        opening: Number((createdLoanData as ShopAccount).opening ?? remainingEst),
+      };
+      pendingLocalAccountIdsRef.current.add(normalizedLoan.id);
+      accountsRef.current = [...accountsRef.current, normalizedLoan];
+      setAccounts((prev) => {
+        const next = [...prev, normalizedLoan];
+        overwriteLocalAccountsCache(next, 'cloud');
+        return next;
+      });
+      loanAcc = normalizedLoan;
+      createdLoanAcc = true;
+    }
+
+    recordBalanceCheckpoint(
+      `Before Monthly EMI Payment (${payload.schedule.title})`,
+      'entry',
+      accountsRef.current,
+      { force: true }
+    );
+
+    // Deduct chosen Assets source (+amt Cr), reduce Loan Dena liability (-amt Dr)
+    const cSource = await applyAccountDelta(sourceAcc.id, amt);
+    const cLoan = await applyAccountDelta(loanAcc.id, -amt);
+
+    const noteText =
+      payload.note.trim() ||
+      `[Monthly EMI Paid] ${payload.schedule.title} (${payload.schedule.paidInstallments + 1}/${payload.schedule.totalInstallments}) via ${sourceAcc.name}`;
+
+    const { data: txData, error: txErr } = await supabase
+      .from('shop_transactions')
+      .insert({
+        shop_id: SHOP_ID,
+        from_account_id: sourceAcc.id,
+        to_account_id: loanAcc.id,
+        amount: amt,
+        fee: 0,
+        note: noteText,
+        staff,
+        source: 'Monthly EMI',
+      })
+      .select()
+      .single();
+
+    if (txErr) throw new Error(txErr.message);
+    const insertedTx = txData as ShopTransaction | undefined;
+    if (insertedTx) {
+      setTransactions((prev) => {
+        const nextTxs = [insertedTx, ...prev];
+        overwriteLocalTransactionsCache(nextTxs);
+        return nextTxs;
+      });
+    }
+
+    const prevDueDate = payload.schedule.dueDate;
+    const prevPaidInstallments = payload.schedule.paidInstallments;
+    const prevLastPaidAt = payload.schedule.lastPaidAt;
+    const prevLastPaidFromAccountId = payload.schedule.lastPaidFromAccountId;
+
+    const nextDueDate = payload.rollToNextMonth
+      ? addOneMonthToLocalDate(payload.schedule.dueDate, payload.schedule.dueDayOfMonth)
+      : payload.schedule.dueDate;
+    const nextPaidInstallments = Math.min(
+      payload.schedule.totalInstallments,
+      payload.schedule.paidInstallments + 1
+    );
+    const nowIso = new Date().toISOString();
+
+    const nextList = monthlyEmisRef.current.map((e) =>
+      e.id === payload.schedule.id
+        ? {
+            ...e,
+            linkedLoanAccountId: loanAcc!.id,
+            dueDate: nextDueDate,
+            paidInstallments: nextPaidInstallments,
+            lastPaidAt: nowIso,
+            lastPaidFromAccountId: sourceAcc.id,
+            updatedAt: nowIso,
+          }
+        : e
+    );
+    nextList.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    monthlyEmisRef.current = nextList;
+    setMonthlyEmis(nextList);
+    saveLocalMonthlyEmis(nextList);
+    syncMonthlyEmisToSupabase(nextList).catch(() => {});
+
+    saveAccountsBackupSnapshot(accountsRef.current, 'monthly-emi');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(nowIso);
+
+    publishBalanceUpdate(
+      `Monthly EMI Paid (${payload.schedule.title})`,
+      [cSource, cLoan],
+      insertedTx ? [insertedTx.id] : undefined
+    );
+
+    pushUndoRedoAction({
+      label: `Monthly EMI Paid: ${payload.schedule.title} ₹${amt}`,
+      buckets: deriveBucketsFromChanges([cSource, cLoan]),
+      accountChanges: [
+        {
+          accountId: cSource.accountId,
+          accountName: cSource.accountName,
+          category: sourceAcc.category,
+          opening: sourceAcc.opening,
+          existedBefore: true,
+          existedAfter: true,
+          beforeRaw: cSource.beforeRaw,
+          afterRaw: cSource.afterRaw,
+        },
+        {
+          accountId: cLoan.accountId,
+          accountName: cLoan.accountName,
+          category: loanAcc.category,
+          opening: loanAcc.opening,
+          existedBefore: !createdLoanAcc,
+          existedAfter: true,
+          beforeRaw: createdLoanAcc ? 0 : cLoan.beforeRaw,
+          afterRaw: cLoan.afterRaw,
+        },
+      ],
+      txIds: insertedTx ? [insertedTx.id] : [],
+      txSnapshots: insertedTx
+        ? [
+            {
+              from_account_id: insertedTx.from_account_id,
+              to_account_id: insertedTx.to_account_id,
+              amount: insertedTx.amount,
+              fee: insertedTx.fee,
+              note: insertedTx.note,
+              staff: insertedTx.staff,
+              source: insertedTx.source,
+              created_at: insertedTx.created_at,
+            },
+          ]
+        : [],
+      emiPaymentUndo: {
+        scheduleId: payload.schedule.id,
+        prevDueDate,
+        prevPaidInstallments,
+        prevLastPaidAt,
+        prevLastPaidFromAccountId,
+        nextDueDate,
+        nextPaidInstallments,
+        nextLastPaidAt: nowIso,
+        nextLastPaidFromAccountId: sourceAcc.id,
+      },
+    });
+
+    showToast(
+      `✅ EMI Paid: ${payload.schedule.title} ₹${amt} from ${sourceAcc.name} · Next Due: ${nextDueDate}`
+    );
+  };
+
+  const handleExecuteSmartCommand = async (cmd: SmartCommandConfirmExecution) => {
+    if (cmd.intentKind === 'emi_reminder') {
+      await handleSaveEmiSchedule({
+        id: cmd.matchedEmiScheduleId,
+        title: cmd.emiTitle || cmd.partyName || 'Monthly EMI',
+        partyName: cmd.partyName || cmd.emiTitle || 'EMI Financer',
+        mobile: cmd.mobile,
+        monthlyAmount: cmd.amount,
+        dueDate: cmd.reminderDate || getLocalDateKey(),
+        totalInstallments: 12,
+        paidInstallments: 0,
+        autoWhatsAppReminder: cmd.autoWhatsAppEnabled,
+        reminderNote: cmd.note,
+      });
+      return;
+    }
+
+    if (cmd.intentKind === 'emi_pay') {
+      let schedule = cmd.matchedEmiScheduleId
+        ? monthlyEmisRef.current.find((e) => e.id === cmd.matchedEmiScheduleId)
+        : undefined;
+      if (!schedule) {
+        const title = cmd.emiTitle || cmd.partyName || 'Monthly EMI';
+        await handleSaveEmiSchedule({
+          title,
+          partyName: cmd.partyName || title,
+          mobile: cmd.mobile,
+          monthlyAmount: cmd.amount,
+          dueDate: cmd.reminderDate || getLocalDateKey(),
+          totalInstallments: 12,
+          paidInstallments: 0,
+          autoWhatsAppReminder: cmd.autoWhatsAppEnabled,
+          reminderNote: cmd.note,
+        });
+        schedule =
+          monthlyEmisRef.current.find(
+            (e) => e.title.toLowerCase() === title.toLowerCase()
+          ) || monthlyEmisRef.current[monthlyEmisRef.current.length - 1];
+      }
+      if (schedule) {
+        await handlePayMonthlyEmi({
+          schedule,
+          amount: cmd.amount || schedule.monthlyAmount,
+          sourceAccountId: cmd.sourceAccountId,
+          note: cmd.note,
+          rollToNextMonth: true,
+        });
+      }
+      return;
+    }
+
+    // Default / Udhari Give or Receive (including general_hisab fallback to Udhari)
+    await handleSourceToUdhari({
+      direction: cmd.intentKind === 'udhari_receive' ? 'receive' : 'give',
+      existingAccountId: cmd.matchedTargetAccountId,
+      customerName: cmd.partyName || 'Customer',
+      mobile: cmd.mobile,
+      amount: cmd.amount,
+      sourceAccountId: cmd.sourceAccountId,
+      dueDate: cmd.reminderDate || '',
+      autoWhatsAppEnabled: cmd.autoWhatsAppEnabled,
+      note: cmd.note,
+    });
+  };
+
   const handleImportOption1 = async (
     account: ShopAccount,
     targetClosingBalanceRaw: number,
@@ -5163,7 +5873,7 @@ export default function App() {
             const undoneIds = undoneRegEntries.map((e) => e.id);
             for (const uid of undoneIds) deletedCustomerRegisterIdsRef.current.add(uid);
             markDeletedCustomerRegisterIds(undoneIds);
-            setCustomerRegisterEntries((prev) => {
+              setCustomerRegisterEntries((prev) => {
               const next = prev.filter((e) => !(e.txId && idSet.has(e.txId)));
               saveLocalCustomerRegister(next);
               return next;
@@ -5172,6 +5882,25 @@ export default function App() {
               deleteCustomerRegisterEntryFromSupabase(re).catch(() => {});
             }
           }
+        }
+        if (action.emiPaymentUndo) {
+          const emiSnap = action.emiPaymentUndo;
+          const rolledBackEmis = monthlyEmisRef.current.map((e) =>
+            e.id === emiSnap.scheduleId
+              ? {
+                  ...e,
+                  dueDate: emiSnap.prevDueDate,
+                  paidInstallments: emiSnap.prevPaidInstallments,
+                  lastPaidAt: emiSnap.prevLastPaidAt,
+                  lastPaidFromAccountId: emiSnap.prevLastPaidFromAccountId,
+                  updatedAt: new Date().toISOString(),
+                }
+              : e
+          );
+          monthlyEmisRef.current = rolledBackEmis;
+          setMonthlyEmis(rolledBackEmis);
+          saveLocalMonthlyEmis(rolledBackEmis);
+          syncMonthlyEmisToSupabase(rolledBackEmis).catch(() => {});
         }
         setUndoStack((prev) => prev.filter((a) => a.id !== action.id));
         setRedoStack((prev) => [action, ...prev].slice(0, 25));
@@ -5209,6 +5938,25 @@ export default function App() {
               return nextTxs;
             });
           }
+        }
+        if (action.emiPaymentUndo) {
+          const emiSnap = action.emiPaymentUndo;
+          const reappliedEmis = monthlyEmisRef.current.map((e) =>
+            e.id === emiSnap.scheduleId
+              ? {
+                  ...e,
+                  dueDate: emiSnap.nextDueDate,
+                  paidInstallments: emiSnap.nextPaidInstallments,
+                  lastPaidAt: emiSnap.nextLastPaidAt,
+                  lastPaidFromAccountId: emiSnap.nextLastPaidFromAccountId,
+                  updatedAt: new Date().toISOString(),
+                }
+              : e
+          );
+          monthlyEmisRef.current = reappliedEmis;
+          setMonthlyEmis(reappliedEmis);
+          saveLocalMonthlyEmis(reappliedEmis);
+          syncMonthlyEmisToSupabase(reappliedEmis).catch(() => {});
         }
         nextAction = { ...action, txIds: newTxIds };
         setRedoStack((prev) => prev.filter((a) => a.id !== action.id));
@@ -6531,6 +7279,16 @@ Period: ${dateRange.label} | Staff: ${staff}
       badgeTone: 'border-emerald-200 bg-emerald-50 text-emerald-800',
       onClick: () => navigateToTab('upi_hub', { upiSub: 'scanners' }),
     },
+    {
+      title: 'Monthly EMIs & Reminders',
+      badge: `${monthlyEmis.length} EMIs`,
+      desc: 'Separate Monthly EMI tracker with Source pay (Cash/Bank/Portal), auto +1 month roll & WhatsApp alerts',
+      icon: <CalendarClock className="h-5 w-5 text-indigo-700" />,
+      cardTone: 'border-indigo-200 hover:border-indigo-400 hover:bg-indigo-50/40',
+      iconTone: 'bg-indigo-100',
+      badgeTone: 'border-indigo-200 bg-indigo-50 text-indigo-800',
+      onClick: () => selectLeftOption('monthly_emis'),
+    },
   ];
 
   const displayedTodayEntries = showAllToday ? todayTransactions : last5TodayEntries;
@@ -7081,6 +7839,54 @@ Period: ${dateRange.label} | Staff: ${staff}
                   </p>
                 </div>
 
+                {/* Dhanlaxmi AI Voice & Smart Command Bar (Mobile) */}
+                <DhanlaxmiSmartCommandBar
+                  compact
+                  contextHint="dashboard"
+                  accounts={hydratedAccounts}
+                  emiSchedules={monthlyEmis}
+                  accountMobiles={accountMobiles}
+                  onExecuteSmartCommand={handleExecuteSmartCommand}
+                />
+
+                {/* Due Reminders Strip (Mobile) */}
+                {(sidebarPreviewMetrics.udhariDueCount > 0 || sidebarPreviewMetrics.monthlyEmiDueCount > 0) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50 to-indigo-50 px-3 py-2 text-[11px]">
+                    <div className="flex items-center gap-1.5 font-bold text-amber-950">
+                      <BellRing className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                      <span>
+                        {sidebarPreviewMetrics.udhariDueCount > 0 &&
+                          `${sidebarPreviewMetrics.udhariDueCount} Udhari Due`}
+                        {sidebarPreviewMetrics.udhariDueCount > 0 &&
+                          sidebarPreviewMetrics.monthlyEmiDueCount > 0 &&
+                          ' · '}
+                        {sidebarPreviewMetrics.monthlyEmiDueCount > 0 &&
+                          `${sidebarPreviewMetrics.monthlyEmiDueCount} EMI Due`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {sidebarPreviewMetrics.udhariDueCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('udhari_market')}
+                          className="rounded-lg bg-amber-600 px-2 py-1 text-[10px] font-bold text-white"
+                        >
+                          Udhari Remind
+                        </button>
+                      )}
+                      {sidebarPreviewMetrics.monthlyEmiDueCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('monthly_emis')}
+                          className="rounded-lg bg-indigo-600 px-2 py-1 text-[10px] font-bold text-white"
+                        >
+                          Pay EMI
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* HERO BANKING BUCKETS CARD STACK (All 3 Buckets + Vyapar) */}
                 <div className="space-y-2">
                   <div className="text-[10px] font-extrabold tracking-wide text-slate-700 uppercase px-0.5">
@@ -7167,10 +7973,10 @@ Period: ${dateRange.label} | Staff: ${staff}
                       </button>
                       <button
                         type="button"
-                        onClick={() => selectLeftOption('khatabook_pdf')}
+                        onClick={() => selectLeftOption('udhari_market')}
                         className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
                       >
-                        Remind
+                        Remind{sidebarPreviewMetrics.udhariDueCount > 0 ? ` (${sidebarPreviewMetrics.udhariDueCount})` : ''}
                       </button>
                     </div>
                   </div>
@@ -7189,7 +7995,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                         {loading ? '...' : `${formatINR(totals.bucket3Liabilities)} Cr.`}
                       </div>
                       <div className="text-[10px] font-medium text-blue-100">
-                        {totals.b3Count} Loan Accounts • Active Finance
+                        {totals.b3Count} Loan Accounts • {sidebarPreviewMetrics.monthlyEmiCount} Monthly EMIs
                       </div>
                     </button>
                     <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -7209,10 +8015,10 @@ Period: ${dateRange.label} | Staff: ${staff}
                       </button>
                       <button
                         type="button"
-                        onClick={() => selectLeftOption('loans_dena')}
+                        onClick={() => selectLeftOption('monthly_emis')}
                         className="rounded-lg bg-white/20 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-white/30"
                       >
-                        Dues
+                        Monthly EMIs{sidebarPreviewMetrics.monthlyEmiDueCount > 0 ? ` (${sidebarPreviewMetrics.monthlyEmiDueCount})` : ''}
                       </button>
                     </div>
                   </div>
@@ -7313,6 +8119,59 @@ Period: ${dateRange.label} | Staff: ${staff}
                   </div>
                 </section>
 
+                {/* Dhanlaxmi AI Voice & Smart Command Bar (Desktop) */}
+                <DhanlaxmiSmartCommandBar
+                  compact
+                  contextHint="dashboard"
+                  accounts={hydratedAccounts}
+                  emiSchedules={monthlyEmis}
+                  accountMobiles={accountMobiles}
+                  onExecuteSmartCommand={handleExecuteSmartCommand}
+                />
+
+                {/* Active Due Reminders Banner (Desktop) */}
+                {(sidebarPreviewMetrics.udhariDueCount > 0 || sidebarPreviewMetrics.monthlyEmiDueCount > 0) && (
+                  <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50 to-indigo-50 px-4 py-2.5 shadow-xs">
+                    <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+                      <BellRing className="h-4 w-4 text-amber-600 shrink-0" />
+                      <span>
+                        Due Alerts:{' '}
+                        {sidebarPreviewMetrics.udhariDueCount > 0 &&
+                          `${sidebarPreviewMetrics.udhariDueCount} Udhari Customer${
+                            sidebarPreviewMetrics.udhariOverdueCount > 0
+                              ? ` (${sidebarPreviewMetrics.udhariOverdueCount} Overdue)`
+                              : ''
+                          }`}
+                        {sidebarPreviewMetrics.udhariDueCount > 0 &&
+                          sidebarPreviewMetrics.monthlyEmiDueCount > 0 &&
+                          ' · '}
+                        {sidebarPreviewMetrics.monthlyEmiDueCount > 0 &&
+                          `${sidebarPreviewMetrics.monthlyEmiDueCount} Monthly EMI Due`}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {sidebarPreviewMetrics.udhariDueCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('udhari_market')}
+                          className="rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
+                        >
+                          Send Udhari WhatsApp Reminders
+                        </button>
+                      )}
+                      {sidebarPreviewMetrics.monthlyEmiDueCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => selectLeftOption('monthly_emis')}
+                          className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                        >
+                          Open Monthly EMIs
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                )}
+
                 {/* 2. TOP ROW — FOUR MAJOR BANKING HERO BUCKET CARDS */}
                 <section className="space-y-2">
                   <div className="text-[11px] font-extrabold tracking-wide text-slate-600 uppercase px-0.5">
@@ -7400,10 +8259,10 @@ Period: ${dateRange.label} | Staff: ${staff}
                         </button>
                         <button
                           type="button"
-                          onClick={() => selectLeftOption('khatabook_pdf')}
+                          onClick={() => selectLeftOption('udhari_market')}
                           className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
                         >
-                          Remind
+                          Remind{sidebarPreviewMetrics.udhariDueCount > 0 ? ` (${sidebarPreviewMetrics.udhariDueCount})` : ''}
                         </button>
                       </div>
                     </div>
@@ -7422,7 +8281,7 @@ Period: ${dateRange.label} | Staff: ${staff}
                           {loading ? '...' : `${formatINR(totals.bucket3Liabilities)} Cr.`}
                         </div>
                         <div className="mt-1 text-[11px] font-medium text-blue-100 truncate">
-                          {totals.b3Count} Loan Accounts • Active Finance
+                          {totals.b3Count} Loan Accounts • {sidebarPreviewMetrics.monthlyEmiCount} Monthly EMIs
                         </div>
                       </button>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -7442,10 +8301,10 @@ Period: ${dateRange.label} | Staff: ${staff}
                         </button>
                         <button
                           type="button"
-                          onClick={() => selectLeftOption('loans_dena')}
+                          onClick={() => selectLeftOption('monthly_emis')}
                           className="rounded-lg bg-white/20 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/30"
                         >
-                          Dues
+                          Monthly EMIs{sidebarPreviewMetrics.monthlyEmiDueCount > 0 ? ` (${sidebarPreviewMetrics.monthlyEmiDueCount})` : ''}
                         </button>
                       </div>
                     </div>
@@ -8171,35 +9030,66 @@ Period: ${dateRange.label} | Staff: ${staff}
           )}
 
           {activeOption === 'udhari_market' && (
-            <AccountsDirectory
+            <div className="space-y-4">
+              <DedicatedUdhariSection
+                accounts={hydratedAccounts}
+                transactions={transactions}
+                walkInCustomers={walkInCustomers}
+                accountMobiles={accountMobiles}
+                udhariReminders={udhariReminders}
+                emiSchedules={monthlyEmis}
+                staff={staff}
+                onSourceToUdhari={handleSourceToUdhari}
+                onSaveUdhariReminder={handleSaveUdhariReminder}
+                onUpdateAccountMobile={handleUpdateAccountMobile}
+                onOpenPassbook={setPassbookAccount}
+                onExecuteSmartCommand={handleExecuteSmartCommand}
+              />
+              <AccountsDirectory
+                accounts={hydratedAccounts}
+                transactions={transactions}
+                walkInCustomers={walkInCustomers}
+                accountMobiles={accountMobiles}
+                loadingAccounts={loading || bgSyncing}
+                staff={staff}
+                lockedBucket="bucket2"
+                initialSubTab="buckets"
+                categoryFilterReq={accountsCategoryReq}
+                bucketFilterReq={accountsBucketReq}
+                kycFocusTrigger={kycFocusTrigger}
+                prefillNewAccount={prefillNewAccount}
+                onForceReload={() => fetchAllData(true, false)}
+                onQuickAdjust={handleQuickAdjust}
+                onBulkUpdateAccounts={handleBulkUpdateAccounts}
+                onRequestTxAction={requestTxAction}
+                onSwitchBucket={handleSwitchBucket}
+                onCreateAccount={handleCreateAccount}
+                onEditAccount={handleEditAccount}
+                onUpdateAccountMobile={handleUpdateAccountMobile}
+                onDeleteAccount={handleDeleteAccount}
+                onOpenPassbook={setPassbookAccount}
+                onOpenSwipeConvert={setSwipeConvertRequest}
+                onRequestMainPush={setPushModalRequest}
+                onSaveKycCustomer={handleSaveKycCustomer}
+                onDeleteKycCustomer={handleDeleteKycCustomer}
+                onUseKycInCurrentEntry={handleUseKycInEntry}
+                onOpenBalanceHistory={(acc) => openBalanceHistoryModal(acc || null)}
+              />
+            </div>
+          )}
+
+          {activeOption === 'monthly_emis' && (
+            <MonthlyEmiSection
               accounts={hydratedAccounts}
-              transactions={transactions}
-              walkInCustomers={walkInCustomers}
+              emiSchedules={monthlyEmis}
               accountMobiles={accountMobiles}
-              loadingAccounts={loading || bgSyncing}
               staff={staff}
-              lockedBucket="bucket2"
-              initialSubTab="buckets"
-              categoryFilterReq={accountsCategoryReq}
-              bucketFilterReq={accountsBucketReq}
-              kycFocusTrigger={kycFocusTrigger}
-              prefillNewAccount={prefillNewAccount}
-              onForceReload={() => fetchAllData(true, false)}
-              onQuickAdjust={handleQuickAdjust}
-              onBulkUpdateAccounts={handleBulkUpdateAccounts}
-              onRequestTxAction={requestTxAction}
-              onSwitchBucket={handleSwitchBucket}
-              onCreateAccount={handleCreateAccount}
-              onEditAccount={handleEditAccount}
-              onUpdateAccountMobile={handleUpdateAccountMobile}
-              onDeleteAccount={handleDeleteAccount}
+              onSaveEmiSchedule={handleSaveEmiSchedule}
+              onDeleteEmiSchedule={handleDeleteEmiSchedule}
+              onPayMonthlyEmi={handlePayMonthlyEmi}
+              onMarkEmiReminded={handleMarkEmiReminded}
               onOpenPassbook={setPassbookAccount}
-              onOpenSwipeConvert={setSwipeConvertRequest}
-              onRequestMainPush={setPushModalRequest}
-              onSaveKycCustomer={handleSaveKycCustomer}
-              onDeleteKycCustomer={handleDeleteKycCustomer}
-              onUseKycInCurrentEntry={handleUseKycInEntry}
-              onOpenBalanceHistory={(acc) => openBalanceHistoryModal(acc || null)}
+              onExecuteSmartCommand={handleExecuteSmartCommand}
             />
           )}
 

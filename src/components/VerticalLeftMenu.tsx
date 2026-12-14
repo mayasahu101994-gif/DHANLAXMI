@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Banknote,
   BookOpenCheck,
+  CalendarClock,
   Cloud,
   CreditCard,
   Eye,
@@ -34,6 +35,7 @@ export const LEFT_MENU_OPTION_LABELS: Record<LeftMenuOptionId, string> = {
   assets_24x7: '24x7 Assets',
   udhari_market: 'Udhari (Market)',
   loans_dena: 'Loans / Dena',
+  monthly_emis: 'Monthly EMIs',
   vyapar_comm: 'Vyapar (Comm & Shop)',
   vyapar_aeps_dmt: 'Vyapar: AEPS & DMT',
   vyapar_photocopy: 'Vyapar: Photocopy & Other',
@@ -308,6 +310,10 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
           label: 'Udhari (Market)',
           hindiLabel: 'उधारी',
           shortLabel: 'Udhari',
+          subNote:
+            previewMetrics.udhariDueCount > 0
+              ? `${previewMetrics.udhariDueCount} Due`
+              : undefined,
           icon: <Users className="h-3.5 w-3.5 shrink-0" />,
           accent: 'amber',
         },
@@ -318,6 +324,20 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
           shortLabel: 'Loan',
           icon: <Landmark className="h-3.5 w-3.5 shrink-0" />,
           accent: 'indigo',
+        },
+        {
+          id: 'monthly_emis',
+          label: 'Monthly EMIs',
+          hindiLabel: 'मासिक किस्त',
+          shortLabel: 'EMIs',
+          subNote:
+            previewMetrics.monthlyEmiDueCount > 0
+              ? `${previewMetrics.monthlyEmiDueCount} Due`
+              : previewMetrics.monthlyEmiCount > 0
+              ? `${previewMetrics.monthlyEmiCount} Active`
+              : 'Schedule + Alert',
+          icon: <CalendarClock className="h-3.5 w-3.5 shrink-0" />,
+          accent: 'violet',
         },
         {
           id: 'vyapar_aeps_dmt',
@@ -478,7 +498,7 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
         return {
           id,
           title: 'Udhari (Market)',
-          hindiTitle: 'ग्राहक उधारी / लेन-देन (Bucket 2)',
+          hindiTitle: 'ग्राहक उधारी, Due Date व WhatsApp रिमाइंडर',
           accent: 'amber',
           icon: <Users className="h-4 w-4" />,
           primaryLabel: 'Total Market Udhari',
@@ -486,13 +506,14 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
           primarySub: `${previewMetrics.activeUdhariCount} active of ${previewMetrics.b2Count} accounts`,
           rows: [
             {
-              label: 'Total Udhari A/c',
-              value: `${previewMetrics.b2Count} a/c`,
+              label: 'Due Today / Overdue',
+              value: `${previewMetrics.udhariDueCount} (${previewMetrics.udhariOverdueCount} overdue)`,
+              valueClass: previewMetrics.udhariDueCount > 0 ? 'text-rose-700' : 'text-emerald-700',
             },
             {
               label: 'Pending Balance A/c',
               value: `${previewMetrics.activeUdhariCount} parties`,
-              valueClass: 'text-rose-700',
+              valueClass: 'text-amber-700',
             },
             {
               label: 'Customer Register',
@@ -525,6 +546,35 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
             {
               label: 'Active Accounts',
               value: `${previewMetrics.b3Count} a/c`,
+            },
+          ],
+        };
+
+      case 'monthly_emis':
+        return {
+          id,
+          title: 'Monthly EMIs',
+          hindiTitle: 'मासिक किस्त, देय तिथि व रिमाइंडर',
+          accent: 'violet',
+          icon: <CalendarClock className="h-4 w-4" />,
+          primaryLabel: 'Total Monthly EMI Burden',
+          primaryValue: formatINR(previewMetrics.monthlyEmiTotalOutgo),
+          primarySub: `${previewMetrics.monthlyEmiCount} scheduled EMI(s) · Auto-roll next month`,
+          rows: [
+            {
+              label: 'Due / Overdue EMIs',
+              value: `${previewMetrics.monthlyEmiDueCount} due`,
+              valueClass:
+                previewMetrics.monthlyEmiDueCount > 0 ? 'text-rose-700' : 'text-emerald-700',
+            },
+            {
+              label: 'Next Due Date',
+              value: previewMetrics.monthlyEmiNextDueDate || 'None set',
+              valueClass: 'text-indigo-700',
+            },
+            {
+              label: 'Total Loans / Dena',
+              value: `${formatINR(loansTotal)} Cr.`,
             },
           ],
         };

@@ -9,6 +9,7 @@ export type LeftMenuOptionId =
   | 'assets_24x7'
   | 'udhari_market'
   | 'loans_dena'
+  | 'monthly_emis'
   | 'vyapar_comm'
   | 'vyapar_aeps_dmt'
   | 'vyapar_photocopy'
@@ -619,6 +620,17 @@ export interface BucketUndoRedoAction {
   accountChanges: BucketUndoRedoAccountSnapshot[];
   txIds: number[];
   txSnapshots: BucketUndoRedoTxSnapshot[];
+  emiPaymentUndo?: {
+    scheduleId: string;
+    prevDueDate: string;
+    prevPaidInstallments: number;
+    prevLastPaidAt?: string;
+    prevLastPaidFromAccountId?: string;
+    nextDueDate: string;
+    nextPaidInstallments: number;
+    nextLastPaidAt?: string;
+    nextLastPaidFromAccountId?: string;
+  };
 }
 
 export type CloudSyncStateSource = 'cloud_synced' | 'local_cache' | 'syncing';
@@ -647,11 +659,46 @@ export interface BatchBucketPushPayload {
   sourceOrigin: 'khatabook' | 'scanner' | 'ledger';
 }
 
+export interface UdhariReminderMeta {
+  accountId: string;
+  dueDate: string; // YYYY-MM-DD
+  autoWhatsAppEnabled: boolean;
+  lastRemindedAt?: string;
+  note?: string;
+  updatedAt: string;
+}
+
+export interface MonthlyEmiSchedule {
+  id: string;
+  title: string;
+  partyName: string;
+  mobile?: string;
+  linkedLoanAccountId?: string;
+  monthlyAmount: number;
+  dueDate: string; // YYYY-MM-DD
+  dueDayOfMonth: number;
+  totalInstallments: number;
+  paidInstallments: number;
+  autoWhatsAppReminder: boolean;
+  reminderNote?: string;
+  lastPaidAt?: string;
+  lastPaidFromAccountId?: string;
+  lastRemindedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SidebarPreviewMetrics {
   b1Count: number;
   b2Count: number;
   b3Count: number;
   activeUdhariCount: number;
+  udhariDueCount: number;
+  udhariOverdueCount: number;
+  monthlyEmiCount: number;
+  monthlyEmiTotalOutgo: number;
+  monthlyEmiDueCount: number;
+  monthlyEmiNextDueDate: string;
   bucket1CrCount: number;
   bucket1CrTotal: number;
   netBucket1Assets: number;
@@ -681,4 +728,5 @@ export interface SidebarPreviewMetrics {
   todayTxCount: number;
   totalTxCount: number;
 }
+
 
