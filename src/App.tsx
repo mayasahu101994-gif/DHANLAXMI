@@ -299,6 +299,10 @@ import {
   type CreateOrUpdateEmiInput,
   type PayMonthlyEmiPayload,
 } from './components/MonthlyEmiSection';
+import type {
+  BatchEmiImportConfirmPayload,
+  BatchUdhariImportConfirmPayload,
+} from './components/BatchScanReminderModal';
 
 type WorkspaceTab =
   | 'overview'
@@ -1686,6 +1690,14 @@ export default function App() {
   const latestUndoAny = undoStack[0] || null;
   const latestBatchUndoAction = useMemo(
     () => undoStack.find((a) => a.isBatchImport) || null,
+    [undoStack]
+  );
+  const latestBatchEmiUndo = useMemo(
+    () => undoStack.find((a) => Boolean(a.emiBatchUndo)) || null,
+    [undoStack]
+  );
+  const latestBatchUdhariUndo = useMemo(
+    () => undoStack.find((a) => Boolean(a.udhariBatchUndo)) || null,
     [undoStack]
   );
   const latestRedoAny = redoStack[0] || null;
@@ -4536,6 +4548,448 @@ export default function App() {
     });
   };
 
+  const handleBatchImportEmis = async (payload: BatchEmiImportConfirmPayload) => {
+    if (!payload.items.length) return;
+    recordBalanceCheckpoint(
+      `Before Batch EMI Import (${payload.items.length} EMIs)`,
+      'scanner',
+      accountsRef.current,
+      { force: true }
+    );
+
+    const addedSchedules: MonthlyEmiSchedule[] = [];
+    const createdAccountSnapshots: BucketUndoRedoAccountSnapshot[] = [];
+    const prevMobiles: Record<string, string | undefined> = {};
+    const nextMobiles: Record<string, string> = {};
+    const nextMobMap = { ...accountMobiles };
+    const nowIso = new Date().toISOString();
+
+    const newLoanInserts: Array<{
+      id: string;
+      shop_id: string;
+      name: string;
+      category: string;
+      opening: number;
+      balance: number;
+    }> = [];
+    const pendingItemsWithLoan: Array<{
+      item: (typeof payload.items)[number];
+      loanAccountId: string;
+      isNewLoan: boolean;
+    }> = [];
+
+    for (let idx = 0; idx < payload.items.length; idx++) {
+      const item = payload.items[idx];
+      const cleanTitle = item.title.trim();
+      const cleanParty = (item.partyName || cleanTitle).trim();
+      if (!cleanTitle || item.monthlyAmount <= 0) continue;
+
+      const existingLoan = accountsRef.current.find(
+        (a) =>
+          getAccountBucket(a) === 'bucket3' &&
+          getSpecialKhataKind(a) === null &&
+          (a.name.trim().toLowerCase() === cleanTitle.toLowerCase() ||
+            a.name.trim().toLowerCase() === cleanParty.toLowerCase())
+      );
+
+      if (existingLoan) {
+        pendingItemsWithLoan.push({ item, loanAccountId: existingLoan.id, isNewLoan: false });
+      } else {
+        const newLoanId = `acc_emi_b_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`;
+        const openingAmt = Math.max(
+          item.monthlyAmount,
+          item.monthlyAmount * Math.max(1, item.remainingInstallments)
+        );
+        const categoryStr = withBucketSuffix('Loans & Finance', 'bucket3');
+        newLoanInserts.push({
+          id: newLoanId,
+          shop_id: SHOP_ID,
+          name: cleanTitle,
+          category: categoryStr,
+          opening: openingAmt,
+          balance: openingAmt,
+        });
+        pendingItemsWithLoan.push({ item, loanAccountId: newLoanId, isNewLoan: true });
+      }
+    }
+
+    if (newLoanInserts.length > 0) {
+      const { data: insertedLoans, error: insErr } = await supabase
+        .from('shop_accounts')
+        .insert(newLoanInserts)
+        .select();
+      if (insErr) throw new Error(insErr.message);
+
+      const createdNormalized: ShopAccount[] = (
+        (insertedLoans as ShopAccount[] | null) || newLoanInserts
+      ).map((acc) => ({
+        ...acc,
+        opening: Number(acc.opening || 0),
+        balance: Number(acc.balance || 0),
+      }));
+
+      for (const acc of createdNormalized) {
+        pendingLocalAccountIdsRef.current.add(acc.id);
+        createdAccountSnapshots.push({
+          accountId: acc.id,
+          accountName: acc.name,
+          category: acc.category,
+          opening: acc.opening,
+          existedBefore: false,
+          existedAfter: true,
+          beforeRaw: 0,
+          afterRaw: acc.balance,
+        });
+      }
+
+      accountsRef.current = [...accountsRef.current, ...createdNormalized];
+      setAccounts((prev) => {
+        const next = [...prev, ...createdNormalized];
+        overwriteLocalAccountsCache(next, 'cloud');
+        return next;
+      });
+    }
+
+    for (let idx = 0; idx < pendingItemsWithLoan.length; idx++) {
+      const { item, loanAccountId } = pendingItemsWithLoan[idx];
+      const dueDateStr = item.dueDate || getLocalDateKey();
+      const dueDay = Number(dueDateStr.split('-')[2] || 1) || 1;
+      const totInst = Math.max(1, Number(item.totalInstallments || 12));
+      const remInst = Math.max(1, Math.min(totInst, Number(item.remainingInstallments || totInst)));
+      const paidInst = Math.max(0, totInst - remInst);
+      const cleanedMob = item.mobile.trim() ? normalizeMobileNumber(item.mobile) : '';
+
+      const schedule: MonthlyEmiSchedule = {
+        id: `emi_b_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`,
+        title: item.title.trim(),
+        partyName: (item.partyName || item.title).trim(),
+        mobile: cleanedMob || undefined,
+        linkedLoanAccountId: loanAccountId,
+        monthlyAmount: Math.round(item.monthlyAmount),
+        dueDate: dueDateStr,
+        dueDayOfMonth: dueDay,
+        totalInstallments: totInst,
+        paidInstallments: paidInst,
+        autoWhatsAppReminder: item.autoWhatsAppReminder,
+        reminderNote: `Batch imported (${payload.sourceSummary})`,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      addedSchedules.push(schedule);
+
+      if (cleanedMob && loanAccountId) {
+        if (!(loanAccountId in prevMobiles)) {
+          prevMobiles[loanAccountId] = accountMobiles[loanAccountId];
+        }
+        nextMobiles[loanAccountId] = cleanedMob;
+        nextMobMap[loanAccountId] = cleanedMob;
+      }
+    }
+
+    const nextEmis = [...monthlyEmisRef.current, ...addedSchedules].sort((a, b) =>
+      a.dueDate.localeCompare(b.dueDate)
+    );
+    monthlyEmisRef.current = nextEmis;
+    setMonthlyEmis(nextEmis);
+    saveLocalMonthlyEmis(nextEmis);
+    await syncMonthlyEmisToSupabase(nextEmis).catch(() => {});
+
+    if (Object.keys(nextMobiles).length > 0) {
+      setAccountMobiles(nextMobMap);
+      saveLocalAccountMobiles(nextMobMap);
+      syncAccountMobilesToSupabase(nextMobMap).catch(() => {});
+    }
+
+    saveAccountsBackupSnapshot(accountsRef.current, 'batch-emi-import');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(nowIso);
+
+    if (createdAccountSnapshots.length > 0) {
+      publishBalanceUpdate(
+        `Batch EMI Import (${addedSchedules.length} EMIs)`,
+        createdAccountSnapshots.map((s) => ({
+          accountId: s.accountId,
+          accountName: s.accountName,
+          beforeRaw: 0,
+          afterRaw: s.afterRaw,
+          beforeLabel: 'New',
+          afterLabel: formatRawBalance(s.afterRaw),
+        }))
+      );
+    }
+
+    pushUndoRedoAction({
+      label: `Batch EMI Import (${addedSchedules.length} EMIs · ${payload.sourceSummary})`,
+      buckets: ['bucket3'],
+      isBatchImport: true,
+      sourceLabel: payload.sourceSummary,
+      accountChanges: createdAccountSnapshots,
+      txIds: [],
+      txSnapshots: [],
+      emiBatchUndo: {
+        addedSchedules,
+        prevMobiles,
+        nextMobiles,
+      },
+    });
+
+    showToast(
+      `✅ Batch Imported ${addedSchedules.length} Monthly EMIs & set Date Reminders!`
+    );
+  };
+
+  const handleBatchImportUdhari = async (payload: BatchUdhariImportConfirmPayload) => {
+    if (!payload.items.length) return;
+    recordBalanceCheckpoint(
+      `Before Batch Udhari Import (${payload.items.length} Customers)`,
+      'scanner',
+      accountsRef.current,
+      { force: true }
+    );
+
+    const sourceAcc =
+      payload.postingMode === 'from_source' && payload.sourceAccountId
+        ? accountsRef.current.find((a) => a.id === payload.sourceAccountId)
+        : undefined;
+    if (payload.postingMode === 'from_source' && !sourceAcc) {
+      throw new Error('Selected Source Account (Cash Galla / Bank / Portal) nahi mila.');
+    }
+
+    const accSnapMap = new Map<string, BucketUndoRedoAccountSnapshot>();
+    const prevReminders: Record<string, UdhariReminderMeta | undefined> = {};
+    const nextReminders: Record<string, UdhariReminderMeta> = {};
+    const prevMobiles: Record<string, string | undefined> = {};
+    const nextMobiles: Record<string, string> = {};
+    const nextMobMap = { ...accountMobiles };
+    const nextRemMap = { ...udhariRemindersRef.current };
+    const txPayloads: Array<{
+      shop_id: string;
+      from_account_id: string;
+      to_account_id: string;
+      amount: number;
+      fee: number;
+      note: string;
+      staff: string;
+      source: string;
+    }> = [];
+    const nowIso = new Date().toISOString();
+
+    for (let idx = 0; idx < payload.items.length; idx++) {
+      const item = payload.items[idx];
+      const cleanName = item.customerName.trim();
+      const amt = Math.round(Number(item.amount || 0));
+      if (!cleanName || amt <= 0) continue;
+
+      let udhariAcc = accountsRef.current.find(
+        (a) =>
+          getAccountBucket(a) === 'bucket2' &&
+          getSpecialKhataKind(a) === null &&
+          a.name.trim().toLowerCase() === cleanName.toLowerCase()
+      );
+      let isNewAcc = false;
+
+      if (!udhariAcc) {
+        const newId = `acc_udh_b_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`;
+        const categoryStr = withBucketSuffix('Udhari', 'bucket2');
+        const { data: createdData, error: createErr } = await supabase
+          .from('shop_accounts')
+          .insert({
+            id: newId,
+            shop_id: SHOP_ID,
+            name: cleanName,
+            category: categoryStr,
+            opening: 0,
+            balance: 0,
+          })
+          .select()
+          .single();
+        if (createErr || !createdData) {
+          throw new Error(createErr?.message || `Failed to create Udhari account for ${cleanName}`);
+        }
+        const normalizedCreated: ShopAccount = {
+          ...(createdData as ShopAccount),
+          opening: Number((createdData as ShopAccount).opening || 0),
+          balance: Number((createdData as ShopAccount).balance || 0),
+        };
+        pendingLocalAccountIdsRef.current.add(normalizedCreated.id);
+        accountsRef.current = [...accountsRef.current, normalizedCreated];
+        setAccounts((prev) => {
+          const next = [...prev, normalizedCreated];
+          overwriteLocalAccountsCache(next, 'cloud');
+          return next;
+        });
+        udhariAcc = normalizedCreated;
+        isNewAcc = true;
+      }
+
+      if (!accSnapMap.has(udhariAcc.id)) {
+        accSnapMap.set(udhariAcc.id, {
+          accountId: udhariAcc.id,
+          accountName: udhariAcc.name,
+          category: udhariAcc.category,
+          opening: udhariAcc.opening,
+          existedBefore: !isNewAcc,
+          existedAfter: true,
+          beforeRaw: isNewAcc ? 0 : Number(udhariAcc.balance || 0),
+          afterRaw: isNewAcc ? 0 : Number(udhariAcc.balance || 0),
+        });
+      }
+
+      const cUdhari = await applyAccountDelta(udhariAcc.id, -amt);
+      const uSnap = accSnapMap.get(udhariAcc.id)!;
+      uSnap.afterRaw = cUdhari.afterRaw;
+
+      if (sourceAcc) {
+        if (!accSnapMap.has(sourceAcc.id)) {
+          accSnapMap.set(sourceAcc.id, {
+            accountId: sourceAcc.id,
+            accountName: sourceAcc.name,
+            category: sourceAcc.category,
+            opening: sourceAcc.opening,
+            existedBefore: true,
+            existedAfter: true,
+            beforeRaw: Number(sourceAcc.balance || 0),
+            afterRaw: Number(sourceAcc.balance || 0),
+          });
+        }
+        const cSource = await applyAccountDelta(sourceAcc.id, amt);
+        accSnapMap.get(sourceAcc.id)!.afterRaw = cSource.afterRaw;
+
+        txPayloads.push({
+          shop_id: SHOP_ID,
+          from_account_id: sourceAcc.id,
+          to_account_id: udhariAcc.id,
+          amount: amt,
+          fee: 0,
+          note:
+            item.note.trim() ||
+            `[Udhari Batch Import] ${udhariAcc.name} ← ${sourceAcc.name}${
+              item.dueDate ? ` · Due ${item.dueDate}` : ''
+            }`,
+          staff,
+          source: 'Udhari Batch Import',
+        });
+      } else {
+        txPayloads.push({
+          shop_id: SHOP_ID,
+          from_account_id: udhariAcc.id,
+          to_account_id: udhariAcc.id,
+          amount: amt,
+          fee: 0,
+          note:
+            item.note.trim() ||
+            `[Udhari List Import] ${udhariAcc.name} +₹${amt} Dr.${
+              item.dueDate ? ` · Due ${item.dueDate}` : ''
+            }`,
+          staff,
+          source: 'Udhari List Import',
+        });
+      }
+
+      const cleanedMob = item.mobile.trim() ? normalizeMobileNumber(item.mobile) : '';
+      if (cleanedMob) {
+        if (!(udhariAcc.id in prevMobiles)) {
+          prevMobiles[udhariAcc.id] = accountMobiles[udhariAcc.id];
+        }
+        nextMobiles[udhariAcc.id] = cleanedMob;
+        nextMobMap[udhariAcc.id] = cleanedMob;
+      }
+
+      if (!(udhariAcc.id in prevReminders)) {
+        prevReminders[udhariAcc.id] = udhariRemindersRef.current[udhariAcc.id];
+      }
+      const nextRem: UdhariReminderMeta = {
+        accountId: udhariAcc.id,
+        dueDate: item.dueDate || udhariRemindersRef.current[udhariAcc.id]?.dueDate || '',
+        autoWhatsAppEnabled: item.autoWhatsAppReminder,
+        note: item.note.trim() || udhariRemindersRef.current[udhariAcc.id]?.note,
+        updatedAt: nowIso,
+      };
+      nextReminders[udhariAcc.id] = nextRem;
+      nextRemMap[udhariAcc.id] = nextRem;
+    }
+
+    const insertedTxs: ShopTransaction[] = [];
+    if (txPayloads.length > 0) {
+      for (let i = 0; i < txPayloads.length; i += 100) {
+        const chunk = txPayloads.slice(i, i + 100);
+        const { data: insChunk, error: txErr } = await supabase
+          .from('shop_transactions')
+          .insert(chunk)
+          .select();
+        if (txErr) throw new Error(txErr.message);
+        if (insChunk) insertedTxs.push(...(insChunk as ShopTransaction[]));
+      }
+      if (insertedTxs.length > 0) {
+        setTransactions((prev) => {
+          const nextTxs = [...insertedTxs.slice().reverse(), ...prev];
+          overwriteLocalTransactionsCache(nextTxs);
+          return nextTxs;
+        });
+      }
+    }
+
+    udhariRemindersRef.current = nextRemMap;
+    setUdhariReminders(nextRemMap);
+    saveLocalUdhariReminders(nextRemMap);
+    await syncUdhariRemindersToSupabase(nextRemMap).catch(() => {});
+
+    if (Object.keys(nextMobiles).length > 0) {
+      setAccountMobiles(nextMobMap);
+      saveLocalAccountMobiles(nextMobMap);
+      syncAccountMobilesToSupabase(nextMobMap).catch(() => {});
+    }
+
+    const finalSnapshots = Array.from(accSnapMap.values());
+    const liveBalanceChanges: BalanceChangeRecord[] = finalSnapshots.map((s) => ({
+      accountId: s.accountId,
+      accountName: s.accountName,
+      beforeRaw: s.beforeRaw,
+      afterRaw: s.afterRaw,
+      beforeLabel: s.existedBefore ? formatRawBalance(s.beforeRaw) : 'New',
+      afterLabel: formatRawBalance(s.afterRaw),
+    }));
+
+    saveAccountsBackupSnapshot(accountsRef.current, 'batch-udhari-import');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(nowIso);
+
+    publishBalanceUpdate(
+      `Batch Udhari Import (${payload.items.length} Customers)`,
+      liveBalanceChanges,
+      insertedTxs.map((t) => t.id)
+    );
+
+    pushUndoRedoAction({
+      label: `Batch Udhari Import (${payload.items.length} Customers · ${payload.sourceSummary})`,
+      buckets: deriveBucketsFromChanges(liveBalanceChanges),
+      isBatchImport: true,
+      sourceLabel: payload.sourceSummary,
+      accountChanges: finalSnapshots,
+      txIds: insertedTxs.map((t) => t.id),
+      txSnapshots: insertedTxs.map((t) => ({
+        from_account_id: t.from_account_id,
+        to_account_id: t.to_account_id,
+        amount: t.amount,
+        fee: t.fee,
+        note: t.note,
+        staff: t.staff,
+        source: t.source,
+        created_at: t.created_at,
+      })),
+      udhariBatchUndo: {
+        prevReminders,
+        nextReminders,
+        prevMobiles,
+        nextMobiles,
+      },
+    });
+
+    showToast(
+      `✅ Imported ${payload.items.length} Customer Udhari account(s) & set Date Reminders!`
+    );
+  };
+
   const handleImportOption1 = async (
     account: ShopAccount,
     targetClosingBalanceRaw: number,
@@ -5681,6 +6135,7 @@ export default function App() {
             if (error) throw new Error(error.message);
             deletedAccountIdsRef.current.add(ch.accountId);
             pendingLocalAccountIdsRef.current.delete(ch.accountId);
+            accountsRef.current = accountsRef.current.filter((a) => a.id !== ch.accountId);
             setAccounts((prev) => {
               const next = prev.filter((a) => a.id !== ch.accountId);
               overwriteLocalAccountsCache(next);
@@ -5902,6 +6357,46 @@ export default function App() {
           saveLocalMonthlyEmis(rolledBackEmis);
           syncMonthlyEmisToSupabase(rolledBackEmis).catch(() => {});
         }
+        if (action.emiBatchUndo) {
+          const addedIdSet = new Set(action.emiBatchUndo.addedSchedules.map((s) => s.id));
+          for (const sid of addedIdSet) deletedEmiIdsRef.current.add(sid);
+          const rolledBackEmis = monthlyEmisRef.current.filter((e) => !addedIdSet.has(e.id));
+          monthlyEmisRef.current = rolledBackEmis;
+          setMonthlyEmis(rolledBackEmis);
+          saveLocalMonthlyEmis(rolledBackEmis);
+          syncMonthlyEmisToSupabase(rolledBackEmis).catch(() => {});
+
+          if (action.emiBatchUndo.prevMobiles) {
+            const nextMob = { ...accountMobiles };
+            for (const [k, prevVal] of Object.entries(action.emiBatchUndo.prevMobiles)) {
+              if (prevVal === undefined) delete nextMob[k];
+              else nextMob[k] = prevVal;
+            }
+            setAccountMobiles(nextMob);
+            saveLocalAccountMobiles(nextMob);
+            syncAccountMobilesToSupabase(nextMob).catch(() => {});
+          }
+        }
+        if (action.udhariBatchUndo) {
+          const nextRem = { ...udhariRemindersRef.current };
+          for (const [k, prevVal] of Object.entries(action.udhariBatchUndo.prevReminders)) {
+            if (prevVal === undefined) delete nextRem[k];
+            else nextRem[k] = prevVal;
+          }
+          udhariRemindersRef.current = nextRem;
+          setUdhariReminders(nextRem);
+          saveLocalUdhariReminders(nextRem);
+          syncUdhariRemindersToSupabase(nextRem).catch(() => {});
+
+          const nextMob = { ...accountMobiles };
+          for (const [k, prevVal] of Object.entries(action.udhariBatchUndo.prevMobiles)) {
+            if (prevVal === undefined) delete nextMob[k];
+            else nextMob[k] = prevVal;
+          }
+          setAccountMobiles(nextMob);
+          saveLocalAccountMobiles(nextMob);
+          syncAccountMobilesToSupabase(nextMob).catch(() => {});
+        }
         setUndoStack((prev) => prev.filter((a) => a.id !== action.id));
         setRedoStack((prev) => [action, ...prev].slice(0, 25));
       } else {
@@ -5957,6 +6452,46 @@ export default function App() {
           setMonthlyEmis(reappliedEmis);
           saveLocalMonthlyEmis(reappliedEmis);
           syncMonthlyEmisToSupabase(reappliedEmis).catch(() => {});
+        }
+        if (action.emiBatchUndo) {
+          const added = action.emiBatchUndo.addedSchedules;
+          const byId = new Map(monthlyEmisRef.current.map((e) => [e.id, e]));
+          for (const s of added) {
+            deletedEmiIdsRef.current.delete(s.id);
+            byId.set(s.id, s);
+          }
+          const reappliedEmis = Array.from(byId.values()).sort((a, b) =>
+            a.dueDate.localeCompare(b.dueDate)
+          );
+          monthlyEmisRef.current = reappliedEmis;
+          setMonthlyEmis(reappliedEmis);
+          saveLocalMonthlyEmis(reappliedEmis);
+          syncMonthlyEmisToSupabase(reappliedEmis).catch(() => {});
+
+          if (action.emiBatchUndo.nextMobiles) {
+            const nextMob = { ...accountMobiles, ...action.emiBatchUndo.nextMobiles };
+            setAccountMobiles(nextMob);
+            saveLocalAccountMobiles(nextMob);
+            syncAccountMobilesToSupabase(nextMob).catch(() => {});
+          }
+        }
+        if (action.udhariBatchUndo) {
+          const nextRem = {
+            ...udhariRemindersRef.current,
+            ...action.udhariBatchUndo.nextReminders,
+          };
+          udhariRemindersRef.current = nextRem;
+          setUdhariReminders(nextRem);
+          saveLocalUdhariReminders(nextRem);
+          syncUdhariRemindersToSupabase(nextRem).catch(() => {});
+
+          const nextMob = {
+            ...accountMobiles,
+            ...action.udhariBatchUndo.nextMobiles,
+          };
+          setAccountMobiles(nextMob);
+          saveLocalAccountMobiles(nextMob);
+          syncAccountMobilesToSupabase(nextMob).catch(() => {});
         }
         nextAction = { ...action, txIds: newTxIds };
         setRedoStack((prev) => prev.filter((a) => a.id !== action.id));
@@ -9044,6 +9579,15 @@ Period: ${dateRange.label} | Staff: ${staff}
                 onUpdateAccountMobile={handleUpdateAccountMobile}
                 onOpenPassbook={setPassbookAccount}
                 onExecuteSmartCommand={handleExecuteSmartCommand}
+                onBatchImportUdhari={handleBatchImportUdhari}
+                latestBatchUdhariUndo={latestBatchUdhariUndo}
+                onUndoBatchUdhariImport={(act) =>
+                  setPendingUndoRedo({
+                    direction: 'undo',
+                    action: act,
+                    scopeLabel: 'Batch Udhari List Import',
+                  })
+                }
               />
               <AccountsDirectory
                 accounts={hydratedAccounts}
@@ -9090,6 +9634,15 @@ Period: ${dateRange.label} | Staff: ${staff}
               onMarkEmiReminded={handleMarkEmiReminded}
               onOpenPassbook={setPassbookAccount}
               onExecuteSmartCommand={handleExecuteSmartCommand}
+              onBatchImportEmis={handleBatchImportEmis}
+              latestBatchEmiUndo={latestBatchEmiUndo}
+              onUndoBatchEmiImport={(act) =>
+                setPendingUndoRedo({
+                  direction: 'undo',
+                  action: act,
+                  scopeLabel: 'Batch EMI Schedule Import',
+                })
+              }
             />
           )}
 

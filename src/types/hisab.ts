@@ -631,6 +631,17 @@ export interface BucketUndoRedoAction {
     nextLastPaidAt?: string;
     nextLastPaidFromAccountId?: string;
   };
+  emiBatchUndo?: {
+    addedSchedules: MonthlyEmiSchedule[];
+    prevMobiles?: Record<string, string | undefined>;
+    nextMobiles?: Record<string, string>;
+  };
+  udhariBatchUndo?: {
+    prevReminders: Record<string, UdhariReminderMeta | undefined>;
+    nextReminders: Record<string, UdhariReminderMeta>;
+    prevMobiles: Record<string, string | undefined>;
+    nextMobiles: Record<string, string>;
+  };
 }
 
 export type CloudSyncStateSource = 'cloud_synced' | 'local_cache' | 'syncing';

@@ -11,12 +11,15 @@ import {
   Pencil,
   Phone,
   Plus,
+  ScanLine,
   Search,
   Sparkles,
+  Undo2,
   UserPlus,
   X,
 } from 'lucide-react';
 import type {
+  BucketUndoRedoAction,
   MonthlyEmiSchedule,
   ShopAccount,
   ShopTransaction,
@@ -46,6 +49,10 @@ import {
   DhanlaxmiSmartCommandBar,
   type SmartCommandConfirmExecution,
 } from './DhanlaxmiSmartCommandBar';
+import {
+  BatchScanReminderModal,
+  type BatchUdhariImportConfirmPayload,
+} from './BatchScanReminderModal';
 
 export interface SourceToUdhariPayload {
   direction: 'give' | 'receive';
@@ -72,6 +79,9 @@ interface DedicatedUdhariSectionProps {
   onUpdateAccountMobile: (account: ShopAccount, nextMobile: string) => Promise<void>;
   onOpenPassbook: (account: ShopAccount) => void;
   onExecuteSmartCommand: (payload: SmartCommandConfirmExecution) => Promise<void>;
+  onBatchImportUdhari?: (payload: BatchUdhariImportConfirmPayload) => Promise<void>;
+  latestBatchUdhariUndo?: BucketUndoRedoAction | null;
+  onUndoBatchUdhariImport?: (action: BucketUndoRedoAction) => void;
 }
 
 type SourceFilterTab = 'all' | 'cash_galla' | 'portal' | 'bank_upi';
@@ -90,6 +100,9 @@ export const DedicatedUdhariSection: React.FC<DedicatedUdhariSectionProps> = ({
   onUpdateAccountMobile,
   onOpenPassbook,
   onExecuteSmartCommand,
+  onBatchImportUdhari,
+  latestBatchUdhariUndo,
+  onUndoBatchUdhariImport,
 }) => {
   const todayKey = getLocalDateKey();
 
@@ -144,6 +157,7 @@ export const DedicatedUdhariSection: React.FC<DedicatedUdhariSectionProps> = ({
     waUrl: string | null;
   } | null>(null);
   const [copiedWa, setCopiedWa] = useState(false);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
 
   const filteredSources = useMemo(() => {
     if (sourceGroup === 'all') return assetAccounts;
@@ -400,8 +414,34 @@ export const DedicatedUdhariSection: React.FC<DedicatedUdhariSectionProps> = ({
                 {dueSummary.dueToday} Due Today
               </span>
             )}
+            {onBatchImportUdhari && (
+              <button
+                type="button"
+                onClick={() => setScanModalOpen(true)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-600 via-orange-600 to-rose-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm hover:opacity-95"
+              >
+                <ScanLine className="h-4 w-4" />
+                <span>Scan / Upload Udhari List (PDF / Photo)</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {latestBatchUdhariUndo && onUndoBatchUdhariImport && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs">
+            <div className="font-bold text-rose-900">
+              Last Batch Udhari Import: {latestBatchUdhariUndo.label}
+            </div>
+            <button
+              type="button"
+              onClick={() => onUndoBatchUdhariImport(latestBatchUdhariUndo)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1 text-[11px] font-extrabold text-white hover:bg-rose-700"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+              Undo Entire Import
+            </button>
+          </div>
+        )}
 
         {/* Auto WhatsApp Due-Date Alert Queue */}
         {dueSummary.autoDueList.length > 0 && (
@@ -1104,6 +1144,21 @@ export const DedicatedUdhariSection: React.FC<DedicatedUdhariSectionProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {scanModalOpen && onBatchImportUdhari && (
+        <BatchScanReminderModal
+          mode="udhari"
+          accounts={accounts}
+          onClose={() => setScanModalOpen(false)}
+          onConfirmUdhariImport={async (payload) => {
+            await onBatchImportUdhari(payload);
+            setFeedback({
+              ok: true,
+              msg: `Imported ${payload.items.length} Customer Udhari account(s) & set Due Date WhatsApp Reminders!`,
+            });
+          }}
+        />
       )}
     </div>
   );

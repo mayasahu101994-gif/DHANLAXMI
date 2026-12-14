@@ -12,10 +12,13 @@ import {
   MessageCircle,
   Pencil,
   Plus,
+  ScanLine,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import type {
+  BucketUndoRedoAction,
   MonthlyEmiSchedule,
   ShopAccount,
   StaffMember,
@@ -41,6 +44,10 @@ import {
   DhanlaxmiSmartCommandBar,
   type SmartCommandConfirmExecution,
 } from './DhanlaxmiSmartCommandBar';
+import {
+  BatchScanReminderModal,
+  type BatchEmiImportConfirmPayload,
+} from './BatchScanReminderModal';
 
 export interface CreateOrUpdateEmiInput {
   id?: string;
@@ -76,6 +83,9 @@ interface MonthlyEmiSectionProps {
   onMarkEmiReminded: (scheduleId: string) => Promise<void>;
   onOpenPassbook: (account: ShopAccount) => void;
   onExecuteSmartCommand: (payload: SmartCommandConfirmExecution) => Promise<void>;
+  onBatchImportEmis?: (payload: BatchEmiImportConfirmPayload) => Promise<void>;
+  latestBatchEmiUndo?: BucketUndoRedoAction | null;
+  onUndoBatchEmiImport?: (action: BucketUndoRedoAction) => void;
 }
 
 type SourceFilterTab = 'all' | 'cash_galla' | 'bank_upi' | 'portal';
@@ -91,6 +101,9 @@ export const MonthlyEmiSection: React.FC<MonthlyEmiSectionProps> = ({
   onMarkEmiReminded,
   onOpenPassbook,
   onExecuteSmartCommand,
+  onBatchImportEmis,
+  latestBatchEmiUndo,
+  onUndoBatchEmiImport,
 }) => {
   const todayKey = getLocalDateKey();
 
@@ -150,6 +163,7 @@ export const MonthlyEmiSection: React.FC<MonthlyEmiSectionProps> = ({
   } | null>(null);
   const [copiedMsg, setCopiedMsg] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
 
   const summary = useMemo(() => {
     let totalMonthlyOutgo = 0;
@@ -375,16 +389,42 @@ export const MonthlyEmiSection: React.FC<MonthlyEmiSectionProps> = ({
             <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-mono text-xs font-extrabold text-indigo-900 tabular-nums">
               Monthly Outgo: {formatINR(summary.totalMonthlyOutgo)}
             </div>
+            {onBatchImportEmis && (
+              <button
+                type="button"
+                onClick={() => setScanModalOpen(true)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-sm hover:opacity-95"
+              >
+                <ScanLine className="h-4 w-4" />
+                <span>Scan / Upload EMI PDF or Photo</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => (formOpen ? setFormOpen(false) : openNewForm())}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-2xs hover:opacity-95"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-2xs hover:opacity-95"
             >
               <Plus className="h-4 w-4" />
               <span>{formOpen ? 'Close Form' : 'Add Monthly EMI'}</span>
             </button>
           </div>
         </div>
+
+        {latestBatchEmiUndo && onUndoBatchEmiImport && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs">
+            <div className="font-bold text-rose-900">
+              Last Batch EMI Import: {latestBatchEmiUndo.label}
+            </div>
+            <button
+              type="button"
+              onClick={() => onUndoBatchEmiImport(latestBatchEmiUndo)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1 text-[11px] font-extrabold text-white hover:bg-rose-700"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+              Undo Entire Import
+            </button>
+          </div>
+        )}
 
         {/* Summary KPI Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
@@ -980,6 +1020,21 @@ export const MonthlyEmiSection: React.FC<MonthlyEmiSectionProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {scanModalOpen && onBatchImportEmis && (
+        <BatchScanReminderModal
+          mode="emi"
+          accounts={accounts}
+          onClose={() => setScanModalOpen(false)}
+          onConfirmEmiImport={async (payload) => {
+            await onBatchImportEmis(payload);
+            setFeedback({
+              ok: true,
+              msg: `Imported ${payload.items.length} Monthly EMI schedule(s) & set Monthly Date Reminders!`,
+            });
+          }}
+        />
       )}
     </div>
   );
