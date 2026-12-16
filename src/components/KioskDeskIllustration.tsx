@@ -136,20 +136,20 @@ export const KioskDeskIllustrations: React.FC<KioskDeskIllustrationsProps> = ({
             key={tile.id}
             type="button"
             onClick={() => onSelectService(tile.id)}
-            className={`flex items-center gap-2 rounded-2xl border p-2.5 text-left shadow-2xs transition-transform active:scale-[0.98] ${tile.cardClass}`}
+            className={`flex flex-col items-start justify-between gap-1.5 rounded-2xl border p-2.5 text-left shadow-2xs transition-transform active:scale-[0.98] ${tile.cardClass}`}
           >
-            <span
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tile.iconBgClass}`}
-            >
-              {tile.svg}
-            </span>
-            <span className="min-w-0">
-              <span className="block text-[11px] font-extrabold leading-tight truncate">
-                {tile.title}
+            <div className="flex w-full items-center gap-2">
+              <span
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${tile.iconBgClass}`}
+              >
+                {tile.svg}
               </span>
-              <span className="block text-[9px] font-semibold text-slate-600 truncate mt-0.5">
+              <span className="min-w-0 flex-1 text-[10px] font-semibold leading-tight text-slate-600 whitespace-normal break-words">
                 {tile.hindi}
               </span>
+            </div>
+            <span className="w-full text-[11.5px] font-extrabold leading-snug text-slate-900 whitespace-normal break-words">
+              {tile.title}
             </span>
           </button>
         ))}
