@@ -37,6 +37,8 @@ import {
   UserCheck,
   CalendarClock,
   BellRing,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { KioskDeskIllustrations } from './components/KioskDeskIllustration';
 import { DashboardEveningTallyCard } from './components/DashboardEveningTallyCard';
@@ -318,6 +320,24 @@ type WorkspaceTab =
 export default function App() {
   const [activeOption, setActiveOption] = useState<LeftMenuOptionId>('dashboard_overview');
   const [leftMenuMobileOpen, setLeftMenuMobileOpen] = useState(false);
+  const [desktopSidebarHidden, setDesktopSidebarHidden] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dhanlaxmi_desktop_sidebar_hidden') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleDesktopSidebarHidden = () => {
+    setDesktopSidebarHidden((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('dhanlaxmi_desktop_sidebar_hidden', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [accountsSubTab, setAccountsSubTab] = useState<'buckets' | 'kyc'>('buckets');
   const [closingSubTab, setClosingSubTab] = useState<'daily' | 'monthly' | 'ca_itr'>('daily');
@@ -7933,15 +7953,15 @@ Period: ${dateRange.label} | Staff: ${staff}
     <div className="pastel-hisab-canvas min-h-screen overflow-x-hidden pb-6 md:pb-8">
       {/* 1. Exact Visual Header (Mobile Blue Banner + Desktop Crisp Toolbar) */}
       <header className="sticky top-0 z-30 no-print">
-        {/* Mobile Header matching Mobile Blueprint */}
+        {/* Mobile Header matching Mobile Blueprint + Guaranteed Visible Hide/Show Sidebar Bar */}
         <div className="md:hidden bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-600 text-white px-2.5 py-2 shadow-sm">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
-                onClick={() => setLeftMenuMobileOpen(true)}
+                onClick={() => setLeftMenuMobileOpen((prev) => !prev)}
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25"
-                aria-label="Open Left Navigation Menu"
+                aria-label={leftMenuMobileOpen ? 'Hide Sidebar Menu' : 'Show Sidebar Menu'}
               >
                 <Menu className="h-4 w-4" />
               </button>
@@ -7950,12 +7970,11 @@ Period: ${dateRange.label} | Staff: ${staff}
                 onClick={() => selectLeftOption('dashboard_overview')}
                 className="min-w-0 text-left"
               >
-                <div className="font-display text-xs font-extrabold tracking-tight truncate">
+                <div className="font-display text-xs font-extrabold tracking-tight leading-tight">
                   Dhanlaxmi Smart Hisab AI 🇮🇳
                 </div>
-                <div className="text-[9px] text-blue-100 truncate">
-                  CSC &amp; Sewa Kendra Ledger | Operator:{' '}
-                  {staff === 'Suraj' ? 'Suraj Kumar' : staff}
+                <div className="text-[9.5px] text-blue-100 leading-tight">
+                  CSC &amp; Sewa Kendra | {staff === 'Suraj' ? 'Suraj Kumar' : staff}
                 </div>
               </button>
             </div>
@@ -8013,12 +8032,75 @@ Period: ${dateRange.label} | Staff: ${staff}
               </button>
             </div>
           </div>
+
+          {/* Dedicated Mobile Top Bar Row with Guaranteed Visible "Show Sidebar" / "Hide Sidebar" Button */}
+          <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/20 pt-1.5">
+            <button
+              type="button"
+              onClick={() => setLeftMenuMobileOpen((prev) => !prev)}
+              aria-expanded={leftMenuMobileOpen}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-extrabold shadow-xs transition-colors whitespace-nowrap ${
+                leftMenuMobileOpen
+                  ? 'bg-amber-300 text-amber-950 hover:bg-amber-200'
+                  : 'bg-white text-blue-800 hover:bg-blue-50'
+              }`}
+            >
+              {leftMenuMobileOpen ? (
+                <>
+                  <PanelLeftClose className="h-3.5 w-3.5 shrink-0" />
+                  <span>Hide Sidebar</span>
+                </>
+              ) : (
+                <>
+                  <PanelLeftOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span>Show Sidebar</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectLeftOption('cash_galla')}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/25 border border-emerald-300/40 px-2 py-1 text-[10.5px] font-bold text-white tabular-nums whitespace-nowrap"
+            >
+              <Banknote className="h-3 w-3 text-emerald-200 shrink-0" />
+              <span>Cash Galla: {loading ? '...' : formatINR(cashGallaDisplay)}</span>
+            </button>
+          </div>
         </div>
 
         {/* Desktop Header matching PC Blueprint */}
         <div className="hidden md:block border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
-          <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-5 py-2.5">
+          <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-5 py-2.5">
             <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={toggleDesktopSidebarHidden}
+                aria-expanded={!desktopSidebarHidden}
+                aria-label={desktopSidebarHidden ? 'Show Sidebar' : 'Hide Sidebar'}
+                title={
+                  desktopSidebarHidden
+                    ? 'Show Left Navigation Sidebar'
+                    : 'Hide Left Sidebar & Expand Workspace'
+                }
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition-all whitespace-nowrap shadow-2xs ${
+                  desktopSidebarHidden
+                    ? 'border-blue-600 bg-gradient-to-r from-blue-600 to-indigo-600 text-white hover:from-blue-700 hover:to-indigo-700 shadow-sm'
+                    : 'border-indigo-200 bg-indigo-50/90 text-indigo-800 hover:bg-indigo-100'
+                }`}
+              >
+                {desktopSidebarHidden ? (
+                  <>
+                    <PanelLeftOpen className="h-4 w-4 shrink-0" />
+                    <span>Show Sidebar</span>
+                  </>
+                ) : (
+                  <>
+                    <PanelLeftClose className="h-4 w-4 shrink-0 text-indigo-600" />
+                    <span>Hide Sidebar</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => selectLeftOption('dashboard_overview')}
@@ -8148,8 +8230,8 @@ Period: ${dateRange.label} | Staff: ${staff}
         </div>
       </header>
 
-      {/* Workspace Shell: Granular Vertical Left Menu + Focused Main Viewport */}
-      <div className="mx-auto flex max-w-[1440px]">
+      {/* Workspace Shell: Left Menu + Full-Width Main Viewport when Sidebar Hidden */}
+      <div className={desktopSidebarHidden ? 'flex w-full' : 'mx-auto flex w-full max-w-[1440px]'}>
         <VerticalLeftMenu
           activeOption={activeOption}
           onSelectOption={(opt) => {
@@ -8161,6 +8243,8 @@ Period: ${dateRange.label} | Staff: ${staff}
           }}
           mobileOpen={leftMenuMobileOpen}
           onCloseMobile={() => setLeftMenuMobileOpen(false)}
+          desktopSidebarHidden={desktopSidebarHidden}
+          onToggleDesktopSidebarHidden={toggleDesktopSidebarHidden}
           staff={staff}
           onChangeStaff={setStaff}
           assetsTotal={totals.bucket1Assets}
@@ -8183,8 +8267,8 @@ Period: ${dateRange.label} | Staff: ${staff}
           previewMetrics={sidebarPreviewMetrics}
         />
 
-        {/* Main Content */}
-        <main className="flex-1 min-w-0 px-2.5 sm:px-6 py-3 sm:py-5 space-y-4 sm:space-y-5">
+        {/* Main Content (Strictly 100% width on Mobile & when Desktop Sidebar is hidden) */}
+        <main className="w-full flex-1 min-w-0 px-3 sm:px-6 py-3 sm:py-5 space-y-4 sm:space-y-5">
           {/* Active Tab Viewport Anchor (Smooth Auto-Scroll Target) */}
           <div ref={workspaceAnchorRef} className="scroll-mt-20" />
 
@@ -8324,43 +8408,45 @@ Period: ${dateRange.label} | Staff: ${staff}
                 </div>
               )}
 
-              {/* MOBILE DASHBOARD (SBI YONO & HDFC Colorful Banking Style) */}
+              {/* MOBILE DASHBOARD (SBI YONO & HDFC Colorful Banking Style — Full Width, Zero Clipping) */}
               <div className="md:hidden space-y-3">
-                {/* Top 3 Vibrant Gradient Balance Pills */}
-                <div className="grid grid-cols-3 gap-1.5">
+                {/* Top 3 Vibrant Gradient Balance Pills (2+1 layout so full rupee totals never truncate) */}
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => selectLeftOption('cash_galla')}
-                    className="rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 px-2 py-2 text-left text-white shadow-xs"
+                    className="rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 px-3 py-2.5 text-left text-white shadow-xs"
                   >
-                    <div className="text-[9px] font-semibold text-emerald-50 truncate">
-                      Cash Galla:
+                    <div className="text-[10px] font-semibold text-emerald-50 leading-tight">
+                      Cash Galla
                     </div>
-                    <div className="mt-0.5 font-mono text-[11px] font-extrabold tabular-nums truncate">
+                    <div className="mt-1 font-mono text-xs font-extrabold tabular-nums break-words leading-tight">
                       {loading ? '...' : `${formatINR(cashGallaDisplay)} Dr.`}
                     </div>
                   </button>
                   <button
                     type="button"
                     onClick={() => selectLeftOption('assets_24x7')}
-                    className="rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 px-2 py-2 text-left text-white shadow-xs"
+                    className="rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 px-3 py-2.5 text-left text-white shadow-xs"
                   >
-                    <div className="text-[9px] font-semibold text-blue-50 truncate">Assets:</div>
-                    <div className="mt-0.5 font-mono text-[11px] font-extrabold tabular-nums truncate">
+                    <div className="text-[10px] font-semibold text-blue-50 leading-tight">
+                      24x7 Assets
+                    </div>
+                    <div className="mt-1 font-mono text-xs font-extrabold tabular-nums break-words leading-tight">
                       {loading ? '...' : `${formatINR(totals.bucket1Assets)} Dr.`}
                     </div>
                   </button>
                   <button
                     type="button"
                     onClick={() => selectLeftOption('vyapar_comm')}
-                    className="rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 px-2 py-2 text-left text-white shadow-xs"
+                    className="col-span-2 flex items-center justify-between gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3 py-2 text-left text-white shadow-xs"
                   >
-                    <div className="text-[9px] font-semibold text-amber-50 truncate">
-                      Today&apos;s Comm:
-                    </div>
-                    <div className="mt-0.5 font-mono text-[11px] font-extrabold tabular-nums truncate">
+                    <span className="text-[11px] font-bold text-amber-50">
+                      Today&apos;s Vyapar Commission
+                    </span>
+                    <span className="font-mono text-sm font-extrabold tabular-nums">
                       {loading ? '...' : formatINR(todayItrSummary.totalCommissionEarned)}
-                    </div>
+                    </span>
                   </button>
                 </div>
 
@@ -8723,10 +8809,10 @@ Period: ${dateRange.label} | Staff: ${staff}
                         <div className="text-xs font-bold text-emerald-50">
                           24x7 Apne Assets (कुल संपत्ति)
                         </div>
-                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight break-words">
                           {loading ? '...' : `${formatINR(totals.bucket1Assets)} Dr.`}
                         </div>
-                        <div className="mt-1 text-[11px] font-medium text-emerald-50/95 truncate">
+                        <div className="mt-1 text-[11px] font-medium text-emerald-50/95 leading-snug">
                           {totals.b1Count} Accounts • Galla &amp; Banks • Verified Sync
                         </div>
                       </button>
@@ -8769,10 +8855,10 @@ Period: ${dateRange.label} | Staff: ${staff}
                         <div className="text-xs font-bold text-amber-50">
                           Udhari (Market) (मार्केट उधारी)
                         </div>
-                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight break-words">
                           {loading ? '...' : `${formatINR(totals.bucket2Udhari)} Dr.`}
                         </div>
-                        <div className="mt-1 text-[11px] font-medium text-amber-50/95 truncate">
+                        <div className="mt-1 text-[11px] font-medium text-amber-50/95 leading-snug">
                           {totals.b2Count} Customers •{' '}
                           {sidebarPreviewMetrics.activeUdhariCount} Active Receivable
                         </div>
@@ -8812,10 +8898,10 @@ Period: ${dateRange.label} | Staff: ${staff}
                         <div className="text-xs font-bold text-blue-50">
                           Loans / Dena (ऋण व देनदारी)
                         </div>
-                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight break-words">
                           {loading ? '...' : `${formatINR(totals.bucket3Liabilities)} Cr.`}
                         </div>
-                        <div className="mt-1 text-[11px] font-medium text-blue-100 truncate">
+                        <div className="mt-1 text-[11px] font-medium text-blue-100 leading-snug">
                           {totals.b3Count} Loan Accounts • {sidebarPreviewMetrics.monthlyEmiCount} Monthly EMIs
                         </div>
                       </button>
@@ -8854,10 +8940,10 @@ Period: ${dateRange.label} | Staff: ${staff}
                         <div className="text-xs font-bold text-orange-50">
                           Today&apos;s Vyapar Commission
                         </div>
-                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight truncate">
+                        <div className="mt-1.5 font-display text-2xl font-extrabold tabular-nums tracking-tight break-words">
                           {loading ? '...' : formatINR(todayItrSummary.totalCommissionEarned)}
                         </div>
-                        <div className="mt-1 text-[11px] font-medium text-orange-50/95 tabular-nums truncate">
+                        <div className="mt-1 text-[11px] font-medium text-orange-50/95 tabular-nums leading-snug">
                           AEPS &amp; DMT: {formatINR(Math.max(0, totals.vyaparAepsTotal))} | Photocopy:{' '}
                           {formatINR(Math.max(0, totals.vyaparPhotocopyTotal))} |{' '}
                           {todayKioskCounters.commTxnCount} Txn

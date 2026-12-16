@@ -62,8 +62,8 @@ export interface VerticalLeftMenuProps {
   onSelectOption: (option: LeftMenuOptionId) => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
-  mobileRailHidden?: boolean;
-  onToggleMobileRailHidden?: () => void;
+  desktopSidebarHidden?: boolean;
+  onToggleDesktopSidebarHidden?: () => void;
   staff: StaffMember;
   onChangeStaff: (staff: StaffMember) => void;
   assetsTotal: number;
@@ -138,17 +138,6 @@ const DESKTOP_ACTIVE_ITEM: Record<AccentTone, string> = {
   cyan: 'border-cyan-500 bg-cyan-50/90 text-cyan-950 ring-1 ring-cyan-500/40 shadow-xs',
 };
 
-const MOBILE_ACTIVE_ROW: Record<AccentTone, string> = {
-  teal: 'bg-gradient-to-r from-teal-600 to-cyan-600 text-white shadow-xs',
-  blue: 'bg-gradient-to-r from-blue-600 to-sky-500 text-white shadow-xs',
-  amber: 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-xs',
-  rose: 'bg-gradient-to-r from-rose-500 to-pink-500 text-white shadow-xs',
-  emerald: 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-xs',
-  indigo: 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-xs',
-  violet: 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-xs',
-  cyan: 'bg-gradient-to-r from-cyan-600 to-teal-600 text-white shadow-xs',
-};
-
 const PREVIEW_HEADER_GRADIENT: Record<AccentTone, string> = {
   teal: 'from-teal-600 via-teal-500 to-emerald-500',
   blue: 'from-blue-600 via-blue-500 to-sky-500',
@@ -187,8 +176,8 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
   onSelectOption,
   mobileOpen,
   onCloseMobile,
-  mobileRailHidden = false,
-  onToggleMobileRailHidden,
+  desktopSidebarHidden = false,
+  onToggleDesktopSidebarHidden,
   staff,
   onChangeStaff,
   assetsTotal,
@@ -1106,25 +1095,14 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            {onToggleMobileRailHidden && (
-              <button
-                type="button"
-                onClick={onToggleMobileRailHidden}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/25 bg-white/15 px-2 py-1 text-[10px] font-bold text-white hover:bg-white/25 whitespace-nowrap"
-              >
-                {mobileRailHidden ? (
-                  <>
-                    <PanelLeftOpen className="h-3.5 w-3.5" />
-                    <span>Show Sidebar</span>
-                  </>
-                ) : (
-                  <>
-                    <PanelLeftClose className="h-3.5 w-3.5" />
-                    <span>Hide Sidebar</span>
-                  </>
-                )}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/30 bg-white/15 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-white/25 whitespace-nowrap"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
+              <span>Hide Sidebar</span>
+            </button>
             <button
               type="button"
               onClick={onCloseMobile}
@@ -1159,23 +1137,57 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
         </div>
       )}
 
+      {!isDrawer && onToggleDesktopSidebarHidden && (
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-gradient-to-r from-sky-50/80 via-white to-indigo-50/70 px-3 py-2">
+          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+            Workspace Menu
+          </span>
+          <button
+            type="button"
+            onClick={onToggleDesktopSidebarHidden}
+            title="Hide left sidebar to expand workspace to full width"
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50 shadow-2xs transition-colors whitespace-nowrap"
+          >
+            <PanelLeftClose className="h-3.5 w-3.5 text-indigo-600" />
+            <span>Hide Sidebar</span>
+          </button>
+        </div>
+      )}
+
       <nav
         aria-label="Workspace Options"
         className="flex-1 overflow-y-auto px-3 py-3 space-y-3"
       >
         {isDrawer && (
-          <button
-            type="button"
-            onClick={() => handleOpenOption('dashboard_overview')}
-            className={`flex w-full min-h-[40px] items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
-              activeOption === 'dashboard_overview'
-                ? 'border-blue-600 bg-blue-600 text-white'
-                : 'border-blue-200 bg-blue-50/70 text-blue-950'
-            }`}
-          >
-            <LayoutDashboard className="h-4 w-4 shrink-0" />
-            <span>Dashboard Overview</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleOpenOption('dashboard_overview')}
+              className={`flex flex-1 min-h-[40px] items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
+                activeOption === 'dashboard_overview'
+                  ? 'border-blue-600 bg-blue-600 text-white'
+                  : 'border-blue-200 bg-blue-50/70 text-blue-950'
+              }`}
+            >
+              <LayoutDashboard className="h-4 w-4 shrink-0" />
+              <span>Dashboard Overview</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobilePeekMode((v) => !v);
+                setPreviewState(null);
+              }}
+              className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-extrabold transition-colors ${
+                mobilePeekMode
+                  ? 'border-blue-600 bg-blue-600 text-white shadow-2xs'
+                  : 'border-sky-200 bg-sky-50 text-blue-900'
+              }`}
+            >
+              <Eye className="h-3.5 w-3.5 shrink-0" />
+              <span>{mobilePeekMode ? 'Peek: ON' : 'Peek'}</span>
+            </button>
+          </div>
         )}
 
         {groups.map((group) => (
@@ -1221,11 +1233,7 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
                       {item.icon}
                     </span>
                     <span className="min-w-0 flex-1 flex items-center justify-between gap-1.5">
-                      <span
-                        className={`text-[11px] font-bold leading-snug text-slate-900 ${
-                          isDrawer ? 'whitespace-normal break-words' : 'truncate'
-                        }`}
-                      >
+                      <span className="text-[11px] font-bold leading-snug text-slate-900 whitespace-normal break-words">
                         {item.label}{' '}
                         <span className="font-medium text-slate-500">({item.hindiLabel})</span>
                       </span>
@@ -1276,7 +1284,7 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
                 <span className="h-2.5 w-2.5 rounded-[3px] bg-emerald-500" />
                 <span className="h-2.5 w-2.5 rounded-[3px] bg-rose-500" />
               </span>
-              <span className={isDrawer ? 'whitespace-normal break-words leading-snug' : 'truncate'}>
+              <span className="whitespace-normal break-words leading-snug">
                 Shop Modules &amp; Overview
               </span>
             </button>
@@ -1291,184 +1299,12 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
     </div>
   );
 
-  const isMobileDashboard = activeOption === 'dashboard_overview';
-
   return (
     <>
-      {/* Desktop Sticky Left Sidebar */}
-      <aside className="hidden md:flex w-[272px] shrink-0 flex-col border-r border-slate-200/90 bg-white sticky top-[61px] h-[calc(100vh-61px)] no-print">
-        {renderDesktopMenu(false)}
-      </aside>
-
-      {/* Mobile Divided Left Rail (Hidden on tap for wide mobile screen) */}
-      {!mobileRailHidden && (
-        <aside
-          aria-label="Mobile Left Rail"
-          className={`md:hidden flex shrink-0 flex-col border-r border-slate-200/80 bg-white/95 backdrop-blur-md sticky top-[76px] h-[calc(100vh-76px)] overflow-y-auto px-1.5 py-2 gap-2 no-print transition-all ${
-            isMobileDashboard ? 'w-[144px]' : 'w-[84px]'
-          }`}
-        >
-          {/* Dedicated Hide Sidebar Control on Rail */}
-          {onToggleMobileRailHidden && (
-            <button
-              type="button"
-              onClick={onToggleMobileRailHidden}
-              className="flex items-center justify-center gap-1 rounded-xl border border-slate-300 bg-slate-100 py-1.5 px-1.5 text-[10px] font-extrabold text-slate-800 hover:bg-slate-200 shrink-0 leading-tight text-center whitespace-normal"
-            >
-              <PanelLeftClose className="h-3.5 w-3.5 shrink-0 text-blue-700" />
-              <span>{isMobileDashboard ? 'Hide Sidebar' : 'Hide'}</span>
-            </button>
-          )}
-
-          {/* Compact Tap-to-Peek Toggle on Mobile Rail */}
-          <button
-            type="button"
-            onClick={() => {
-              setMobilePeekMode((v) => !v);
-              setPreviewState(null);
-            }}
-            title="When Peek is ON, tapping any option shows its live balance card first without leaving the screen"
-            className={`flex items-center justify-center gap-1 rounded-xl border py-1 px-1.5 text-[10px] font-extrabold transition-colors shrink-0 leading-tight text-center ${
-              mobilePeekMode
-                ? 'border-blue-600 bg-blue-600 text-white shadow-2xs'
-                : 'border-sky-200 bg-sky-50/80 text-blue-900'
-            }`}
-          >
-            <Eye className="h-3 w-3 shrink-0" />
-            <span className="whitespace-normal">
-              {isMobileDashboard
-                ? mobilePeekMode
-                  ? 'Peek: ON'
-                  : 'Tap Peek'
-                : 'Peek'}
-            </span>
-          </button>
-
-          {!isMobileDashboard && (
-            <button
-              type="button"
-              onClick={() => handleOpenOption('dashboard_overview')}
-              className="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-blue-200 bg-blue-50 py-1.5 px-1 text-[10px] font-extrabold text-blue-900 shrink-0"
-            >
-              <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />
-              <span className="w-full text-center leading-tight whitespace-normal">Home</span>
-            </button>
-          )}
-
-          {groups.map((group) => (
-            <div
-              key={`rail_${group.title}`}
-              className={`rounded-xl border p-1.5 space-y-1 shrink-0 shadow-2xs ${group.mobileGroupBorder}`}
-            >
-              <div className="px-0.5 text-[9.5px] font-extrabold tracking-tight text-slate-800 leading-tight whitespace-normal break-words">
-                {isMobileDashboard ? group.title : group.title.split(' ')[0]}
-              </div>
-              <div className="space-y-1">
-                {group.items.map((item) => {
-                  const isActive = activeOption === item.id;
-                  const isPreviewed = previewState?.id === item.id;
-                  return (
-                    <button
-                      key={`rail_item_${item.id}`}
-                      type="button"
-                      data-sidebar-option-btn="true"
-                      onMouseEnter={(e) => openPreviewForElement(item.id, e.currentTarget)}
-                      onMouseLeave={scheduleClosePreview}
-                      onFocus={(e) => openPreviewForElement(item.id, e.currentTarget)}
-                      onBlur={scheduleClosePreview}
-                      onTouchStart={(e) => handleItemTouchStart(item.id, e.currentTarget)}
-                      onTouchEnd={clearItemTouchTimer}
-                      onTouchCancel={clearItemTouchTimer}
-                      onClick={(e) => handleItemClick(item.id, e.currentTarget, true)}
-                      className={`flex w-full items-center rounded-lg px-1.5 py-1.5 text-left transition-colors ${
-                        isMobileDashboard ? 'gap-1.5' : 'flex-col justify-center gap-1 py-1.5 px-1'
-                      } ${
-                        isActive
-                          ? MOBILE_ACTIVE_ROW[item.accent]
-                          : isPreviewed
-                          ? 'bg-sky-100 text-blue-950 ring-1 ring-blue-400'
-                          : 'bg-transparent text-slate-800 hover:bg-slate-50'
-                      }`}
-                    >
-                      <span
-                        className={`flex shrink-0 items-center justify-center rounded-md ${
-                          isMobileDashboard ? 'h-5 w-5' : 'h-6 w-6'
-                        } ${isActive ? 'bg-white/20 text-white' : ICON_TILE_SOLID[item.accent]}`}
-                      >
-                        {item.icon}
-                      </span>
-                      {isMobileDashboard ? (
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-[10.5px] font-bold leading-tight whitespace-normal break-words">
-                            {item.shortLabel}
-                          </span>
-                          <span
-                            className={`block text-[8.5px] leading-tight whitespace-normal break-words mt-0.5 ${
-                              isActive ? 'text-white/90' : 'text-slate-500'
-                            }`}
-                          >
-                            {item.hindiLabel}
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="w-full text-center text-[9px] font-bold leading-tight whitespace-normal break-words">
-                          {item.shortLabel}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-
-          {/* Bottom Rainbow OVERVIEW Card on Mobile Rail */}
-          <div className="mt-auto pt-1 space-y-1 shrink-0">
-            <div className="h-[2px] w-full rounded-full bg-gradient-to-r from-blue-500 via-emerald-400 via-amber-400 to-rose-500" />
-            {isMobileDashboard && (
-              <div className="px-0.5 text-[9px] font-extrabold tracking-wide text-slate-700">
-                OVERVIEW
-              </div>
-            )}
-            <div className="rounded-xl p-[1.5px] bg-gradient-to-r from-blue-500 via-teal-400 via-amber-400 to-fuchsia-500">
-              <button
-                type="button"
-                data-sidebar-option-btn="true"
-                onMouseEnter={(e) => openPreviewForElement('shop_modules', e.currentTarget)}
-                onMouseLeave={scheduleClosePreview}
-                onFocus={(e) => openPreviewForElement('shop_modules', e.currentTarget)}
-                onBlur={scheduleClosePreview}
-                onTouchStart={(e) => handleItemTouchStart('shop_modules', e.currentTarget)}
-                onTouchEnd={clearItemTouchTimer}
-                onTouchCancel={clearItemTouchTimer}
-                onClick={(e) => handleItemClick('shop_modules', e.currentTarget, true)}
-                className={`flex w-full items-center rounded-[10px] bg-white px-1.5 py-1.5 text-left transition-colors ${
-                  isMobileDashboard ? 'gap-1.5' : 'flex-col justify-center gap-0.5'
-                } ${activeOption === 'shop_modules' ? 'bg-indigo-50' : ''}`}
-              >
-                <span className="grid grid-cols-2 gap-0.5 shrink-0">
-                  <span className="h-2 w-2 rounded-[2px] bg-blue-500" />
-                  <span className="h-2 w-2 rounded-[2px] bg-amber-400" />
-                  <span className="h-2 w-2 rounded-[2px] bg-emerald-500" />
-                  <span className="h-2 w-2 rounded-[2px] bg-rose-500" />
-                </span>
-                {isMobileDashboard ? (
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[9.5px] font-bold leading-tight text-slate-900 whitespace-normal break-words">
-                      Shop Modules
-                    </span>
-                    <span className="block text-[8.5px] leading-tight text-slate-500 whitespace-normal break-words">
-                      &amp; Overview
-                    </span>
-                  </span>
-                ) : (
-                  <span className="text-[9px] font-bold text-slate-800 leading-tight whitespace-normal w-full text-center">
-                    Overview
-                  </span>
-                )}
-              </button>
-            </div>
-          </div>
+      {/* Desktop Sticky Left Sidebar (Hides cleanly with 0px width for full-screen PC workspace) */}
+      {!desktopSidebarHidden && (
+        <aside className="hidden md:flex w-[288px] shrink-0 flex-col border-r border-slate-200/90 bg-white sticky top-[61px] h-[calc(100vh-61px)] no-print">
+          {renderDesktopMenu(false)}
         </aside>
       )}
 
