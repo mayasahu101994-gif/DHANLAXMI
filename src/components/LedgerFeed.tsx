@@ -11,6 +11,11 @@ import {
   isSingleAccountDebit,
   isZeroImpactVerification,
 } from '../lib/accounting';
+import {
+  extractBatchTxId,
+  extractCdmLegLabel,
+  parseExpenseMeta,
+} from '../lib/expenseAndCdm';
 
 interface LedgerFeedProps {
   transactions: ShopTransaction[];
@@ -45,6 +50,7 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [accountFilter, setAccountFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'ghar' | 'vyapar' | 'cdm'>('all');
   const [selectedIds, setSelectedIds] = useState<Record<number, boolean>>({});
 
   const accMap = useMemo(() => {
@@ -59,6 +65,13 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
       if (accountFilter !== 'all' && tx.from_account_id !== accountFilter && tx.to_account_id !== accountFilter) {
         return false;
       }
+      if (typeFilter === 'ghar' || typeFilter === 'vyapar') {
+        const em = parseExpenseMeta(tx);
+        if (em.category !== typeFilter) return false;
+      } else if (typeFilter === 'cdm') {
+        const bid = extractBatchTxId(tx);
+        if (!bid || !bid.toUpperCase().startsWith('CDM-')) return false;
+      }
       if (!q) return true;
       const fromName = accMap[tx.from_account_id]?.name || '';
       const toName = accMap[tx.to_account_id]?.name || '';
@@ -71,7 +84,7 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
         String(tx.amount).includes(q)
       );
     });
-  }, [transactions, search, accountFilter, accMap]);
+  }, [transactions, search, accountFilter, typeFilter, accMap]);
 
   const selectedTxs = useMemo(
     () => filtered.filter((tx) => selectedIds[tx.id]),
@@ -164,6 +177,30 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
                 1-Click Undo Last
               </button>
             )}
+
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'ghar', label: '🏠 Ghar' },
+                  { id: 'vyapar', label: '🏪 Vyapar' },
+                  { id: 'cdm', label: 'CDM 3-Leg' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setTypeFilter(f.id)}
+                  className={`rounded-lg px-2 py-1 whitespace-nowrap ${
+                    typeFilter === f.id
+                      ? 'bg-white text-blue-800 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
 
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -335,6 +372,8 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
                   const singleDebit = isSingleAccountDebit(tx);
                   const txVisual = getTransactionVisualMeta(tx, accMap);
                   const itrTag = getItrTagLabel(tx.note);
+                  const batchId = extractBatchTxId(tx);
+                  const legLabel = extractCdmLegLabel(tx.note);
 
                   return (
                     <tr
@@ -403,6 +442,11 @@ export const LedgerFeed: React.FC<LedgerFeedProps> = ({
                           </span>
                           {itrTag && (
                             <span className={`font-semibold ${itrTag.colorClass}`}>{itrTag.tag}</span>
+                          )}
+                          {batchId && (
+                            <span className="rounded border border-cyan-300 bg-cyan-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-900">
+                              {legLabel ? `CDM ${legLabel}` : 'Batch'} · {batchId}
+                            </span>
                           )}
                         </div>
                       </td>

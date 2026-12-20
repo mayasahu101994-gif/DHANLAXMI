@@ -12,6 +12,7 @@ import {
   Camera,
 } from 'lucide-react';
 import type {
+  ExpenseMember,
   GovDocType,
   ItrClass,
   PendingScannerConfirm,
@@ -29,6 +30,7 @@ import {
   getDisplayBalance,
   getSpecialKhataKind,
 } from '../lib/accounting';
+import { EXPENSE_MEMBERS } from '../lib/expenseAndCdm';
 import { matchesLearnedGreenDebitRule } from '../lib/greenDebitRules';
 import { sortAccountsForScannerReceive } from '../lib/scanners';
 import { compressImageTo150KB } from '../lib/exportUtils';
@@ -63,6 +65,9 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
   const [counterpartyAccountId, setCounterpartyAccountId] = useState('');
   const [deductGalla, setDeductGalla] = useState(false);
   const [itrClass, setItrClass] = useState<ItrClass>('party_other');
+  const [expenseMember, setExpenseMember] = useState<ExpenseMember>(
+    staff === 'Sanjay' ? 'Sanjay' : 'Suraj'
+  );
   const [amount, setAmount] = useState('');
   const [fee, setFee] = useState('0');
   const [includeCommInCashGalla, setIncludeCommInCashGalla] = useState(true);
@@ -117,6 +122,7 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
     setCounterpartyAccountId(pending.counterpartyAccountId || '');
     setDeductGalla(pending.purposeType === 'scanner_galla_deduct');
     setItrClass(pending.itrClass || 'party_other');
+    setExpenseMember(pending.expenseMember || (staff === 'Sanjay' ? 'Sanjay' : 'Suraj'));
     setAmount(String(pending.amount || ''));
     setFee(String(pending.fee ?? 0));
     setIncludeCommInCashGalla(pending.includeCommissionInCashGalla ?? true);
@@ -219,6 +225,10 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
         counterpartyAccountId: effectiveCounterparty,
         purposeType: effectivePurpose,
         itrClass: isIncoming ? undefined : itrClass,
+        expenseMember:
+          !isIncoming && (itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch')
+            ? expenseMember
+            : undefined,
         amount: parsedAmount,
         fee: parsedFee,
         includeCommissionInCashGalla: parsedFee > 0 ? includeCommInCashGalla : false,
@@ -822,6 +832,27 @@ export const EntryConfirmModal: React.FC<EntryConfirmModalProps> = ({
                       <option value="ghar_kharch">🏠 Ghar Kharch (Drawings)</option>
                       <option value="loan_emi">🏦 Loan / Card Payment</option>
                     </select>
+                    {(itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch') && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                          Member:
+                        </span>
+                        {EXPENSE_MEMBERS.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setExpenseMember(m)}
+                            className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold transition-colors ${
+                              expenseMember === m
+                                ? 'border-blue-600 bg-blue-600 text-white'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 

@@ -530,10 +530,21 @@ export function computeCaItrSummary(
     const src = (tx.source || '').toLowerCase();
     const amt = Number(tx.amount || 0);
 
-    if (note.includes('[itr: dukan kharch]') || note.includes('dukan kharch') || src.includes('dukan')) {
-      dukanKharchTotal += amt;
-    } else if (note.includes('[itr: ghar kharch]') || note.includes('ghar kharch') || note.includes('drawings')) {
+    if (
+      note.includes('[expcat:ghar]') ||
+      note.includes('[itr: ghar kharch]') ||
+      note.includes('ghar kharch') ||
+      note.includes('drawings')
+    ) {
       gharKharchDrawings += amt;
+    } else if (
+      note.includes('[expcat:vyapar]') ||
+      note.includes('[itr: dukan kharch]') ||
+      note.includes('dukan kharch') ||
+      note.includes('vyapar kharch') ||
+      src.includes('dukan')
+    ) {
+      dukanKharchTotal += amt;
     } else if (note.includes('[itr: loan emi') || note.includes('loan emi')) {
       const interestMatch = note.match(/interest[:\s₹]*([0-9,]+(?:\.[0-9]+)?)/i);
       const principalMatch = note.match(/principal[:\s₹]*([0-9,]+(?:\.[0-9]+)?)/i);

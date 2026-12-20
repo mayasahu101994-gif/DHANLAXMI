@@ -623,15 +623,34 @@ export function isDuplicateAlertOrTx(
 }
 
 export function getItrTagLabel(note: string): { tag: string; colorClass: string } | null {
-  const lower = (note || '').toLowerCase();
-  if (lower.includes('[itr: dukan kharch]') || lower.includes('dukan kharch')) {
-    return { tag: 'Dukan Kharch (ITR)', colorClass: 'text-amber-700' };
+  const raw = String(note || '');
+  const lower = raw.toLowerCase();
+  const memberMatch = raw.match(/\[ExpMember:(Suraj|Jagdish|Sanjay)\]/i);
+  const memberSuffix = memberMatch ? ` · ${memberMatch[1]}` : '';
+  if (
+    lower.includes('[expcat:ghar]') ||
+    lower.includes('[itr: ghar kharch]') ||
+    lower.includes('ghar kharch') ||
+    lower.includes('drawings')
+  ) {
+    return {
+      tag: `🏠 Ghar Kharch${memberSuffix}`,
+      colorClass: 'text-rose-700',
+    };
+  }
+  if (
+    lower.includes('[expcat:vyapar]') ||
+    lower.includes('[itr: dukan kharch]') ||
+    lower.includes('dukan kharch') ||
+    lower.includes('vyapar kharch')
+  ) {
+    return {
+      tag: `🏪 Vyapar Kharch${memberSuffix}`,
+      colorClass: 'text-amber-700',
+    };
   }
   if (lower.includes('[itr: loan emi') || lower.includes('loan emi')) {
     return { tag: 'Loan EMI & Byaj', colorClass: 'text-rose-700' };
-  }
-  if (lower.includes('[itr: ghar kharch]') || lower.includes('ghar kharch') || lower.includes('drawings')) {
-    return { tag: 'Ghar Kharch (Drawings)', colorClass: 'text-slate-600' };
   }
   return null;
 }

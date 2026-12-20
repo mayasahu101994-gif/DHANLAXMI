@@ -21,6 +21,7 @@ import type {
   CardPayoutType,
   CustomerRegisterDraftMeta,
   EntryMode,
+  ExpenseMember,
   GovDocType,
   ItrClass,
   KycPrefillEntryPayload,
@@ -49,6 +50,7 @@ import {
   getDisplayBalance,
   getSpecialKhataKind,
 } from '../lib/accounting';
+import { EXPENSE_MEMBERS } from '../lib/expenseAndCdm';
 import {
   learnGreenDebitAccounts,
   matchesLearnedGreenDebitRule,
@@ -111,6 +113,7 @@ interface QuickEntryPanelProps {
     toAccountId: string;
     cardPayoutType?: CardPayoutType;
     itrClass: ItrClass;
+    expenseMember?: ExpenseMember;
     loanPrincipal?: number;
     loanInterest?: number;
     loanLiabilityAccountId?: string;
@@ -187,6 +190,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const [toAcc, setToAcc] = useState(cachedDraft?.toAcc || '');
   const [paidFromAcc, setPaidFromAcc] = useState(cachedDraft?.paidFromAcc || '');
   const [itrClass, setItrClass] = useState<ItrClass>(cachedDraft?.itrClass || 'dukan_kharch');
+  const [expenseMember, setExpenseMember] = useState<ExpenseMember>(
+    cachedDraft?.expenseMember || (staff === 'Sanjay' ? 'Sanjay' : 'Suraj')
+  );
   const [loanPrincipal, setLoanPrincipal] = useState(cachedDraft?.loanPrincipal || '');
   const [loanInterest, setLoanInterest] = useState(cachedDraft?.loanInterest || '');
   const [loanLiabilityAcc, setLoanLiabilityAcc] = useState(cachedDraft?.loanLiabilityAcc || '');
@@ -307,6 +313,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       toAcc,
       paidFromAcc,
       itrClass,
+      expenseMember,
       loanPrincipal,
       loanInterest,
       loanLiabilityAcc,
@@ -920,6 +927,10 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             : effectiveTo,
         cardPayoutType: isCardEntry ? cardPayoutType : undefined,
         itrClass,
+        expenseMember:
+          resolvedMode === 'debit' && (itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch')
+            ? expenseMember
+            : undefined,
         loanPrincipal: pPrincipal,
         loanInterest: pInterest,
         loanLiabilityAccountId: effectiveLoanLiability,
@@ -3320,6 +3331,33 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
                 </button>
               ))}
             </div>
+
+            {(itrClass === 'dukan_kharch' || itrClass === 'ghar_kharch') && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2">
+                <span className="text-[11px] font-bold text-slate-700">
+                  Member Tag (सदस्य):
+                </span>
+                {EXPENSE_MEMBERS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setExpenseMember(m)}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${
+                      expenseMember === m
+                        ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+                <span className="ml-auto text-[10px] font-semibold text-emerald-800">
+                  {itrClass === 'ghar_kharch'
+                    ? 'Personal Drawings — never mixed into Vyapar Comm'
+                    : 'Shop Expense — tagged separately from commission'}
+                </span>
+              </div>
+            )}
 
             {itrClass === 'loan_emi' ? (
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-rose-200 bg-rose-50/40 p-3">

@@ -39,6 +39,7 @@ import {
   BellRing,
   PanelLeftClose,
   PanelLeftOpen,
+  Receipt,
 } from 'lucide-react';
 import { KioskDeskIllustrations } from './components/KioskDeskIllustration';
 import { DashboardEveningTallyCard } from './components/DashboardEveningTallyCard';
@@ -61,6 +62,7 @@ import type {
   DatePeriod,
   EditTransactionDraft,
   EntryMode,
+  ExpenseMember,
   ItrClass,
   KhatabookAccountMode,
   KhatabookAccountModeRecord,
@@ -215,6 +217,20 @@ import { UpiPaymentModal } from './components/UpiPaymentModal';
 import { EditTransactionModal } from './components/EditTransactionModal';
 import { MainHisabPushModal } from './components/MainHisabPushModal';
 import { StandaloneKhatabookSection } from './components/StandaloneKhatabookSection';
+import {
+  ExpensesSplitSection,
+  type PostExpensePayload,
+} from './components/ExpensesSplitSection';
+import {
+  CdmTripleEntrySection,
+  type CdmTripleEntryExecutionPayload,
+} from './components/CdmTripleEntrySection';
+import {
+  buildExpenseTags,
+  expandBatchTransactions,
+  extractBatchTxId,
+  parseExpenseMeta,
+} from './lib/expenseAndCdm';
 import { SwipeConvertModal } from './components/SwipeConvertModal';
 import {
   buildTargetCategoryString,
@@ -739,6 +755,8 @@ export default function App() {
       opt === 'dmt_transfer' ||
       opt === 'credit_debit_card' ||
       opt === 'monthly_emis' ||
+      opt === 'expenses_split' ||
+      opt === 'cdm_triple_entry' ||
       opt === 'cross_person' ||
       opt === 'photo_sign' ||
       opt === 'gov_docs'
@@ -1930,6 +1948,35 @@ export default function App() {
       }
     }
 
+    let gharKharchToday = 0;
+    let vyaparKharchToday = 0;
+    let gharKharchTotal = 0;
+    let vyaparKharchTotal = 0;
+    const cdmBatchTotals: Record<string, number> = {};
+    for (const tx of transactions) {
+      if (isZeroImpactVerification(tx)) continue;
+      const amt = Number(tx.amount || 0);
+      const ts = new Date(tx.created_at).getTime();
+      const inToday = ts >= startMs && ts <= endMs;
+      const expMeta = parseExpenseMeta(tx);
+      if (expMeta.category === 'ghar') {
+        gharKharchTotal += amt;
+        if (inToday) gharKharchToday += amt;
+      } else if (expMeta.category === 'vyapar') {
+        vyaparKharchTotal += amt;
+        if (inToday) vyaparKharchToday += amt;
+      }
+      const batchId = extractBatchTxId(tx);
+      if (batchId && batchId.startsWith('CDM-')) {
+        if (cdmBatchTotals[batchId] === undefined) {
+          cdmBatchTotals[batchId] = amt;
+        }
+      }
+    }
+    const cdmBatchValues = Object.values(cdmBatchTotals);
+    const cdmBatchCount = cdmBatchValues.length;
+    const cdmTotalVolume = cdmBatchValues.reduce((s, v) => s + v, 0);
+
     return {
       b1Count: totals.b1Count,
       b2Count: totals.b2Count,
@@ -1941,6 +1988,12 @@ export default function App() {
       monthlyEmiTotalOutgo,
       monthlyEmiDueCount,
       monthlyEmiNextDueDate,
+      gharKharchToday,
+      vyaparKharchToday,
+      gharKharchTotal,
+      vyaparKharchTotal,
+      cdmBatchCount,
+      cdmTotalVolume,
       bucket1CrCount: totals.bucket1CrCount,
       bucket1CrTotal: totals.bucket1CrTotal,
       netBucket1Assets: totals.netBucket1Assets,
@@ -1986,7 +2039,7 @@ export default function App() {
     dateRange.label,
     mainUpiBankAccount,
     todayTransactions.length,
-    transactions.length,
+    transactions,
   ]);
 
   const applyAccountDelta = async (
@@ -2103,6 +2156,7 @@ export default function App() {
     toAccountId: string;
     cardPayoutType?: 'cash_diya' | 'account_transfer';
     itrClass: ItrClass;
+    expenseMember?: ExpenseMember;
     loanPrincipal?: number;
     loanInterest?: number;
     loanLiabilityAccountId?: string;
@@ -2245,11 +2299,13 @@ export default function App() {
       } else {
         insertTo = insertFrom;
         changes.push(await applyAccountDelta(insertFrom, -amt));
+        const resolvedExpMember: ExpenseMember =
+          payload.expenseMember || (staff === 'Sanjay' ? 'Sanjay' : 'Suraj');
         const itrPrefix =
           payload.itrClass === 'dukan_kharch'
-            ? '[ITR: Dukan Kharch] '
+            ? `${buildExpenseTags('vyapar', resolvedExpMember)} `
             : payload.itrClass === 'ghar_kharch'
-            ? '[ITR: Ghar Kharch] '
+            ? `${buildExpenseTags('ghar', resolvedExpMember)} `
             : '[Direct Debit] ';
         finalNote = `${itrPrefix}${payload.note || 'Debit Entry'}`;
         if (addCommToCash && cashAcc) {
@@ -2260,11 +2316,13 @@ export default function App() {
     } else if (payload.mode === 'credit') {
       insertTo = insertFrom;
       changes.push(await applyAccountDelta(insertFrom, amt));
+      const resolvedCreditMember: ExpenseMember =
+        payload.expenseMember || (staff === 'Sanjay' ? 'Sanjay' : 'Suraj');
       const creditItrPrefix =
         payload.itrClass === 'dukan_kharch'
-          ? '[ITR: Dukan Kharch] '
+          ? `${buildExpenseTags('vyapar', resolvedCreditMember)} `
           : payload.itrClass === 'ghar_kharch'
-          ? '[ITR: Ghar Kharch] '
+          ? `${buildExpenseTags('ghar', resolvedCreditMember)} `
           : '[Direct Add] ';
       finalNote = `${creditItrPrefix}${payload.note || 'Credit Entry'}`;
       if (addCommToCash && cashAcc) {
@@ -2832,13 +2890,368 @@ export default function App() {
     setTransactions((prev) => prev.filter((t) => !idSet.has(t.id)));
   };
 
+  const handlePostExpenseEntry = async (payload: PostExpensePayload) => {
+    await handlePostEntry({
+      mode: 'debit',
+      amount: payload.amount,
+      fee: 0,
+      includeCommissionInCashGalla: false,
+      includeCommissionInVyapar: false,
+      fromAccountId: payload.paidFromAccountId,
+      toAccountId: payload.paidFromAccountId,
+      itrClass: payload.category === 'ghar' ? 'ghar_kharch' : 'dukan_kharch',
+      expenseMember: payload.member,
+      note: payload.note,
+      source:
+        payload.category === 'ghar' ? 'Ghar Kharch (Drawings)' : 'Vyapar Kharch (ITR)',
+    });
+    showToast(
+      `✅ Posted ${payload.category === 'ghar' ? '🏠 Ghar Kharch' : '🏪 Vyapar Kharch'} (${payload.member}): ${formatINR(payload.amount)}`
+    );
+  };
+
+  const handleExecuteCdmTripleEntry = async (payload: CdmTripleEntryExecutionPayload) => {
+    const amt = Number(payload.amount);
+    const fee = Math.max(0, Number(payload.fee || 0));
+    if (!amt || amt <= 0) throw new Error('Enter a valid positive amount for CDM 3-leg entry.');
+    if (!payload.cashGallaAccountId || !payload.cdmBankAccountId) {
+      throw new Error('Both Cash Galla and CDM/Bank account are required.');
+    }
+
+    const cashAcc = accountsRef.current.find((a) => a.id === payload.cashGallaAccountId);
+    const cdmAcc = accountsRef.current.find((a) => a.id === payload.cdmBankAccountId);
+    if (!cashAcc || !cdmAcc) {
+      throw new Error('Selected Cash Galla or CDM/Bank account not found.');
+    }
+
+    recordBalanceCheckpoint(`Before CDM 3-Leg ${payload.batchTxId}`, 'entry', accountsRef.current, {
+      force: true,
+    });
+
+    let beneficiaryTargetId: string | null = null;
+    let beneficiaryLabel = payload.beneficiaryName.trim() || payload.customerName.trim() || 'Beneficiary';
+    let createdBeneficiaryId: string | null = null;
+
+    if (payload.beneficiaryMode === 'existing_account') {
+      if (!payload.beneficiaryAccountId) {
+        throw new Error('Select an existing beneficiary / customer account.');
+      }
+      beneficiaryTargetId = payload.beneficiaryAccountId;
+      const foundBen = accountsRef.current.find((a) => a.id === beneficiaryTargetId);
+      if (foundBen) beneficiaryLabel = foundBen.name;
+    } else if (payload.beneficiaryMode === 'new_udhari_account') {
+      const newAccName = (payload.beneficiaryName || payload.customerName || 'CDM Party').trim();
+      const { data: createdAcc, error: createErr } = await supabase
+        .from('shop_accounts')
+        .insert({
+          shop_id: SHOP_ID,
+          name: newAccName,
+          category: withBucketSuffix('Udhari', 'bucket2'),
+          opening: 0,
+          balance: 0,
+        })
+        .select()
+        .single();
+      if (createErr || !createdAcc) {
+        throw new Error(createErr?.message || 'Could not create new Udhari beneficiary account.');
+      }
+      const typedAcc = createdAcc as ShopAccount;
+      createdBeneficiaryId = typedAcc.id;
+      beneficiaryTargetId = typedAcc.id;
+      beneficiaryLabel = typedAcc.name;
+      setAccounts((prev) => {
+        const next = [...prev, typedAcc];
+        accountsRef.current = next;
+        return next;
+      });
+    }
+
+    let commVyaparAccId: string | null = null;
+    let createdVyaparId: string | null = null;
+    const addCommToVyapar = fee > 0 && payload.includeFeeInVyapar;
+    const addCommToCash = fee > 0 && payload.includeFeeInCashGalla;
+    if (addCommToVyapar) {
+      const { account: vyaparAcc, createdNow } = await ensureOrFindVyaparAccount(
+        undefined,
+        'aeps_dmt'
+      );
+      if (createdNow) createdVyaparId = vyaparAcc.id;
+      commVyaparAccId = vyaparAcc.id;
+    }
+
+    // Net raw deltas across all 3 legs (Dr = negative raw, Cr = positive raw)
+    const deltaMap: Record<string, number> = {};
+    // Leg 1: Cash Galla Dr. (-amt)
+    deltaMap[payload.cashGallaAccountId] = (deltaMap[payload.cashGallaAccountId] || 0) - amt;
+    // Leg 2: CDM/Bank Dr. (-amt) & Cash Galla Cr. (+amt)
+    deltaMap[payload.cdmBankAccountId] = (deltaMap[payload.cdmBankAccountId] || 0) - amt;
+    deltaMap[payload.cashGallaAccountId] = (deltaMap[payload.cashGallaAccountId] || 0) + amt;
+    // Leg 3: CDM/Bank Cr. (+amt) & Beneficiary Dr. (-amt if internal/new account)
+    deltaMap[payload.cdmBankAccountId] = (deltaMap[payload.cdmBankAccountId] || 0) + amt;
+    if (beneficiaryTargetId) {
+      deltaMap[beneficiaryTargetId] = (deltaMap[beneficiaryTargetId] || 0) - amt;
+    }
+    // Optional fee strictly to Cash Galla and/or Vyapar: AEPS & DMT
+    if (addCommToCash) {
+      deltaMap[payload.cashGallaAccountId] = (deltaMap[payload.cashGallaAccountId] || 0) - fee;
+    }
+    if (addCommToVyapar && commVyaparAccId) {
+      deltaMap[commVyaparAccId] = (deltaMap[commVyaparAccId] || 0) - fee;
+    }
+
+    const changes: BalanceChangeRecord[] = [];
+    for (const [accId, rawDelta] of Object.entries(deltaMap)) {
+      if (Math.abs(rawDelta) >= 0.01) {
+        changes.push(await applyAccountDelta(accId, rawDelta));
+      }
+    }
+
+    const baseTags = `[Batch:${payload.batchTxId}] [CDM-Owner:${payload.cdmBankOwner}]`;
+    const cleanNote = (payload.note || '').trim();
+    const custName = payload.customerName.trim();
+    const custPhone = payload.customerPhone.trim();
+    const custRef = payload.idOrRef.trim();
+
+    let leg1Note = `[CDM-Leg:1/3] ${baseTags} [SingleDir:Dr] Customer Cash Received${
+      custName ? ` (${custName}${custPhone ? ` · ${custPhone}` : ''})` : ''
+    }${custRef ? ` [Ref:${custRef}]` : ''}${cleanNote ? ` — ${cleanNote}` : ''}`;
+
+    let kycRefId: string | undefined;
+    if (custName) {
+      const existingKyc = payload.kycCustomerId
+        ? walkInCustomers.find((c) => c.id === payload.kycCustomerId)
+        : undefined;
+      kycRefId = existingKyc?.id || `KYC-${Date.now().toString().slice(-6)}`;
+      leg1Note = appendKycTagToNote(
+        leg1Note,
+        buildKycRefTag(
+          {
+            name: custName,
+            phone: custPhone || existingKyc?.phone || '',
+            aadhaarLast4: existingKyc?.aadhaarLast4 || '',
+          },
+          kycRefId
+        )
+      );
+    }
+
+    const leg2Note = `[CDM-Leg:2/3] ${baseTags} Cash Deposited via CDM/Bank (${payload.cdmBankOwner}) → ${cdmAcc.name}${
+      cleanNote ? ` — ${cleanNote}` : ''
+    }`;
+
+    const commTagStr =
+      fee > 0
+        ? ` ${addCommToCash ? `[Comm→Cash:${payload.cashGallaAccountId}]` : '[Comm→Cash:NONE]'} ${
+            addCommToVyapar && commVyaparAccId
+              ? `[Comm→Vyapar:${commVyaparAccId}]`
+              : '[Comm→Vyapar:NONE]'
+          }`
+        : '';
+
+    const leg3Note = `[CDM-Leg:3/3] ${baseTags}${
+      beneficiaryTargetId ? '' : ' [SingleDir:Cr]'
+    } Transfer Executed → ${beneficiaryLabel}${
+      custRef ? ` [Ref:${custRef}]` : ''
+    }${cleanNote ? ` — ${cleanNote}` : ''}${commTagStr}`;
+
+    const baseCreatedMs = Date.now();
+    const rowsToInsert = [
+      {
+        shop_id: SHOP_ID,
+        from_account_id: payload.cashGallaAccountId,
+        to_account_id: payload.cashGallaAccountId,
+        amount: amt,
+        fee: 0,
+        note: leg1Note,
+        staff,
+        source: 'CDM Triple-Entry Leg 1/3 (Cash In)',
+        created_at: new Date(baseCreatedMs).toISOString(),
+      },
+      {
+        shop_id: SHOP_ID,
+        from_account_id: payload.cashGallaAccountId,
+        to_account_id: payload.cdmBankAccountId,
+        amount: amt,
+        fee: 0,
+        note: leg2Note,
+        staff,
+        source: 'CDM Triple-Entry Leg 2/3 (CDM Deposit)',
+        created_at: new Date(baseCreatedMs + 10).toISOString(),
+      },
+      {
+        shop_id: SHOP_ID,
+        from_account_id: payload.cdmBankAccountId,
+        to_account_id: beneficiaryTargetId || payload.cdmBankAccountId,
+        amount: amt,
+        fee,
+        note: leg3Note,
+        staff,
+        source: 'CDM Triple-Entry Leg 3/3 (Transfer Out)',
+        created_at: new Date(baseCreatedMs + 20).toISOString(),
+      },
+    ];
+
+    const { data: insertedRows, error: insertErr } = await supabase
+      .from('shop_transactions')
+      .insert(rowsToInsert)
+      .select();
+
+    if (insertErr) {
+      // Best-effort rollback of account balance deltas if transaction insert fails
+      for (const c of changes) {
+        const revertDelta = c.beforeRaw - c.afterRaw;
+        if (Math.abs(revertDelta) >= 0.01) {
+          await applyAccountDelta(c.accountId, revertDelta).catch(() => {});
+        }
+      }
+      throw new Error(insertErr.message);
+    }
+
+    const typedInserted = ((insertedRows || []) as ShopTransaction[]).sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
+    const leg1Tx = typedInserted[0];
+
+    setTransactions((prev) => {
+      const existingIds = new Set(prev.map((t) => t.id));
+      const newOnes = typedInserted.filter((t) => !existingIds.has(t.id));
+      const nextTxs = [...newOnes.reverse(), ...prev];
+      overwriteLocalTransactionsCache(nextTxs);
+      return nextTxs;
+    });
+
+    // Save Customer Register row linked to Leg 1 when customer name provided
+    if (custName && leg1Tx) {
+      const existingKyc = payload.kycCustomerId
+        ? walkInCustomers.find((c) => c.id === payload.kycCustomerId)
+        : undefined;
+      const nowIso = new Date().toISOString();
+      const kycRecord: WalkInCustomer = {
+        ...existingKyc,
+        id: kycRefId || `KYC-${Date.now().toString().slice(-6)}`,
+        name: custName,
+        phone: custPhone || existingKyc?.phone || '',
+        aadhaarLast4: existingKyc?.aadhaarLast4 || '',
+        pan: existingKyc?.pan || '',
+        photoDataUrl: existingKyc?.photoDataUrl || '',
+        note: leg1Note,
+        staff,
+        serviceType: 'DMT',
+        amount: amt,
+        txId: leg1Tx.id,
+        createdAt: existingKyc?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      const regEval = evaluateCustomerRegisterEligibility({
+        modeOrFlow: 'dmt',
+        itrClass: 'party_other',
+        source: 'CDM Triple-Entry Leg 1/3 (Cash In)',
+        note: leg1Note,
+        amount: amt,
+        commission: fee,
+        portalOrMode: `CDM 3-Leg (${payload.cdmBankOwner})`,
+        staff,
+        txId: leg1Tx.id,
+        accounts: accountsRef.current,
+        kycCustomer: kycRecord,
+        customerRegisterMeta: {
+          customerName: custName,
+          customerPhone: custPhone || undefined,
+          idOrRef: custRef || undefined,
+          serviceType: 'DMT',
+          kycCustomerId: kycRecord.id,
+        },
+      });
+      if (regEval.eligible && regEval.entry) {
+        const regEntry = regEval.entry;
+        setCustomerRegisterEntries((prev) => {
+          const next = mergeCustomerRegisterEntries(
+            [regEntry],
+            prev,
+            deletedCustomerRegisterIdsRef.current
+          );
+          saveLocalCustomerRegister(next);
+          return next;
+        });
+        upsertCustomerRegisterEntryToSupabase(regEntry)
+          .then((saved) => {
+            setCustomerRegisterEntries((prev) => {
+              const next = mergeCustomerRegisterEntries(
+                [saved],
+                prev,
+                deletedCustomerRegisterIdsRef.current
+              );
+              saveLocalCustomerRegister(next);
+              return next;
+            });
+          })
+          .catch(() => {});
+      }
+    }
+
+    // Track newly created zero-impact accounts too if they didn't appear in `changes`
+    const allAccountSnapshots: BucketUndoRedoAccountSnapshot[] = changes.map((c) => {
+      const acc = accountsRef.current.find((a) => a.id === c.accountId);
+      const isNew = c.accountId === createdVyaparId || c.accountId === createdBeneficiaryId;
+      return {
+        accountId: c.accountId,
+        accountName: c.accountName,
+        category: acc?.category || 'Cash',
+        opening: acc?.opening ?? 0,
+        existedBefore: !isNew,
+        existedAfter: true,
+        beforeRaw: c.beforeRaw,
+        afterRaw: c.afterRaw,
+      };
+    });
+
+    const insertedIds = typedInserted.map((t) => t.id);
+    pushUndoRedoAction({
+      label: `CDM 3-Leg ${payload.batchTxId} (${formatINR(amt)})`,
+      buckets:
+        allAccountSnapshots.length > 0
+          ? deriveBucketsFromChanges(changes)
+          : ['bucket1'],
+      accountChanges: allAccountSnapshots,
+      txIds: insertedIds,
+      txSnapshots: typedInserted.map((t) => ({
+        from_account_id: t.from_account_id,
+        to_account_id: t.to_account_id,
+        amount: t.amount,
+        fee: t.fee,
+        note: t.note,
+        staff: t.staff,
+        source: t.source,
+        created_at: t.created_at,
+      })),
+    });
+
+    overwriteLocalAccountsCache(accountsRef.current, 'cloud');
+    saveAccountsBackupSnapshot(accountsRef.current, 'cdm-triple-entry');
+    setSyncSource('cloud_synced');
+    setLastSyncedAt(new Date().toISOString());
+
+    publishBalanceUpdate(`CDM 3-Leg ${payload.batchTxId}`, changes, insertedIds);
+    showToast(
+      `✅ CDM 3-Leg batch ${payload.batchTxId} posted (${formatINR(amt)}${
+        fee > 0 && addCommToVyapar ? ` · Fee ${formatINR(fee)} → Vyapar` : ''
+      })`
+    );
+  };
+
   const requestTxAction = (
     mode: 'undo' | 'delete',
     txs: ShopTransaction[],
     onCompleted?: () => void
   ) => {
     if (txs.length === 0) return;
-    setPendingTxAction({ mode, transactions: txs, onCompleted });
+    const { expanded, expandedBatchIds } = expandBatchTransactions(txs, transactions);
+    if (expanded.length > txs.length && expandedBatchIds.length > 0) {
+      showToast(
+        `🔗 Linked CDM batch ${expandedBatchIds[0]} — all ${expanded.length} legs selected together.`
+      );
+    }
+    setPendingTxAction({ mode, transactions: expanded, onCompleted });
   };
 
   const executePendingTxAction = async (
@@ -3610,11 +4023,13 @@ export default function App() {
         commCashAccId = cashAcc.id;
       }
 
+      const resolvedScannerMember: ExpenseMember =
+        finalData.expenseMember || (staff === 'Sanjay' ? 'Sanjay' : 'Suraj');
       const itrPrefix =
         finalData.itrClass === 'dukan_kharch'
-          ? '[ITR: Dukan Kharch] '
+          ? `${buildExpenseTags('vyapar', resolvedScannerMember)} `
           : finalData.itrClass === 'ghar_kharch'
-          ? '[ITR: Ghar Kharch] '
+          ? `${buildExpenseTags('ghar', resolvedScannerMember)} `
           : finalData.itrClass === 'loan_emi'
           ? '[ITR: Loan EMI] '
           : '';
@@ -7844,6 +8259,26 @@ Period: ${dateRange.label} | Staff: ${staff}
       badgeTone: 'border-indigo-200 bg-indigo-50 text-indigo-800',
       onClick: () => selectLeftOption('monthly_emis'),
     },
+    {
+      title: 'Expenses (Ghar / Vyapar)',
+      badge: 'Member Split',
+      desc: 'Ghar Kharch & Vyapar Kharch tagged by Suraj / Jagdish / Sanjay — never mixed into Vyapar Commission',
+      icon: <Receipt className="h-5 w-5 text-emerald-700" />,
+      cardTone: 'border-emerald-200 hover:border-emerald-400 hover:bg-emerald-50/40',
+      iconTone: 'bg-emerald-100',
+      badgeTone: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+      onClick: () => selectLeftOption('expenses_split'),
+    },
+    {
+      title: 'CDM Cash→Transfer (3-Leg)',
+      badge: `${sidebarPreviewMetrics.cdmBatchCount} Batches`,
+      desc: 'High-value cash → CDM/Bank deposit → Transfer out under 1 batch ID with atomic Undo/Redo',
+      icon: <Layers className="h-5 w-5 text-cyan-700" />,
+      cardTone: 'border-cyan-200 hover:border-cyan-400 hover:bg-cyan-50/40',
+      iconTone: 'bg-cyan-100',
+      badgeTone: 'border-cyan-200 bg-cyan-50 text-cyan-800',
+      onClick: () => selectLeftOption('cdm_triple_entry'),
+    },
   ];
 
   const displayedTodayEntries = showAllToday ? todayTransactions : last5TodayEntries;
@@ -9787,6 +10222,29 @@ Period: ${dateRange.label} | Staff: ${staff}
                 selectLeftOption('assets_24x7', { accountsCategory: 'Vyapar Khata' })
               }
               onOpenEveningClosing={() => selectLeftOption('closing', { closingSub: 'daily' })}
+            />
+          )}
+
+          {activeOption === 'expenses_split' && (
+            <ExpensesSplitSection
+              accounts={hydratedAccounts}
+              transactions={transactions}
+              staff={staff}
+              onPostExpense={handlePostExpenseEntry}
+              onRequestTxAction={(mode, txs) => requestTxAction(mode, txs)}
+              onOpenPassbook={setPassbookAccount}
+            />
+          )}
+
+          {activeOption === 'cdm_triple_entry' && (
+            <CdmTripleEntrySection
+              accounts={hydratedAccounts}
+              transactions={transactions}
+              walkInCustomers={walkInCustomers}
+              staff={staff}
+              onExecuteCdmBatch={handleExecuteCdmTripleEntry}
+              onRequestBatchUndo={(batchTxs) => requestTxAction('undo', batchTxs)}
+              onOpenPassbook={setPassbookAccount}
             />
           )}
 

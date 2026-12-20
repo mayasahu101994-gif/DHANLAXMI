@@ -13,6 +13,8 @@ export type LeftMenuOptionId =
   | 'vyapar_comm'
   | 'vyapar_aeps_dmt'
   | 'vyapar_photocopy'
+  | 'expenses_split'
+  | 'cdm_triple_entry'
   | 'cash_galla'
   | 'customer_kyc'
   | 'cross_person'
@@ -27,6 +29,10 @@ export type LeftMenuOptionId =
   | 'ledger'
   | 'closing'
   | 'shop_modules';
+
+export type ExpenseCategory = 'ghar' | 'vyapar';
+
+export type ExpenseMember = 'Suraj' | 'Jagdish' | 'Sanjay';
 
 export type BucketType = 'bucket1' | 'bucket2' | 'bucket3';
 
@@ -60,6 +66,7 @@ export interface QuickEntryDraftState {
   toAcc: string;
   paidFromAcc: string;
   itrClass: ItrClass;
+  expenseMember?: ExpenseMember;
   loanPrincipal: string;
   loanInterest: string;
   loanLiabilityAcc: string;
@@ -140,6 +147,7 @@ export interface ShopTransaction {
   staff: string;
   source: string;
   created_at: string;
+  batch_tx_id?: string;
 }
 
 export interface PendingAlert {
@@ -355,6 +363,7 @@ export interface PendingScannerConfirm {
   linkedAccountId: string;
   counterpartyAccountId?: string;
   itrClass?: ItrClass;
+  expenseMember?: ExpenseMember;
   purposeType?: 'money_transfer' | 'scanner_galla_deduct' | string;
   receiverInfo?: string;
   purposeLabel?: string;
@@ -738,6 +747,12 @@ export interface SidebarPreviewMetrics {
   todayRegisterCount: number;
   todayTxCount: number;
   totalTxCount: number;
+  gharKharchToday: number;
+  vyaparKharchToday: number;
+  gharKharchTotal: number;
+  vyaparKharchTotal: number;
+  cdmBatchCount: number;
+  cdmTotalVolume: number;
 }
 
 

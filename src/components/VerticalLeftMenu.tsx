@@ -10,11 +10,13 @@ import {
   Fingerprint,
   History,
   Landmark,
+  Layers,
   LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
   Printer,
   QrCode,
+  Receipt,
   Redo2,
   ScanLine,
   Send,
@@ -41,6 +43,8 @@ export const LEFT_MENU_OPTION_LABELS: Record<LeftMenuOptionId, string> = {
   vyapar_comm: 'Vyapar (Comm & Shop)',
   vyapar_aeps_dmt: 'Vyapar: AEPS & DMT',
   vyapar_photocopy: 'Vyapar: Photocopy & Other',
+  expenses_split: 'Expenses (Ghar / Vyapar)',
+  cdm_triple_entry: 'CDM Cash→Transfer (3-Leg)',
   cash_galla: 'Cash Galla',
   customer_kyc: 'Customer KYC',
   cross_person: 'Cross-Person',
@@ -283,6 +287,18 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
           icon: <CreditCard className="h-3.5 w-3.5 shrink-0" />,
           accent: 'rose',
         },
+        {
+          id: 'cdm_triple_entry',
+          label: 'CDM Cash→Transfer',
+          hindiLabel: '3-Leg बैच',
+          shortLabel: 'CDM 3-Leg',
+          subNote:
+            previewMetrics.cdmBatchCount > 0
+              ? `${previewMetrics.cdmBatchCount} Batches`
+              : '3-Leg Atomic',
+          icon: <Layers className="h-3.5 w-3.5 shrink-0" />,
+          accent: 'cyan',
+        },
       ],
     },
     {
@@ -351,6 +367,15 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
           subNote: 'Auto-add to Assets',
           icon: <Printer className="h-3.5 w-3.5 shrink-0" />,
           accent: 'violet',
+        },
+        {
+          id: 'expenses_split',
+          label: 'Expenses (Ghar / Vyapar)',
+          hindiLabel: 'खर्च विभाजन',
+          shortLabel: 'Expenses',
+          subNote: 'Suraj · Jagdish · Sanjay',
+          icon: <Receipt className="h-3.5 w-3.5 shrink-0" />,
+          accent: 'rose',
         },
         {
           id: 'cash_galla',
@@ -979,6 +1004,66 @@ export const VerticalLeftMenu: React.FC<VerticalLeftMenuProps> = ({
             {
               label: 'Synced Accounts',
               value: `${previewMetrics.totalAccountsCount} a/c`,
+            },
+          ],
+        };
+
+      case 'expenses_split':
+        return {
+          id,
+          title: 'Expenses (Ghar & Vyapar)',
+          hindiTitle: 'खर्च · Suraj / Jagdish / Sanjay',
+          accent: 'rose',
+          icon: <Receipt className="h-4 w-4" />,
+          primaryLabel: 'Total Recorded Expenses',
+          primaryValue: formatINR(
+            previewMetrics.gharKharchTotal + previewMetrics.vyaparKharchTotal
+          ),
+          primarySub: 'Strictly separated from Vyapar commission',
+          rows: [
+            {
+              label: 'Ghar Kharch (Today)',
+              value: formatINR(previewMetrics.gharKharchToday),
+              valueClass: 'text-rose-700',
+            },
+            {
+              label: 'Vyapar Kharch (Today)',
+              value: formatINR(previewMetrics.vyaparKharchToday),
+              valueClass: 'text-amber-700',
+            },
+            {
+              label: 'All Ghar / All Vyapar',
+              value: `${formatINR(previewMetrics.gharKharchTotal)} / ${formatINR(
+                previewMetrics.vyaparKharchTotal
+              )}`,
+            },
+          ],
+        };
+
+      case 'cdm_triple_entry':
+        return {
+          id,
+          title: 'CDM Cash→Transfer',
+          hindiTitle: '3-Leg Atomic Batch Workflow',
+          accent: 'cyan',
+          icon: <Layers className="h-4 w-4" />,
+          primaryLabel: 'CDM 3-Leg Volume',
+          primaryValue: formatINR(previewMetrics.cdmTotalVolume),
+          primarySub: `${previewMetrics.cdmBatchCount} batch(es) · Atomic Undo/Redo`,
+          rows: [
+            {
+              label: 'Leg 1 / 2 / 3',
+              value: 'Cash → CDM → Transfer',
+              valueClass: 'text-cyan-700',
+            },
+            {
+              label: 'Commission Posting',
+              value: 'Vyapar ONLY',
+              valueClass: 'text-emerald-700',
+            },
+            {
+              label: 'Cash Galla Live',
+              value: `${formatINR(previewMetrics.cashGallaDisplay)} Dr.`,
             },
           ],
         };
